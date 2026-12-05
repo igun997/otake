@@ -59,3 +59,7 @@ running `otake` on :7878).
 | `crates/otake` | CLI, HTTP API, embedded UI |
 | `web` | The UI (Svelte 5, CodeMirror 6) |
 | `docs` | [API](docs/api.md), [architecture](docs/architecture.md), [research](docs/research.md) |
+
+## License
+
+[MIT](LICENSE)
