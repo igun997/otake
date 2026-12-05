@@ -65,6 +65,67 @@ pub fn snippet(terms: &[String], content: &str) -> String {
     }
 }
 
+/// `text` without a leading YAML front matter block.
+pub fn body(text: &str) -> &str {
+    let Some(rest) = text.trim_start().strip_prefix("---") else {
+        return text;
+    };
+    match rest.split_once("\n---") {
+        Some((_, after)) => after.trim_start_matches(['-', '.']).trim_start(),
+        None => text,
+    }
+}
+
+/// `[[target|alias]]` and `![[target]]` as the words a reader would see.
+fn unlink(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find("[[") {
+        let Some(len) = rest[open + 2..].find("]]") else {
+            break;
+        };
+        let inner = &rest[open + 2..open + 2 + len];
+        out.push_str(rest[..open].trim_end_matches('!'));
+        out.push_str(inner.rsplit('|').next().unwrap_or(inner));
+        rest = &rest[open + 2 + len + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A word that is only Markdown structure: heading and list markers, table
+/// rules, task boxes, callout types.
+fn is_markup(word: &str) -> bool {
+    word.chars()
+        .all(|c| matches!(c, '#' | '|' | '-' | ':' | '>' | '*' | '[' | ']'))
+        || matches!(word, "[x]" | "[X]")
+        || (word.starts_with("[!") && word.ends_with(']'))
+}
+
+/// A snippet as one clean line of text: no front matter, no link, table or
+/// list syntax, and without a `lead` (the title or heading shown next to it)
+/// repeated at its start.
+pub fn tidy(snippet: &str, leads: &[&str]) -> String {
+    let unlinked = unlink(body(snippet));
+    let mut text = unlinked
+        .split_whitespace()
+        .filter(|w| !is_markup(w))
+        .collect::<Vec<_>>()
+        .join(" ");
+    for lead in leads {
+        let lead = lead.trim();
+        let repeats = !lead.is_empty()
+            && text
+                .get(..lead.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(lead))
+            && matches!(text.as_bytes().get(lead.len()), None | Some(b' '));
+        if repeats {
+            text = text[lead.len()..].trim_start().to_string();
+        }
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,5 +146,31 @@ mod tests {
         let s = snippet(&terms("needle"), &content);
         assert!(s.contains("needle") && s.starts_with('…') && s.ends_with('…'));
         assert_eq!(snippet(&terms("absent"), "short text"), "short text");
+    }
+
+    #[test]
+    fn tidy_leaves_readable_text() {
+        let raw = "---\ntags: [people]\n---\n# Dewi\n\nOwns the [[Deploy Runbook|runbook]] and ![[photo.png]].\n\n- [ ] call [[Rahmat]]\n| a | b |\n|---|---|\n> [!tip] Note";
+        assert_eq!(
+            tidy(raw, &["Dewi"]),
+            "Owns the runbook and photo.png. call Rahmat a b Note"
+        );
+        // The lead is only dropped as a whole word at the start.
+        assert_eq!(
+            tidy("Dewisari wrote this", &["Dewi"]),
+            "Dewisari wrote this"
+        );
+        assert_eq!(
+            tidy(
+                "## Release\n\nWe ship on Thursday",
+                &["Deploy Runbook", "release"]
+            ),
+            "We ship on Thursday"
+        );
+        assert_eq!(tidy("# Deploy Runbook", &["Deploy Runbook"]), "");
+        assert_eq!(
+            body("no front matter\n---\nrule"),
+            "no front matter\n---\nrule"
+        );
     }
 }

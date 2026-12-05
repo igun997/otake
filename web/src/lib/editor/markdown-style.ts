@@ -48,6 +48,13 @@ const editorTheme = EditorView.theme({
   '&.cm-focused': {
     outline: 'none',
   },
+  '.cm-content:focus, .cm-content:focus-visible': {
+    outline: 'none',
+    boxShadow: 'none',
+  },
+  '.cm-placeholder': {
+    color: 'var(--text-faint)',
+  },
   '.cm-cursor, .cm-dropCursor': {
     borderLeftColor: 'var(--text)',
   },
@@ -83,10 +90,21 @@ const editorTheme = EditorView.theme({
     backgroundColor: 'var(--bg-elev)',
     color: 'var(--text)',
     border: '1px solid var(--border-strong)',
-    borderRadius: 'var(--radius)',
+    borderRadius: 'var(--radius-lg)',
     boxShadow: 'var(--shadow)',
   },
-  '.cm-tooltip-autocomplete ul li[aria-selected]': {
+  // CodeMirror's own rules are `.cm-tooltip.cm-tooltip-autocomplete > ul`;
+  // anything less specific loses to them.
+  '.cm-tooltip.cm-tooltip-autocomplete > ul': {
+    fontFamily: 'var(--font-ui)',
+    fontSize: 'var(--font-size-ui)',
+    padding: '4px',
+  },
+  '.cm-tooltip.cm-tooltip-autocomplete > ul > li': {
+    padding: '4px 10px',
+    borderRadius: 'var(--radius)',
+  },
+  '.cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]': {
     backgroundColor: 'var(--accent-soft)',
     color: 'var(--text)',
   },
@@ -94,6 +112,7 @@ const editorTheme = EditorView.theme({
     color: 'var(--text-faint)',
     marginLeft: '0.6em',
     fontStyle: 'normal',
+    fontSize: '0.9em',
   },
 });
 

@@ -1,6 +1,9 @@
 import { SvelteSet } from 'svelte/reactivity';
 import { api, type Entry, type Status } from '../api';
+import { readJson, writeJson } from '../storage';
 import { shortestLinkNames } from '../util';
+
+const expandedKey = (vaultPath: string): string => `otake.folders:${vaultPath}`;
 
 /** The open vault's file index: tree entries, adapter status and folder expansion. */
 class VaultStore {
@@ -11,6 +14,7 @@ class VaultStore {
   status = $state.raw<Status | null>(null);
   loaded = $state(false);
   expanded = new SvelteSet<string>();
+  #vaultPath: string | null = null;
 
   byPath = $derived(new Map(this.entries.map((e) => [e.path, e] as const)));
   /** Shortest unambiguous link text for every file, used by [[ completion. */
@@ -39,7 +43,23 @@ class VaultStore {
     }
   }
 
+  /** Opens the folders that were open the last time this vault was used. */
+  restoreExpanded(vaultPath: string): void {
+    this.#vaultPath = vaultPath;
+    this.expanded.clear();
+    for (const path of readJson<string[]>(expandedKey(vaultPath)) ?? []) {
+      if (this.byPath.get(path)?.kind === 'folder') this.expanded.add(path);
+    }
+  }
+
+  /** Remembers the open folders; reads the set, so an effect calling it follows every change. */
+  saveExpanded(): void {
+    const open = [...this.expanded];
+    if (this.#vaultPath !== null) writeJson(expandedKey(this.#vaultPath), open);
+  }
+
   reset(): void {
+    this.#vaultPath = null;
     this.active = false;
     this.name = '';
     this.entries = [];

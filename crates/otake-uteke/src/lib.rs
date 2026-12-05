@@ -39,6 +39,9 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(900);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// uteke answers 429 while two embedding requests already run.
 const BUSY_RETRIES: u32 = 8;
+/// A semantic search ranks every document by cosine similarity, however
+/// unrelated. Hits below this share of the best score are noise.
+const SEMANTIC_RELATIVE_FLOOR: f32 = 0.7;
 
 enum Target {
     External { url: String, token: String },
@@ -117,6 +120,14 @@ fn mode_name(mode: UtekeMode) -> &'static str {
         UtekeMode::Managed => "managed",
         UtekeMode::External => "external",
     }
+}
+
+/// The hits of a semantic search (best first) that stand out with the best one.
+fn confident(mut hits: Vec<SearchHit>) -> Vec<SearchHit> {
+    if let Some(best) = hits.first().map(|hit| hit.score) {
+        hits.retain(|hit| hit.score >= best * SEMANTIC_RELATIVE_FLOOR);
+    }
+    hits
 }
 
 /// The message of a uteke error body.
@@ -464,10 +475,15 @@ impl KnowledgeAdapter for UtekeAdapter {
             "mode": mode.as_str(),
         });
         let answer = self.post("/doc/search", &body, READ_TIMEOUT).await?;
-        Ok(self.hits(
+        let hits = self.hits(
             answer.as_array().map(Vec::as_slice).unwrap_or_default(),
             limit,
-        ))
+        );
+        Ok(if mode == SearchMode::Semantic {
+            confident(hits)
+        } else {
+            hits
+        })
     }
 
     async fn similar(&self, id: &str, limit: usize) -> Result<Vec<SearchHit>> {
@@ -545,5 +561,31 @@ mod tests {
             (hits[1].id.as_str(), hits[1].heading.as_str()),
             ("b.md", "H")
         );
+    }
+
+    #[test]
+    fn semantic_hits_far_below_the_best_are_dropped() {
+        let hit = |id: &str, score: f32| SearchHit {
+            id: id.into(),
+            snippet: String::new(),
+            heading: String::new(),
+            score,
+        };
+        let kept = confident(vec![
+            hit("a", 0.57),
+            hit("b", 0.41),
+            hit("c", 0.35),
+            hit("d", 0.27),
+        ]);
+        assert_eq!(
+            kept.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        // Nothing stands out: nothing is hidden.
+        assert_eq!(
+            confident(vec![hit("a", 0.40), hit("b", 0.35), hit("c", 0.31)]).len(),
+            3
+        );
+        assert!(confident(Vec::new()).is_empty());
     }
 }

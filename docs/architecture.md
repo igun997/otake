@@ -25,6 +25,19 @@ flowchart LR
 `web/` is the UI. `scripts/build-web.sh` builds it into `web/dist`, which the binary embeds
 at compile time.
 
+## Desktop
+
+The desktop app is the same server on loopback plus a window. `window.rs` starts an installed
+Chromium-family browser in app mode (`--app=<url>`) with a profile of its own, so that browser
+process lives exactly as long as the window; when it ends, the server stops and takes the
+managed engine with it. Without such a browser (or with `--browser`) the default browser opens
+and the server runs until it is stopped. A second desktop app next to a running one listens on
+a free port. `scripts/package-linux.sh` wraps the binary into an AppImage.
+
+`index.html` carries the splash (the mark drawn in, inline CSS) so it shows before the UI's
+code arrives; `boot.js` applies the saved theme before the first paint. The animation plays
+once per tab and not at all with reduced motion.
+
 ## What lives where
 
 - **Vault folder**: notes and attachments, nothing else. Hidden entries are ignored.
@@ -33,7 +46,8 @@ at compile time.
   text, model output, keyed by file content), `trash/`, `tmp/`, and `uteke/` (the managed
   engine's store).
 - **`~/.config/otake/app.json`**: recent vaults.
-- **`~/.local/share/otake/`**: the downloaded uteke release and the shared embedding model.
+- **`~/.local/share/otake/`**: the downloaded uteke release, the shared embedding model, and
+  `window/`, the browser profile of the desktop window.
 
 ## The index loop
 
@@ -64,7 +78,11 @@ result is marked `degraded`.
 The answer is stored under the file's content hash: moving or renaming a file never costs a
 second model call. A failure is stored too and retried when the model settings change or on
 request. `OTAKE_LLM_BASE_URL`, `OTAKE_LLM_API_KEY` and `OTAKE_LLM_MODEL` override the stored
-settings, so a server needs no key on disk.
+settings, so a server needs no key on disk. A key is bound to its endpoint: neither the stored
+key nor the environment's is sent to a URL it was not configured with.
+
+A chat request that fails in passing (gateway errors, 429, an answer without text) is sent up
+to three times.
 
 ## Security
 

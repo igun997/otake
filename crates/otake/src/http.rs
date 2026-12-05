@@ -122,7 +122,7 @@ fn session_value(token: &str) -> String {
 }
 
 /// Comparison whose duration does not depend on where the inputs differ.
-fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()
             .zip(b.bytes())
@@ -191,16 +191,22 @@ async fn logout() -> Response {
 }
 
 #[derive(Deserialize)]
-struct TokenQuery {
+struct LaunchQuery {
     token: Option<String>,
+    launch: Option<String>,
 }
 
-/// Everything outside `/api`: the UI. `/?token=...` (the launch URL) trades
-/// the token for the session cookie.
-async fn ui(State(state): App, Query(query): Query<TokenQuery>, uri: Uri) -> Response {
-    if let Some(token) = query.token.filter(|t| same(t, &state.token)) {
+/// Everything outside `/api`: the UI. `/?token=...` trades the token for the
+/// session cookie; `/?launch=...` does the same for the one-time code of the
+/// window Otake opened itself.
+async fn ui(State(state): App, Query(query): Query<LaunchQuery>, uri: Uri) -> Response {
+    let by_token = query.token.is_some_and(|t| same(&t, &state.token));
+    let by_code = query
+        .launch
+        .is_some_and(|code| state.redeem_launch_code(&code));
+    if by_token || by_code {
         return (
-            [(header::SET_COOKIE, session_cookie(&token))],
+            [(header::SET_COOKIE, session_cookie(&state.token))],
             Redirect::to("/"),
         )
             .into_response();
@@ -701,5 +707,17 @@ mod tests {
         headers.insert(header::COOKIE, HeaderValue::from_str(&cookie).unwrap());
         assert!(authorized(&headers, token));
         assert!(!session_cookie(token).to_str().unwrap().contains(token));
+    }
+
+    #[test]
+    fn launch_code_signs_in_once() {
+        let store = otake_core::app::AppStore::at(&std::env::temp_dir().join("otake-no-such-dir"));
+        let state = AppState::new("s3cret".into(), false, store);
+        // Nothing issued: nothing is accepted, the empty string included.
+        assert!(!state.redeem_launch_code(""));
+        let code = state.issue_launch_code();
+        assert!(!state.redeem_launch_code("wrong"));
+        assert!(state.redeem_launch_code(&code));
+        assert!(!state.redeem_launch_code(&code));
     }
 }

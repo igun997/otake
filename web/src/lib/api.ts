@@ -33,6 +33,8 @@ export type Settings = {
     pdf_text: boolean;
   };
   llm: {
+    /** Fields the server's environment fixes: read only, shown disabled, and PUT ignores them. */
+    overridden: ('base_url' | 'api_key' | 'model')[];
     base_url: string;
     api_key_set: boolean;
     api_key?: string | null;

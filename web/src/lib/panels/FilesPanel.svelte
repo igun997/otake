@@ -32,6 +32,8 @@
 
   const rovingPath = $derived(focusedPath ?? rows[0]?.path ?? null);
 
+  $effect(() => vault.saveExpanded());
+
   function folderOf(row: TreeRow): string {
     return row.isFolder ? row.path : dirname(row.path);
   }

@@ -1,4 +1,4 @@
-import { api, type FileMeta } from '../api';
+import { api, ApiError, type FileMeta } from '../api';
 import { toasts } from './toasts.svelte';
 
 /** FileMeta of the file shown in the workspace (backlinks, links, headings, media state). */
@@ -22,7 +22,9 @@ class MetaStore {
       const meta = await api.meta(path);
       if (seq === this.#seq && this.path === path) this.data = meta;
     } catch (err) {
-      if (this.path === path) toasts.error(err);
+      // 404: the file is gone; its view or its closing tab says so.
+      const gone = err instanceof ApiError && err.status === 404;
+      if (this.path === path && !gone) toasts.error(err);
     }
   }
 

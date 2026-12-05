@@ -18,7 +18,14 @@
 
   const semantic = $derived(vault.status?.adapter.semantic ?? false);
   const effectiveMode = $derived<SearchMode>(semantic ? mode : 'fts');
-  const terms = $derived(searched.split(/\s+/).filter((t) => t.length > 0));
+  // Words too common to be worth marking in a snippet.
+  const STOP_WORDS = new Set([
+    'about', 'also', 'and', 'are', 'been', 'being', 'but', 'can', 'did', 'does', 'for', 'from', 'had', 'has', 'have',
+    'her', 'his', 'how', 'into', 'its', 'just', 'may', 'more', 'not', 'only', 'other', 'our', 'over', 'she', 'should',
+    'some', 'such', 'than', 'that', 'the', 'their', 'them', 'then', 'there', 'these', 'they', 'this', 'those', 'through',
+    'too', 'was', 'were', 'what', 'when', 'where', 'which', 'while', 'who', 'why', 'will', 'with', 'would', 'you', 'your',
+  ]);
+  const terms = $derived(searched.split(/\s+/).filter((t) => t.length >= 3 && !STOP_WORDS.has(t.toLowerCase())));
 
   async function run(text: string, m: SearchMode): Promise<void> {
     const id = ++seq;
@@ -66,7 +73,8 @@
   /** Splits a snippet into plain parts, marking the parts that match a query term. */
   function segmentsOf(text: string, words: string[]): { text: string; hit: boolean }[] {
     if (words.length === 0) return [{ text, hit: false }];
-    const pattern = new RegExp(`(${words.map(escapeRegex).join('|')})`, 'gi');
+    // Whole words only: a letter, digit or underscore next to a match means it sits inside a longer word.
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}_])(${words.map(escapeRegex).join('|')})(?![\\p{L}\\p{N}_])`, 'giu');
     return text
       .split(pattern)
       .map((part, i) => ({ text: part, hit: i % 2 === 1 }))

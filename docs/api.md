@@ -20,7 +20,9 @@ Every route except `GET /api/session` and `POST /api/login` needs the server tok
 - `Authorization: Bearer <token>`, or
 - the `otake_session` cookie that `POST /api/login` sets (HttpOnly, SameSite=Strict).
   The page uses the cookie, so `<img>`, `<video>` and `<iframe>` can load `/api/raw`.
-- Opening `/?token=<token>` in a browser sets the cookie and redirects to `/`.
+- Opening `/?token=<token>` in a browser sets the cookie and redirects to `/`. The window the
+  desktop app opens itself uses `/?launch=<code>` instead: a code that works once, so the token
+  never appears in a process list.
 
 | Route | Body | Answer |
 |---|---|---|
@@ -87,6 +89,7 @@ type Settings = {
     video_frames: number;              // 1..32
     max_file_mb: number;               // larger payloads are downscaled or refused
     language: string;                  // language of the generated text, "" = the model decides
+    overridden: ("base_url" | "api_key" | "model")[];   // read only: fixed by the server's environment
   };
   daily: { folder: string; format: string /* strftime, default "%Y-%m-%d" */ };
   attachments: { folder: string };     // where uploads from the editor go
@@ -98,6 +101,15 @@ type Settings = {
 | `GET /api/settings` | | `Settings` |
 | `PUT /api/settings` | whole `Settings` | `Settings`; a changed `adapter` restarts the adapter and re-indexes, a changed `media` or `llm` re-queues media |
 | `POST /api/llm/test` | optional `{"base_url", "api_key", "model"}` (unsaved values to try) | `{"ok": bool, "model": string, "message": string}` (always 200) |
+
+`OTAKE_LLM_BASE_URL`, `OTAKE_LLM_API_KEY` and `OTAKE_LLM_MODEL` in the server's environment win
+over the stored settings. `GET` shows the effective `base_url` and `model` and lists the fixed
+fields in `overridden`; `PUT` ignores what is sent for them.
+
+An API key belongs to the endpoint it was entered for. Saving another `base_url` without a new
+`api_key` clears the stored key, and a test of another `base_url` needs its key in the request:
+neither a saved key nor the environment's key is sent to an endpoint it was not configured with.
+When the key comes from the environment, set `OTAKE_LLM_BASE_URL` too.
 
 ## Status and adapter
 

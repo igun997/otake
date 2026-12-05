@@ -14,6 +14,7 @@
   let selected = $state<string | null>(null);
   let notes = $state<TagNote[]>([]);
   let error = $state('');
+  let nestedCounts = $state<Record<string, number>>({});
   const collapsed = new SvelteSet<string>();
   let seq = 0;
 
@@ -44,9 +45,27 @@
 
   const root = $derived(buildTree(tags));
 
+  /** Distinct notes under each parent tag that has no note of its own; the tag endpoint includes nested tags. */
+  async function countNested(list: TagCount[]): Promise<Record<string, number>> {
+    const own = new Set(list.map((t) => t.tag));
+    const parents = new Set<string>();
+    for (const { tag } of list) {
+      const parts = tag.split('/');
+      for (let i = 1; i < parts.length; i++) {
+        const parent = parts.slice(0, i).join('/');
+        if (!own.has(parent)) parents.add(parent);
+      }
+    }
+    const pairs = await Promise.all(
+      [...parents].map(async (parent) => [parent, (await api.tag(parent)).length] as const),
+    );
+    return Object.fromEntries(pairs);
+  }
+
   async function loadTags(): Promise<void> {
     try {
       tags = await api.tags();
+      nestedCounts = await countNested(tags);
     } catch (err) {
       error = errorMessage(err);
     }
@@ -90,6 +109,7 @@
     {#each sortedChildren(node) as child (child.full)}
       {@const open = !collapsed.has(child.full)}
       {@const hasChildren = child.children.size > 0}
+      {@const shown = child.count ?? nestedCounts[child.full] ?? null}
       <li>
         <div class="tag-row" class:active={selected === child.full} style:padding-left="{4 + depth * 12}px">
           {#if hasChildren}
@@ -108,8 +128,8 @@
           {/if}
           <button class="tag-btn" aria-pressed={selected === child.full} onclick={() => select(child.full)}>
             <span class="tag-name">#{child.name}</span>
-            {#if child.count !== null}
-              <span class="count">{child.count}</span>
+            {#if shown !== null}
+              <span class="count">{shown}</span>
             {/if}
           </button>
         </div>

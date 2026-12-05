@@ -5,6 +5,7 @@
   import { menu } from '../stores/menu.svelte';
   import { session } from '../stores/session.svelte';
   import { toasts } from '../stores/toasts.svelte';
+  import Logo from '../ui/Logo.svelte';
 
   const app = $derived(session.app);
 
@@ -93,7 +94,9 @@
 
   <section class="launcher" aria-labelledby="app-heading">
     <div class="brand">
+      <span class="mark"><Logo size={52} /></span>
       <h1 id="app-heading">Otake</h1>
+      <p class="tagline">Your notes, linked and searchable</p>
       <p class="muted">Version {app?.version ?? ''}</p>
     </div>
 
@@ -159,8 +162,7 @@
     height: fit-content;
     max-height: calc(100% - 32px);
     display: grid;
-    grid-template-columns: minmax(260px, 340px) minmax(260px, 380px);
-    justify-content: center;
+    grid-template-columns: 320px minmax(0, 1fr);
     gap: 0;
     width: min(760px, calc(100% - 32px));
     margin: auto;
@@ -254,6 +256,24 @@
 
   .brand h1 {
     font-size: 28px;
+  }
+
+  .brand {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+
+  .mark {
+    display: flex;
+    margin-left: -6px;
+    color: var(--accent);
+  }
+
+  .tagline {
+    margin: 0;
+    color: var(--text-muted);
   }
 
   .actions {

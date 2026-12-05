@@ -2,6 +2,7 @@
   import { ApiError } from '../api';
   import { session } from '../stores/session.svelte';
   import { errorMessage } from '../util';
+  import Logo from '../ui/Logo.svelte';
 
   let token = $state('');
   let busy = $state(false);
@@ -24,6 +25,7 @@
 
 <main class="login">
   <form class="card" onsubmit={submit}>
+    <span class="mark"><Logo size={44} /></span>
     <h1>Otake</h1>
     <p class="muted">Enter the access token of this server to continue.</p>
     <label class="field">
@@ -62,6 +64,11 @@
 
   .card h1 {
     font-size: 22px;
+  }
+
+  .mark {
+    display: flex;
+    color: var(--accent);
   }
 
   .card .btn {

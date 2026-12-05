@@ -4,15 +4,19 @@ import { splitFrontMatter, type FrontMatter } from './frontmatter';
 import { markdown, type LinkRef, type RenderEnv } from './parser';
 import { sanitizeHtml } from './sanitize';
 
+/** Tags show as the same pills as inline #tags; other values are comma-separated text. */
+function renderPropertyValue(key: string, values: string[]): string {
+  if (key.toLowerCase() !== 'tags') return escapeHtml(values.join(', '));
+  return values
+    .map((value) => value.replace(/^#/, '').trim())
+    .filter((tag) => tag.length > 0)
+    .map((tag) => `<a href="#" class="tag" data-tag="${escapeHtml(tag)}">#${escapeHtml(tag)}</a>`)
+    .join(' ');
+}
+
 function renderProperties(frontMatter: FrontMatter): string {
   const rows = frontMatter
-    .map((entry) => {
-      const value =
-        entry.list || entry.values.length > 1
-          ? `<ul>${entry.values.map((v) => `<li>${escapeHtml(v)}</li>`).join('')}</ul>`
-          : escapeHtml(entry.values[0] ?? '');
-      return `<tr><th scope="row">${escapeHtml(entry.key)}</th><td>${value}</td></tr>`;
-    })
+    .map((entry) => `<tr><th scope="row">${escapeHtml(entry.key)}</th><td>${renderPropertyValue(entry.key, entry.values)}</td></tr>`)
     .join('');
   return `<table class="properties"><tbody>${rows}</tbody></table>`;
 }

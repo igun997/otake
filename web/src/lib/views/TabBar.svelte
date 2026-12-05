@@ -12,9 +12,23 @@
   function isDirty(tab: Tab): boolean {
     return tab.kind === 'note' && (docs.get(tab.path)?.dirty ?? false);
   }
+
+  let bar = $state<HTMLDivElement>();
+
+  // Keeps the active tab in view when it changes (opened, or picked elsewhere).
+  $effect(() => {
+    void tabs.activeKey;
+    bar?.querySelector<HTMLElement>('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  });
+
+  // A vertical mouse-wheel turn scrolls the bar sideways.
+  function onWheel(event: WheelEvent): void {
+    if (!bar || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+    bar.scrollLeft += event.deltaY;
+  }
 </script>
 
-<div class="tabbar" role="tablist" aria-label="Open tabs">
+<div class="tabbar" role="tablist" aria-label="Open tabs" bind:this={bar} onwheel={onWheel}>
   {#each tabs.items as tab (tab.key)}
     {@const text = label(tab)}
     {@const selected = tab.key === tabs.activeKey}
@@ -53,6 +67,7 @@
     height: var(--tab-h);
     min-width: 0;
     overflow-x: auto;
+    scrollbar-width: thin;
     overflow-y: hidden;
     border-bottom: 1px solid var(--border);
     background: var(--bg-sidebar);
@@ -62,8 +77,9 @@
   .tab {
     display: flex;
     align-items: center;
+    flex: 0 1 220px;
+    min-width: 120px;
     max-width: 220px;
-    min-width: 0;
     border-right: 1px solid var(--border);
     color: var(--text-muted);
   }

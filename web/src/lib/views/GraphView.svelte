@@ -21,6 +21,15 @@
   type GNode = SimulationNodeDatum & GraphNode & { degree: number };
   type GLink = SimulationLinkDatum<GNode> & { embed: boolean };
 
+  const MIN_ZOOM = 0.2;
+  const MAX_ZOOM = 4;
+  const FIT_PADDING = 60;
+  /** Width kept free right of the graph for the label of the rightmost node. */
+  const LABEL_ROOM = 150;
+  /** A handful of notes is not blown up to fill the canvas. */
+  const MAX_FIT_ZOOM = 1.5;
+  const SETTLE_TICKS = 300;
+
   let host = $state<HTMLDivElement>();
   let canvas = $state<HTMLCanvasElement>();
   let loading = $state(true);
@@ -41,6 +50,7 @@
   let panFrom: { x: number; y: number } | null = null;
   let travelled = 0;
   let frame = 0;
+  let fitPending = true;
 
   function radiusOf(node: GNode): number {
     return 4 + Math.min(node.degree, 12) * 0.7;
@@ -191,9 +201,12 @@
       .force('center', forceCenter(0, 0))
       .force(
         'collide',
-        forceCollide<GNode>().radius((d) => radiusOf(d) + 4),
+        forceCollide<GNode>().radius((d) => radiusOf(d) + 14),
       )
       .on('tick', schedule);
+    // Lay the graph out before the first frame, so the first view already fits all of it.
+    sim.tick(SETTLE_TICKS);
+    if (fitPending && fitView()) fitPending = false;
     if (document.hidden) sim.stop();
   }
 
@@ -287,7 +300,7 @@
       const rect = el.getBoundingClientRect();
       const px = event.clientX - rect.left - width / 2;
       const py = event.clientY - rect.top - height / 2;
-      const next = Math.min(4, Math.max(0.2, scale * Math.exp(-event.deltaY * 0.0015)));
+      const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, scale * Math.exp(-event.deltaY * 0.0015)));
       const ratio = next / scale;
       panX = px - (px - panX) * ratio;
       panY = py - (py - panY) * ratio;
@@ -336,11 +349,38 @@
     untrack(() => void load());
   });
 
-  function resetView(): void {
-    scale = 1;
-    panX = 0;
-    panY = 0;
+  /** Centres the graph and zooms it so every node fits the canvas with a margin. False while there is nothing to fit. */
+  function fitView(): boolean {
+    if (nodes.length === 0 || width === 0) return false;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const node of nodes) {
+      if (node.x === undefined || node.y === undefined) continue;
+      const r = radiusOf(node);
+      minX = Math.min(minX, node.x - r);
+      maxX = Math.max(maxX, node.x + r);
+      minY = Math.min(minY, node.y - r);
+      maxY = Math.max(maxY, node.y + r);
+    }
+    // Labels are drawn right of their node at a fixed screen size: keep room for them.
+    const fitX = (width - 2 * FIT_PADDING - LABEL_ROOM) / Math.max(maxX - minX, 1);
+    const fitY = (height - 2 * FIT_PADDING) / Math.max(maxY - minY, 1);
+    scale = Math.min(MAX_FIT_ZOOM, Math.max(MIN_ZOOM, Math.min(fitX, fitY)));
+    panX = -((minX + maxX) / 2) * scale - LABEL_ROOM / 2;
+    panY = -((minY + maxY) / 2) * scale;
     schedule();
+    return true;
+  }
+
+  function resetView(): void {
+    if (!fitView()) {
+      scale = 1;
+      panX = 0;
+      panY = 0;
+      schedule();
+    }
   }
 </script>
 

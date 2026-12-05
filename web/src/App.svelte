@@ -8,9 +8,15 @@
   import Toasts from './lib/ui/Toasts.svelte';
   import PromptHost from './lib/dialogs/PromptHost.svelte';
   import { session } from './lib/stores/session.svelte';
+  import { dismissSplash } from './lib/splash';
 
   onMount(() => {
     void session.boot();
+  });
+
+  // index.html shows the splash until the first screen is known.
+  $effect(() => {
+    if (session.phase !== 'loading') void dismissSplash();
   });
 
   // Files dropped outside an upload target must not make the browser navigate to them.
@@ -22,7 +28,7 @@
 <svelte:window ondragover={blockFileNavigation} ondrop={blockFileNavigation} />
 
 {#if session.phase === 'loading'}
-  <div class="splash" role="status"><span class="spinner"></span> Loading Otake…</div>
+  <!-- The splash of index.html covers the page. -->
 {:else if session.phase === 'login'}
   <Login />
 {:else if session.phase === 'picker' && session.app?.vault_locked}

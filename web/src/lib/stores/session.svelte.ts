@@ -75,6 +75,7 @@ class SessionStore {
       return;
     }
     await vault.loadTree();
+    vault.restoreExpanded(app.vault.path);
     tabs.restore(app.vault.path, (path) => vault.entry(path)?.kind);
     this.phase = 'workspace';
   }

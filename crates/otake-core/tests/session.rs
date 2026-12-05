@@ -167,3 +167,47 @@ async fn upload_gets_a_free_name_in_the_attachments_folder() {
         .is_err());
     session.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_reprocessing_keeps_the_earlier_text() {
+    use otake_core::kind::Kind;
+    use otake_core::media::{Derived, DerivedStore};
+
+    let (dir, session) = open(&[("clip.mp3", "audio bytes")]).await;
+    let derived = Derived {
+        hash: otake_core::sha256_hex(b"audio bytes"),
+        kind: Kind::Audio,
+        text: Some("a talk about lighthouses".into()),
+        error: None,
+        model: Some("first-model".into()),
+        config: "first".into(),
+        processed_at: 1,
+    };
+    DerivedStore::new(&dir.path().join(".otake"))
+        .put(&derived)
+        .unwrap();
+
+    // A model endpoint that cannot be used: the second run fails at once.
+    let mut settings = session.settings_view();
+    settings["llm"]["base_url"] = "not-a-url".into();
+    session.update_settings(settings).await.unwrap();
+    session.process_media("clip.mp3").unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let media = loop {
+        let media = session.meta("clip.mp3").unwrap().media.unwrap();
+        if media.error.is_some() {
+            break media;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the job did not finish: {}",
+            media.status
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(media.text.as_deref(), Some("a talk about lighthouses"));
+    assert_eq!(media.model.as_deref(), Some("first-model"));
+    assert_eq!(media.status, "done");
+    session.close().await;
+}

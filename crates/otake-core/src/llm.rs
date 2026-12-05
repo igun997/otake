@@ -36,6 +36,21 @@ pub struct LlmClient {
     api_key: String,
 }
 
+/// How often a chat completion is sent before a transient failure counts.
+const CHAT_ATTEMPTS: u32 = 3;
+
+/// A failed request, and whether sending it again may succeed.
+struct Failure {
+    transient: bool,
+    error: Error,
+}
+
+impl From<Failure> for Error {
+    fn from(failure: Failure) -> Error {
+        failure.error
+    }
+}
+
 fn b64(data: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(data)
 }
@@ -89,28 +104,36 @@ impl LlmClient {
         }
     }
 
-    async fn send(request: reqwest::RequestBuilder) -> Result<Value> {
-        let response = request
-            .send()
-            .await
-            .map_err(|e| Error::unavailable(format!("model request failed: {e}")))?;
+    async fn send(request: reqwest::RequestBuilder) -> Result<Value, Failure> {
+        // A request that never connected can be sent again; one that timed
+        // out already cost its full wait.
+        let response = request.send().await.map_err(|e| Failure {
+            transient: e.is_connect(),
+            error: Error::unavailable(format!("model request failed: {e}")),
+        })?;
         let status = response.status();
-        let text = response
-            .text()
-            .await
-            .map_err(|e| Error::unavailable(format!("model answer could not be read: {e}")))?;
+        let text = response.text().await.map_err(|e| Failure {
+            transient: false,
+            error: Error::unavailable(format!("model answer could not be read: {e}")),
+        })?;
         if !status.is_success() {
-            return Err(Error::unavailable(format!(
-                "model answered {status}: {}",
-                api_error(&text)
-            )));
+            return Err(Failure {
+                // Overload and gateway errors (Cloudflare's 52x included) pass.
+                transient: matches!(
+                    status.as_u16(),
+                    429 | 500 | 502 | 503 | 504 | 520..=524 | 529
+                ),
+                error: Error::unavailable(format!("model answered {status}: {}", api_error(&text))),
+            });
         }
-        serde_json::from_str(&text).map_err(|_| {
-            Error::unavailable(format!("model answer is not JSON: {}", excerpt(&text)))
+        serde_json::from_str(&text).map_err(|_| Failure {
+            transient: false,
+            error: Error::unavailable(format!("model answer is not JSON: {}", excerpt(&text))),
         })
     }
 
-    /// One chat completion; returns the assistant's text.
+    /// One chat completion; returns the assistant's text. Transient failures
+    /// (gateway errors, an answer without text) are tried again.
     pub async fn chat(&self, model: &str, system: &str, parts: &[Part]) -> Result<String> {
         if model.trim().is_empty() {
             return Err(Error::invalid("no model is configured"));
@@ -123,12 +146,33 @@ impl LlmClient {
                 {"role": "user", "content": content},
             ],
         });
-        let answer = Self::send(self.request("/chat/completions").json(&body)).await?;
-        let text = message_text(&answer["choices"][0]["message"]["content"]);
-        if text.trim().is_empty() {
-            return Err(Error::unavailable("the model returned no text"));
+        let mut attempt = 1;
+        loop {
+            let failure = match Self::send(self.request("/chat/completions").json(&body)).await {
+                Ok(answer) => {
+                    let text = message_text(&answer["choices"][0]["message"]["content"]);
+                    if !text.trim().is_empty() {
+                        return Ok(text.trim().to_string());
+                    }
+                    // Seen with routed models: a turn that ends in a tool call
+                    // or in nothing. The next attempt usually answers.
+                    Failure {
+                        transient: true,
+                        error: Error::unavailable("the model returned no text"),
+                    }
+                }
+                Err(failure) => failure,
+            };
+            if !failure.transient || attempt == CHAT_ATTEMPTS {
+                return Err(failure.error);
+            }
+            tracing::warn!(
+                "model request failed (attempt {attempt} of {CHAT_ATTEMPTS}): {}",
+                failure.error
+            );
+            tokio::time::sleep(Duration::from_secs(2 * u64::from(attempt))).await;
+            attempt += 1;
         }
-        Ok(text.trim().to_string())
     }
 
     /// `POST /audio/transcriptions`; returns the transcript.

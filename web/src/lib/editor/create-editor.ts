@@ -1,6 +1,6 @@
 import { markdown } from '@codemirror/lang-markdown';
 import { Annotation, EditorState, type Extension } from '@codemirror/state';
-import { EditorView, keymap } from '@codemirror/view';
+import { EditorView, keymap, placeholder } from '@codemirror/view';
 import { indentWithTab } from '@codemirror/commands';
 import { search, searchKeymap } from '@codemirror/search';
 import { minimalSetup } from 'codemirror';
@@ -37,6 +37,7 @@ export function createEditor(parent: HTMLElement, initial: string, hooks: Editor
     search({ top: true }),
     keymap.of([...searchKeymap, indentWithTab]),
     EditorView.lineWrapping,
+    placeholder('Start writing…'),
     wikilinkCompletion(hooks.linkNames),
     wikilinkClick(hooks.onOpenLink),
     fileInsertion(hooks.upload),

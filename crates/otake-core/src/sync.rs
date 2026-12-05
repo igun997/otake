@@ -312,7 +312,7 @@ fn short_hash(text: &str) -> String {
 
 fn reference_text(entry: &Entry, referrers: &[&str]) -> String {
     let mut text = format!(
-        "{} file: {}\nPath: {}\n",
+        "{}: {}\nPath: {}\n",
         entry.kind.label(),
         entry.name,
         entry.path
@@ -579,15 +579,12 @@ impl Session {
     }
 
     /// Send one media file to the model and store the answer, or the reason
-    /// it failed, under the file's content hash.
+    /// it failed, under the file's content hash. A failed second run keeps
+    /// the text of the first: it was paid for and is still true of the file.
     async fn describe_media(&self, entry: &Entry, force: bool) -> Result<()> {
         let hashed = self.hash_entry(entry).await?;
-        if !force
-            && self
-                .derived
-                .get(&hashed.hash)
-                .is_some_and(|d| d.text.is_some())
-        {
+        let previous = self.derived.get(&hashed.hash).filter(|d| d.text.is_some());
+        if !force && previous.is_some() {
             return Ok(());
         }
         let llm = self.settings().llm.effective();
@@ -601,18 +598,29 @@ impl Session {
             }
             Err(e) => Err(e),
         };
-        let (text, error) = match outcome {
-            Ok(text) => (Some(text), None),
-            Err(e) => (None, Some(e.to_string())),
-        };
-        let derived = Derived {
-            hash: hashed.hash,
-            kind: entry.kind,
-            text,
-            error,
-            model: Some(model),
-            config,
-            processed_at: crate::now_ms(),
+        let derived = match (outcome, previous) {
+            (Ok(text), _) => Derived {
+                hash: hashed.hash,
+                kind: entry.kind,
+                text: Some(text),
+                error: None,
+                model: Some(model),
+                config,
+                processed_at: crate::now_ms(),
+            },
+            (Err(e), Some(previous)) => Derived {
+                error: Some(e.to_string()),
+                ..previous
+            },
+            (Err(e), None) => Derived {
+                hash: hashed.hash,
+                kind: entry.kind,
+                text: None,
+                error: Some(e.to_string()),
+                model: Some(model),
+                config,
+                processed_at: crate::now_ms(),
+            },
         };
         self.derived.put(&derived)?;
         self.sync.mark(&entry.path, DerivedMark::of(Some(&derived)));

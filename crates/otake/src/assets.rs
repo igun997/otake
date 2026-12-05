@@ -14,7 +14,7 @@ const INDEX: &str = "index.html";
 const CSP: &str = "default-src 'self'; img-src 'self' data: blob: https: http:; media-src 'self' blob: https:; \
 style-src 'self' 'unsafe-inline'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'";
 const NOT_BUILT: &str = "Otake is running, but this binary was built without the web UI.\n\
-Build it (cd web && bun install && bun run build) and compile Otake again.\n\
+Build it (sh scripts/build-web.sh) and compile Otake again.\n\
 The HTTP API under /api works regardless: see docs/api.md.\n";
 
 fn file(path: &str) -> Option<Response> {

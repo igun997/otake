@@ -4,6 +4,7 @@
 mod assets;
 mod http;
 mod state;
+mod window;
 
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -14,6 +15,8 @@ use clap::{Parser, Subcommand};
 use otake_core::app::AppStore;
 
 use state::{AppState, VERSION};
+
+const DEFAULT_PORT: u16 = 7878;
 
 #[derive(Parser)]
 #[command(
@@ -28,15 +31,19 @@ struct Cli {
     /// Address to listen on
     #[arg(long, global = true, default_value = "127.0.0.1")]
     host: String,
-    /// Port to listen on (0 picks a free one)
-    #[arg(long, global = true, default_value_t = 7878)]
-    port: u16,
+    /// Port to listen on (0 picks a free one). Default: 7878; the desktop
+    /// app takes a free one when 7878 is in use
+    #[arg(long, global = true)]
+    port: Option<u16>,
     /// Access token; a random one is generated and printed when not set
     #[arg(long, global = true, env = "OTAKE_TOKEN", hide_env_values = true)]
     token: Option<String>,
-    /// Do not open the browser
+    /// Do not open a window or the browser
     #[arg(long, global = true)]
     no_open: bool,
+    /// Open the default browser instead of an app window
+    #[arg(long, global = true)]
+    browser: bool,
     /// Log more
     #[arg(short, long, global = true)]
     verbose: bool,
@@ -155,9 +162,19 @@ async fn run(cli: Cli) -> Result<(), String> {
         state.open_path(path).await.map_err(|e| e.to_string())?;
     }
 
-    let listener = tokio::net::TcpListener::bind((cli.host.as_str(), cli.port))
-        .await
-        .map_err(|e| format!("cannot listen on {}:{}: {e}", cli.host, cli.port))?;
+    let port = cli.port.unwrap_or(DEFAULT_PORT);
+    let listener = match tokio::net::TcpListener::bind((cli.host.as_str(), port)).await {
+        // A second desktop app next to a running one: any free port will do.
+        Err(e)
+            if e.kind() == std::io::ErrorKind::AddrInUse
+                && cli.port.is_none()
+                && headless.is_none() =>
+        {
+            tokio::net::TcpListener::bind((cli.host.as_str(), 0)).await
+        }
+        bound => bound,
+    }
+    .map_err(|e| format!("cannot listen on {}:{port}: {e}", cli.host))?;
     let address = listener.local_addr().map_err(|e| e.to_string())?;
     let shown_host = if is_loopback(&cli.host) {
         "127.0.0.1".to_string()
@@ -178,20 +195,40 @@ async fn run(cli: Cli) -> Result<(), String> {
         if !is_loopback(&cli.host) {
             println!("Listening beyond this machine without TLS: put a TLS reverse proxy in front for use over a network you do not trust.");
         }
-    } else {
-        let launch = format!("{url}/?token={token}");
-        println!("Open: {launch}");
+    }
+    let mut window = None;
+    if headless.is_none() {
+        println!("Open: {url}/?token={token}");
         if !cli.no_open {
-            if let Err(e) = open::that(&launch) {
-                tracing::warn!("could not open the browser: {e}");
+            // The address of the window is visible in the process list: it
+            // carries a one-time code, not the token.
+            let launch = format!("{url}/?launch={}", state.issue_launch_code());
+            if !cli.browser {
+                window = window::open(&launch);
+            }
+            if window.is_none() {
+                if let Err(e) = open::that(&launch) {
+                    tracing::warn!("could not open the browser: {e}");
+                }
             }
         }
     }
+    // The app window is the app: closing it stops the server. In the default
+    // browser there is no window of our own to follow.
+    let window_closed = async {
+        match window.as_mut() {
+            Some(child) => {
+                let _ = child.wait().await;
+            }
+            None => std::future::pending().await,
+        }
+    };
 
     let app = http::router(state.clone());
     let served = tokio::select! {
         result = async { axum::serve(listener, app).await } => result.map_err(|e| e.to_string()),
         () = shutdown_signal() => Ok(()),
+        () = window_closed => Ok(()),
     };
     // Stops the adapter's child process.
     state.close_vault().await;

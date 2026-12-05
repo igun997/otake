@@ -7,6 +7,7 @@
   import { errorMessage, noteTitle } from '../util';
   import NoteEditor from './NoteEditor.svelte';
   import NoteReader from './NoteReader.svelte';
+  import ViewHeader from './ViewHeader.svelte';
 
   let { path }: { path: string } = $props();
 
@@ -89,44 +90,48 @@
 </script>
 
 <div class="note">
-  <header class="note-head">
-    {#if renaming}
-      <input
-        class="title-input"
-        aria-label="Note name"
-        bind:value={titleDraft}
-        use:selectAll
-        onkeydown={onTitleKey}
-        onblur={() => void commitRename()}
-      />
-    {:else}
-      <button class="title" title="Rename" onclick={startRename}>{noteTitle(path)}</button>
-    {/if}
+  <ViewHeader>
+    {#snippet title()}
+      {#if renaming}
+        <input
+          class="title-input"
+          aria-label="Note name"
+          bind:value={titleDraft}
+          use:selectAll
+          onkeydown={onTitleKey}
+          onblur={() => void commitRename()}
+        />
+      {:else}
+        <button class="title" title="Rename" onclick={startRename}>{noteTitle(path)}</button>
+      {/if}
+    {/snippet}
 
-    <div class="head-actions">
-      <span class="status" aria-live="polite">{status}</span>
-      <div class="mode-toggle" role="group" aria-label="View mode">
-        <button
-          class="icon-btn"
-          aria-pressed={ui.mode === 'edit'}
-          aria-label="Editing"
-          title="Editing (Ctrl+E)"
-          onclick={() => ui.setMode('edit')}
-        >
-          <PenLine size={15} aria-hidden="true" />
-        </button>
-        <button
-          class="icon-btn"
-          aria-pressed={ui.mode === 'read'}
-          aria-label="Reading"
-          title="Reading (Ctrl+E)"
-          onclick={() => ui.setMode('read')}
-        >
-          <Eye size={15} aria-hidden="true" />
-        </button>
+    {#snippet actions()}
+      <div class="head-actions">
+        <span class="status" aria-live="polite">{status}</span>
+        <div class="mode-toggle" role="group" aria-label="View mode">
+          <button
+            class="icon-btn"
+            aria-pressed={ui.mode === 'edit'}
+            aria-label="Editing"
+            title="Editing (Ctrl+E)"
+            onclick={() => ui.setMode('edit')}
+          >
+            <PenLine size={15} aria-hidden="true" />
+          </button>
+          <button
+            class="icon-btn"
+            aria-pressed={ui.mode === 'read'}
+            aria-label="Reading"
+            title="Reading (Ctrl+E)"
+            onclick={() => ui.setMode('read')}
+          >
+            <Eye size={15} aria-hidden="true" />
+          </button>
+        </div>
       </div>
-    </div>
-  </header>
+    {/snippet}
+  </ViewHeader>
 
   {#if doc}
     {@const current = doc}
@@ -168,17 +173,6 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
-  }
-
-  .note-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 8px 16px;
-    min-height: 44px;
-    border-bottom: 1px solid var(--border);
-    flex: none;
   }
 
   .title {

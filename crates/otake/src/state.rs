@@ -55,6 +55,8 @@ pub struct AppState {
     pub store: AppStore,
     pub events: broadcast::Sender<Event>,
     session: RwLock<Option<Arc<Session>>>,
+    /// The unused launch code of the desktop window, if one was issued.
+    launch_code: std::sync::Mutex<Option<String>>,
     factory: Arc<dyn AdapterFactory>,
 }
 
@@ -66,8 +68,41 @@ impl AppState {
             store,
             events: broadcast::channel(512).0,
             session: RwLock::new(None),
+            launch_code: std::sync::Mutex::new(None),
             factory: Arc::new(Adapters),
         }
+    }
+
+    /// A code that signs in the window Otake opens, once. The window's URL
+    /// shows up in the process list, which other users of the machine can
+    /// read: the token must not be in it, and this code is worthless as soon
+    /// as the window has loaded.
+    pub fn issue_launch_code(&self) -> String {
+        let code = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        *self
+            .launch_code
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(code.clone());
+        code
+    }
+
+    /// True for the unused launch code, which this call uses up.
+    pub fn redeem_launch_code(&self, given: &str) -> bool {
+        let mut slot = self
+            .launch_code
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let valid = slot
+            .as_deref()
+            .is_some_and(|code| crate::http::same(given, code));
+        if valid {
+            *slot = None;
+        }
+        valid
     }
 
     /// The open vault, or the `no_vault` error.

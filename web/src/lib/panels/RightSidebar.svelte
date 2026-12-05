@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, type Backlink, type Hit } from '../api';
+  import { api, type Backlink, type Hit, type Link } from '../api';
   import { createLinkedNote, openPath } from '../actions';
   import { meta } from '../stores/meta.svelte';
   import { tabs } from '../stores/tabs.svelte';
@@ -28,6 +28,24 @@
   });
 
   const backlinkCount = $derived(data?.backlinks.length ?? 0);
+
+  type OutgoingLink = { key: string; link: Link; count: number; embed: boolean };
+
+  // One row per distinct target, however many times the note links to it.
+  const outgoing = $derived.by<OutgoingLink[]>(() => {
+    const byKey = new Map<string, OutgoingLink>();
+    for (const link of data?.links ?? []) {
+      const key = link.resolved ? `note:${link.resolved}` : `new:${link.target}`;
+      const seen = byKey.get(key);
+      if (seen) {
+        seen.count += 1;
+        seen.embed ||= link.embed;
+      } else {
+        byKey.set(key, { key, link, count: 1, embed: link.embed });
+      }
+    }
+    return [...byKey.values()];
+  });
 
   let similar = $state<Hit[]>([]);
 
@@ -90,22 +108,24 @@
         {/if}
       </Section>
 
-      <Section title="Outgoing links" count={data.links.length}>
-        {#if data.links.length === 0}
+      <Section title="Outgoing links" count={outgoing.length}>
+        {#if outgoing.length === 0}
           <p class="muted">No links.</p>
         {:else}
           <ul class="list">
-            {#each data.links as link, i (i)}
+            {#each outgoing as item (item.key)}
               <li>
-                {#if link.resolved}
-                  <button class="item" onclick={() => openPath(link.resolved ?? '')}>
-                    <span class="item-text">{link.display ?? link.target}</span>
-                    {#if link.embed}<span class="tag-badge">embed</span>{/if}
+                {#if item.link.resolved}
+                  <button class="item" onclick={() => openPath(item.link.resolved ?? '')}>
+                    <span class="item-text">{item.link.display ?? item.link.target}</span>
+                    {#if item.embed}<span class="tag-badge">embed</span>{/if}
+                    {#if item.count > 1}<span class="tag-badge">×{item.count}</span>{/if}
                   </button>
                 {:else}
-                  <button class="item unresolved" title="Create this note" onclick={() => createLinkedNote(link.target)}>
-                    <span class="item-text">{link.display ?? link.target}</span>
+                  <button class="item unresolved" title="Create this note" onclick={() => createLinkedNote(item.link.target)}>
+                    <span class="item-text">{item.link.display ?? item.link.target}</span>
                     <span class="tag-badge">new</span>
+                    {#if item.count > 1}<span class="tag-badge">×{item.count}</span>{/if}
                   </button>
                 {/if}
               </li>

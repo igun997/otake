@@ -72,28 +72,46 @@
 }
 
 .markdown .callout {
+  --callout: var(--text-muted);
   margin: 1em 0;
   padding: 0.6em 1em 0.8em;
   border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
+  border-left: 3px solid var(--callout);
   border-radius: var(--radius);
-  background: var(--bg-sidebar);
+  background: color-mix(in srgb, var(--callout) 8%, var(--bg-sidebar));
+}
+
+.markdown .callout-info {
+  --callout: var(--link);
+}
+
+.markdown .callout-tip {
+  --callout: var(--ok);
+}
+
+.markdown .callout-warning {
+  --callout: var(--warn);
+}
+
+.markdown .callout-danger {
+  --callout: var(--danger);
 }
 
 .markdown .callout-title {
-  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
   margin-bottom: 0.3em;
+  font-weight: 700;
+  color: var(--callout);
+}
+
+.markdown .callout-icon {
+  flex: none;
 }
 
 .markdown .callout-body > :last-child {
   margin-bottom: 0;
-}
-
-.markdown .callout-warning,
-.markdown .callout-caution,
-.markdown .callout-danger,
-.markdown .callout-bug {
-  border-left-color: var(--warn);
 }
 
 .markdown hr {

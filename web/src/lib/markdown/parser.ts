@@ -22,6 +22,36 @@ export type RenderEnv = {
 type WikiMeta = { target: string; alias: string | null; embed: boolean };
 type CalloutMeta = { callout: string; title: string };
 
+type CalloutFamily = 'info' | 'tip' | 'warning' | 'danger' | 'neutral';
+
+/** Callout types grouped into the colour families the stylesheet knows. */
+const CALLOUT_FAMILY: Record<string, CalloutFamily> = {
+  note: 'info', info: 'info', todo: 'info', abstract: 'info', summary: 'info', tldr: 'info',
+  tip: 'tip', hint: 'tip', important: 'tip', success: 'tip', check: 'tip', done: 'tip',
+  warning: 'warning', caution: 'warning', attention: 'warning', question: 'warning', help: 'warning', faq: 'warning',
+  danger: 'danger', error: 'danger', failure: 'danger', fail: 'danger', missing: 'danger', bug: 'danger',
+  quote: 'neutral', cite: 'neutral', example: 'neutral',
+};
+
+/** The colour family of a callout type; unknown types are neutral. */
+function calloutFamily(type: string): CalloutFamily {
+  return (Object.hasOwn(CALLOUT_FAMILY, type) ? CALLOUT_FAMILY[type] : undefined) ?? 'neutral';
+}
+
+const CALLOUT_ICON_PATHS: Record<CalloutFamily, string> = {
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+  tip: '<path d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5A4.61 4.61 0 0 1 8.91 14"/><path d="M9 18h6"/><path d="M10 22h4"/>',
+  warning:
+    '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  danger: '<path d="M12 8v4"/><path d="M12 16h.01"/><path d="M7.86 2h8.28L22 7.86v8.28L16.14 22H7.86L2 16.14V7.86z"/>',
+  neutral:
+    '<path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/>',
+};
+
+function calloutIcon(family: CalloutFamily): string {
+  return `<svg class="callout-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${CALLOUT_ICON_PATHS[family]}</svg>`;
+}
+
 const WIKI = /^!?\[\[([^[\]\n]+?)\]\]/;
 const TAG = /^#([\p{L}\p{N}_\-/]+)/u;
 const CHECKBOX = /^\[([ xX])\](?:[ \t]+|$)/;
@@ -234,8 +264,9 @@ function createParser(): Md {
   rules.blockquote_open = (tokens, idx, options, _env, self) => {
     const meta = tokens[idx]?.meta as CalloutMeta | null | undefined;
     if (!meta?.callout) return self.renderToken(tokens, idx, options);
+    const family = calloutFamily(meta.callout);
     const callout = escapeHtml(meta.callout);
-    return `<div class="callout callout-${callout}" data-callout="${callout}"><div class="callout-title">${escapeHtml(meta.title)}</div><div class="callout-body">\n`;
+    return `<div class="callout callout-${family}" data-callout="${callout}"><div class="callout-title">${calloutIcon(family)}${escapeHtml(meta.title)}</div><div class="callout-body">\n`;
   };
 
   rules.blockquote_close = (tokens, idx, options, _env, self) => {

@@ -1,5 +1,5 @@
 /** A YAML front matter block, read as flat key/value pairs (no nested mappings). */
-export type FrontMatter = { key: string; values: string[]; list: boolean }[];
+export type FrontMatter = { key: string; values: string[] }[];
 
 export type SplitNote = {
   frontMatter: FrontMatter | null;
@@ -24,17 +24,15 @@ function parseSubset(lines: string[]): FrontMatter {
     if (!raw.trim() || raw.trimStart().startsWith('#')) continue;
     const item = /^\s*-\s+(.*)$/.exec(raw);
     if (item && current) {
-      current.list = true;
       current.values.push(unquote(item[1] ?? ''));
       continue;
     }
     const kv = /^([^\s#][^:]*):(.*)$/.exec(raw);
     if (!kv) continue;
-    current = { key: (kv[1] ?? '').trim(), values: [], list: false };
+    current = { key: (kv[1] ?? '').trim(), values: [] };
     out.push(current);
     const value = (kv[2] ?? '').trim();
     if (value.startsWith('[') && value.endsWith(']')) {
-      current.list = true;
       current.values = value
         .slice(1, -1)
         .split(',')

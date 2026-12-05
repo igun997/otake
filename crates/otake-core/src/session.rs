@@ -401,22 +401,13 @@ impl Session {
 
     /// Ask the configured (or the given, unsaved) model for one word.
     pub async fn llm_test(&self, overrides: &Value) -> Value {
-        let mut llm = self.settings().llm.effective();
-        let given = |key: &str| {
-            overrides[key]
-                .as_str()
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
+        let stored = self.settings().llm;
+        let llm = match stored.for_test(overrides, &crate::settings::LlmEnv::read()) {
+            Ok(llm) => llm,
+            Err(e) => {
+                return json!({"ok": false, "model": stored.effective().model, "message": e.to_string()})
+            }
         };
-        if let Some(v) = given("base_url") {
-            llm.base_url = v.to_string();
-        }
-        if let Some(v) = given("api_key") {
-            llm.api_key = v.to_string();
-        }
-        if let Some(v) = given("model") {
-            llm.model = v.to_string();
-        }
         let answer = async {
             let client = LlmClient::new(&llm.base_url, &llm.api_key)?;
             let parts = [Part::Text("Reply with the single word: ok".into())];
@@ -795,22 +786,30 @@ impl Session {
             .into_iter()
             .filter_map(|hit| {
                 let entry = index.entry(&hit.id)?;
-                let mut snippet = hit.snippet;
-                if snippet.trim().is_empty() && entry.kind == Kind::Note {
-                    if let Ok(text) = self.vault.read_text(&entry.path) {
-                        snippet = search::snippet(terms, &text);
+                let title = index.title(&entry.path);
+                let leads = [entry.name.as_str(), title.as_str(), hit.heading.as_str()];
+                let mut snippet = search::tidy(&hit.snippet, &leads);
+                if snippet.is_empty() {
+                    // The adapter matched without a passage, or on a heading
+                    // alone: quote the file's own text.
+                    let text = if entry.kind == Kind::Note {
+                        self.vault.read_text(&entry.path).ok()
+                    } else {
+                        self.sync
+                            .cached_hash(entry)
+                            .and_then(|hash| self.derived.get(&hash))
+                            .and_then(|derived| derived.text)
+                    };
+                    if let Some(text) = text {
+                        let quote = search::snippet(terms, search::body(&text));
+                        snippet = search::tidy(&quote, &leads);
                     }
                 }
                 Some(Hit {
-                    title: index.title(&entry.path),
                     kind: entry.kind,
                     path: hit.id,
-                    // One line of text without heading markers: the UI shows it as is.
-                    snippet: snippet
-                        .split_whitespace()
-                        .filter(|word| !word.bytes().all(|b| b == b'#'))
-                        .collect::<Vec<_>>()
-                        .join(" "),
+                    snippet,
+                    title,
                     heading: hit.heading,
                     score: hit.score,
                 })
@@ -917,7 +916,7 @@ fn local_search(
             let snippet = if content.is_empty() {
                 String::new()
             } else {
-                search::snippet(terms, &content)
+                search::snippet(terms, search::body(&content))
             };
             Some(SearchHit {
                 id: entry.path.clone(),

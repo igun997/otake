@@ -187,10 +187,11 @@ fn heading(trimmed: &str, line: usize) -> Option<Heading> {
     })
 }
 
+/// The line a link stands on, as readable text.
 fn context_of(line: &str) -> String {
-    let line = line.trim();
+    let line = crate::search::tidy(line, &[]);
     if line.len() <= CONTEXT_MAX {
-        return line.to_string();
+        return line;
     }
     let mut end = CONTEXT_MAX;
     while !line.is_char_boundary(end) {

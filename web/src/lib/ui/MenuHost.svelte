@@ -62,8 +62,12 @@
     }
   }
 
+  // Close and hand focus back BEFORE the action runs: an action that moves
+  // focus (inline rename) must not have it taken away by the closing menu.
   function activate(run: () => void): void {
-    pop?.hidePopover();
+    const back = menu.request?.returnFocus ?? null;
+    menu.close();
+    back?.focus();
     run();
   }
 </script>

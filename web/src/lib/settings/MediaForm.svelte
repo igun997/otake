@@ -1,6 +1,6 @@
 <script lang="ts">
   import { TriangleAlert } from '@lucide/svelte';
-  import { api, type MediaMode } from '../api';
+  import { api, type MediaMode, type Settings } from '../api';
   import { errorMessage } from '../util';
   import type { SettingsDraft } from './draft.svelte';
 
@@ -12,6 +12,12 @@
     { key: 'audio', label: 'Audio' },
     { key: 'video', label: 'Video' },
   ];
+
+  const envHint = "Set by the server's environment";
+
+  function isOverridden(field: Settings['llm']['overridden'][number]): boolean {
+    return draft.value.llm.overridden.includes(field);
+  }
 
   const anyAdvanced = $derived(
     (Object.keys(draft.value.media) as (keyof typeof draft.value.media)[]).some(
@@ -29,11 +35,10 @@
   async function test(): Promise<void> {
     testing = true;
     testResult = null;
-    const body: { base_url: string; model: string; api_key?: string } = {
-      base_url: draft.value.llm.base_url,
-      model: draft.value.llm.model,
-    };
-    if (draft.apiKeyInput !== null) body.api_key = draft.apiKeyInput;
+    const body: { base_url?: string; model?: string; api_key?: string } = {};
+    if (!isOverridden('base_url')) body.base_url = draft.value.llm.base_url;
+    if (!isOverridden('model')) body.model = draft.value.llm.model;
+    if (!isOverridden('api_key') && draft.apiKeyInput !== null) body.api_key = draft.apiKeyInput;
     try {
       const res = await api.testLlm(body);
       testResult = { ok: res.ok, message: res.ok ? `${res.model}: ${res.message}` : res.message };
@@ -97,28 +102,47 @@
 
     <label class="field">
       <span>Base URL</span>
-      <input class="input" type="url" bind:value={draft.value.llm.base_url} placeholder="https://api.openai.com/v1" />
-      <span class="field-hint">OpenAI-compatible endpoint.</span>
-    </label>
-
-    <label class="field">
-      <span>API key</span>
       <input
         class="input"
-        type="password"
-        autocomplete="off"
-        value={draft.apiKeyInput ?? ''}
-        oninput={(e) => (draft.apiKeyInput = e.currentTarget.value)}
-        placeholder={draft.value.llm.api_key_set ? 'Saved. Type to replace.' : 'Not set'}
+        type="url"
+        bind:value={draft.value.llm.base_url}
+        placeholder="https://api.openai.com/v1"
+        disabled={isOverridden('base_url')}
       />
-      {#if draft.value.llm.api_key_set && draft.apiKeyInput === null}
-        <span class="field-hint">saved</span>
-      {/if}
+      <span class="field-hint">{isOverridden('base_url') ? envHint : 'OpenAI-compatible endpoint.'}</span>
     </label>
+
+    {#if isOverridden('api_key')}
+      <div class="field">
+        <span>API key</span>
+        <span class="field-hint">{envHint}</span>
+      </div>
+    {:else}
+      <label class="field">
+        <span>API key</span>
+        <input
+          class="input"
+          type="password"
+          autocomplete="off"
+          value={draft.apiKeyInput ?? ''}
+          oninput={(e) => (draft.apiKeyInput = e.currentTarget.value)}
+          placeholder={draft.value.llm.api_key_set ? 'Saved. Type to replace.' : 'Not set'}
+        />
+        {#if draft.value.llm.api_key_set && draft.apiKeyInput === null}
+          <span class="field-hint">saved</span>
+        {/if}
+      </label>
+    {/if}
 
     <label class="field">
       <span>Model</span>
-      <input class="input" bind:value={draft.value.llm.model} placeholder="A multimodal chat model" />
+      <input
+        class="input"
+        bind:value={draft.value.llm.model}
+        placeholder="A multimodal chat model"
+        disabled={isOverridden('model')}
+      />
+      {#if isOverridden('model')}<span class="field-hint">{envHint}</span>{/if}
     </label>
 
     <label class="field">

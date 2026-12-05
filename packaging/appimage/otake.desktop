@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Otake
+GenericName=Knowledge Base
+Comment=Linked Markdown notes, searchable together with images, PDFs, audio and video
+Exec=otake
+Icon=otake
+Terminal=false
+Categories=Office;
+Keywords=notes;markdown;knowledge;wiki;vault;
+StartupWMClass=otake

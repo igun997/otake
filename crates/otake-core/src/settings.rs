@@ -136,22 +136,88 @@ impl Default for LlmSettings {
     }
 }
 
+/// Model settings fixed by the server's environment (`OTAKE_LLM_BASE_URL`,
+/// `OTAKE_LLM_API_KEY`, `OTAKE_LLM_MODEL`), so a server needs no key on disk.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LlmEnv {
+    pub base_url: Option<String>,
+    pub api_key: Option<String>,
+    pub model: Option<String>,
+}
+
+impl LlmEnv {
+    pub fn read() -> LlmEnv {
+        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        LlmEnv {
+            base_url: var("OTAKE_LLM_BASE_URL").map(|v| v.trim().trim_end_matches('/').to_string()),
+            api_key: var("OTAKE_LLM_API_KEY"),
+            model: var("OTAKE_LLM_MODEL").map(|v| v.trim().to_string()),
+        }
+    }
+
+    /// Names of the settings the environment fixes.
+    pub fn overridden(&self) -> Vec<&'static str> {
+        [
+            ("base_url", self.base_url.is_some()),
+            ("api_key", self.api_key.is_some()),
+            ("model", self.model.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(name, set)| set.then_some(name))
+        .collect()
+    }
+}
+
 impl LlmSettings {
-    /// The stored settings with `OTAKE_LLM_BASE_URL`, `OTAKE_LLM_API_KEY` and
-    /// `OTAKE_LLM_MODEL` on top, so a headless server needs no key on disk.
+    /// The stored settings with the environment on top.
     pub fn effective(&self) -> LlmSettings {
+        self.with(&LlmEnv::read())
+    }
+
+    pub fn with(&self, env: &LlmEnv) -> LlmSettings {
         let mut llm = self.clone();
-        let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-        if let Some(v) = env("OTAKE_LLM_BASE_URL") {
-            llm.base_url = v;
+        if let Some(v) = &env.base_url {
+            llm.base_url = v.clone();
         }
-        if let Some(v) = env("OTAKE_LLM_API_KEY") {
-            llm.api_key = v;
+        if let Some(v) = &env.api_key {
+            llm.api_key = v.clone();
         }
-        if let Some(v) = env("OTAKE_LLM_MODEL") {
-            llm.model = v;
+        if let Some(v) = &env.model {
+            llm.model = v.clone();
         }
         llm
+    }
+
+    /// What a connection test should talk to: the stored settings, the
+    /// unsaved values of the form (`base_url`, `api_key`, `model`), then the
+    /// environment. Refuses to send a key to an endpoint it was not entered
+    /// for: a saved or environment key only ever goes to the saved endpoint.
+    pub fn for_test(&self, form: &Value, env: &LlmEnv) -> Result<LlmSettings> {
+        let given = |key: &str| form[key].as_str().map(str::trim).filter(|v| !v.is_empty());
+        let mut llm = self.clone();
+        if let Some(v) = given("base_url") {
+            llm.base_url = v.trim_end_matches('/').to_string();
+        }
+        if let Some(v) = given("model") {
+            llm.model = v.to_string();
+        }
+        let typed_key = given("api_key");
+        if let Some(v) = typed_key {
+            llm.api_key = v.to_string();
+        }
+        let llm = llm.with(env);
+        let other_endpoint = llm.base_url != self.with(env).base_url;
+        if other_endpoint && env.api_key.is_some() {
+            return Err(Error::invalid(
+                "the API key comes from the server's environment and is only used with the endpoint configured there",
+            ));
+        }
+        if other_endpoint && typed_key.is_none() {
+            return Err(Error::invalid(
+                "enter the API key for this endpoint: the saved key is only sent to the saved endpoint",
+            ));
+        }
+        Ok(llm)
     }
 
     /// Identity of what produces the generated text; a stored failure is
@@ -249,8 +315,13 @@ impl Settings {
         Ok(())
     }
 
-    /// The settings as the API shows them: secrets replaced by `*_set` flags.
+    /// The settings as the API shows them: secrets replaced by `*_set` flags,
+    /// and the model settings as they are in effect.
     pub fn view(&self) -> Value {
+        self.view_with(&LlmEnv::read())
+    }
+
+    pub fn view_with(&self, env: &LlmEnv) -> Value {
         let mut value = serde_json::to_value(self).unwrap_or(Value::Null);
         if let Some(root) = value.as_object_mut() {
             root.remove("vault_id");
@@ -266,18 +337,26 @@ impl Settings {
             );
         }
         if let Some(llm) = value.pointer_mut("/llm").and_then(Value::as_object_mut) {
+            let effective = self.llm.with(env);
             llm.remove("api_key");
             llm.insert(
                 "api_key_set".into(),
-                Value::Bool(!self.llm.effective().api_key.is_empty()),
+                Value::Bool(!effective.api_key.is_empty()),
             );
+            llm.insert("base_url".into(), Value::String(effective.base_url));
+            llm.insert("model".into(), Value::String(effective.model));
+            llm.insert("overridden".into(), env.overridden().into());
         }
         value
     }
 
     /// Apply a `view`-shaped document. A secret that is absent or null keeps
     /// its stored value; an empty string clears it.
-    pub fn updated(&self, mut input: Value) -> Result<Settings> {
+    pub fn updated(&self, input: Value) -> Result<Settings> {
+        self.updated_with(input, &LlmEnv::read())
+    }
+
+    pub fn updated_with(&self, mut input: Value, env: &LlmEnv) -> Result<Settings> {
         let take_secret = |input: &mut Value, parent: &str, key: &str| -> Option<String> {
             let object = input.pointer_mut(parent)?.as_object_mut()?;
             object.remove(&format!("{key}_set"));
@@ -293,8 +372,20 @@ impl Settings {
             serde_json::from_value(input).map_err(|e| Error::invalid(format!("settings: {e}")))?;
         next.vault_id = self.vault_id.clone();
         next.adapter.uteke.token = token.unwrap_or_else(|| self.adapter.uteke.token.clone());
-        next.llm.api_key = api_key.unwrap_or_else(|| self.llm.api_key.clone());
+        next.llm.api_key = api_key.clone().unwrap_or_else(|| self.llm.api_key.clone());
+        // What the environment fixes is shown, not edited: keep what is stored.
+        if env.base_url.is_some() {
+            next.llm.base_url = self.llm.base_url.clone();
+        }
+        if env.model.is_some() {
+            next.llm.model = self.llm.model.clone();
+        }
         next.validate()?;
+        // A stored key belongs to the endpoint it was entered for: it is
+        // never sent to another one.
+        if next.llm.base_url != self.llm.base_url && api_key.is_none() {
+            next.llm.api_key.clear();
+        }
         Ok(next)
     }
 
@@ -394,6 +485,82 @@ mod tests {
         let mut bad = settings.view();
         bad["adapter"]["uteke"]["mode"] = json!("external");
         assert!(settings.updated(bad).is_err());
+    }
+
+    #[test]
+    fn environment_wins_and_keys_stay_with_their_endpoint() {
+        let mut settings = Settings::default();
+        settings.llm.base_url = "https://saved.example/v1".into();
+        settings.llm.api_key = "saved-key".into();
+        let env = LlmEnv {
+            base_url: Some("https://env.example/v1".into()),
+            api_key: Some("env-key".into()),
+            model: None,
+        };
+
+        // The view shows what is in effect and says what cannot be edited.
+        let view = settings.view_with(&env);
+        assert_eq!(view["llm"]["base_url"], "https://env.example/v1");
+        assert_eq!(view["llm"]["overridden"], json!(["base_url", "api_key"]));
+        // Saving that view back must not store the environment's endpoint.
+        let saved = settings.updated_with(view, &env).unwrap();
+        assert_eq!(saved.llm.base_url, "https://saved.example/v1");
+        assert_eq!(saved.llm.api_key, "saved-key");
+
+        // A test with another URL in the form still goes to the environment's endpoint.
+        let form = json!({"base_url": "https://api.openai.com/v1", "model": "m"});
+        let tested = settings.llm.for_test(&form, &env).unwrap();
+        assert_eq!(
+            (tested.base_url.as_str(), tested.api_key.as_str()),
+            ("https://env.example/v1", "env-key")
+        );
+
+        // Without an environment endpoint, neither the environment's key nor
+        // the saved key may travel to a URL typed into the form.
+        let key_only = LlmEnv {
+            api_key: Some("env-key".into()),
+            ..LlmEnv::default()
+        };
+        assert!(settings.llm.for_test(&form, &key_only).is_err());
+        assert!(settings.llm.for_test(&form, &LlmEnv::default()).is_err());
+        let typed = json!({"base_url": "https://api.openai.com/v1", "api_key": "typed"});
+        assert_eq!(
+            settings
+                .llm
+                .for_test(&typed, &LlmEnv::default())
+                .unwrap()
+                .api_key,
+            "typed"
+        );
+        assert_eq!(
+            settings
+                .llm
+                .for_test(&json!({}), &LlmEnv::default())
+                .unwrap()
+                .api_key,
+            "saved-key"
+        );
+
+        // Saving a new endpoint without a new key drops the old key.
+        let mut moved = settings.view_with(&LlmEnv::default());
+        moved["llm"]["base_url"] = json!("https://other.example/v1");
+        assert_eq!(
+            settings
+                .updated_with(moved.clone(), &LlmEnv::default())
+                .unwrap()
+                .llm
+                .api_key,
+            ""
+        );
+        moved["llm"]["api_key"] = json!("new-key");
+        assert_eq!(
+            settings
+                .updated_with(moved, &LlmEnv::default())
+                .unwrap()
+                .llm
+                .api_key,
+            "new-key"
+        );
     }
 
     #[test]
