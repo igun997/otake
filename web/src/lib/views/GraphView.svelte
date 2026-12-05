@@ -1,0 +1,405 @@
+<script lang="ts">
+  import { untrack } from 'svelte';
+  import {
+    forceCenter,
+    forceCollide,
+    forceLink,
+    forceManyBody,
+    forceSimulation,
+    type Simulation,
+    type SimulationLinkDatum,
+    type SimulationNodeDatum,
+  } from 'd3-force';
+  import { createLinkedNote, openPath } from '../actions';
+  import { api, type GraphNode, type GraphResponse } from '../api';
+  import { tabs } from '../stores/tabs.svelte';
+  import { theme } from '../stores/theme.svelte';
+  import { toasts } from '../stores/toasts.svelte';
+  import { vault } from '../stores/vault.svelte';
+  import { errorMessage } from '../util';
+
+  type GNode = SimulationNodeDatum & GraphNode & { degree: number };
+  type GLink = SimulationLinkDatum<GNode> & { embed: boolean };
+
+  let host = $state<HTMLDivElement>();
+  let canvas = $state<HTMLCanvasElement>();
+  let loading = $state(true);
+  let empty = $state(false);
+
+  // Simulation and view state. Not reactive: the canvas is redrawn explicitly.
+  let nodes: GNode[] = [];
+  let links: GLink[] = [];
+  let adjacency = new Map<string, Set<string>>();
+  let sim: Simulation<GNode, GLink> | null = null;
+  let width = 0;
+  let height = 0;
+  let scale = 1;
+  let panX = 0;
+  let panY = 0;
+  let hovered: GNode | null = null;
+  let dragging: GNode | null = null;
+  let panFrom: { x: number; y: number } | null = null;
+  let travelled = 0;
+  let frame = 0;
+
+  function radiusOf(node: GNode): number {
+    return 4 + Math.min(node.degree, 12) * 0.7;
+  }
+
+  function schedule(): void {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      draw();
+    });
+  }
+
+  function cssColors(): Record<'note' | 'attach' | 'missing' | 'edge' | 'hot' | 'text' | 'bg' | 'accent', string> {
+    const style = getComputedStyle(document.documentElement);
+    const read = (name: string): string => style.getPropertyValue(name).trim();
+    return {
+      note: read('--graph-note'),
+      attach: read('--graph-attach'),
+      missing: read('--graph-missing'),
+      edge: read('--graph-edge'),
+      hot: read('--graph-edge-hot'),
+      text: read('--text'),
+      bg: read('--bg'),
+      accent: read('--accent-strong'),
+    };
+  }
+
+  function draw(): void {
+    const ctx = canvas?.getContext('2d');
+    if (!ctx) return;
+    const dpr = window.devicePixelRatio || 1;
+    const colors = cssColors();
+    const activePath = tabs.active && tabs.active.kind !== 'graph' ? tabs.active.path : null;
+    const focus = hovered?.id ?? null;
+    const focusNeighbors = focus ? (adjacency.get(focus) ?? new Set<string>()) : null;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    ctx.translate(width / 2 + panX, height / 2 + panY);
+    ctx.scale(scale, scale);
+
+    for (const link of links) {
+      const s = link.source as GNode;
+      const t = link.target as GNode;
+      if (s.x === undefined || t.x === undefined || s.y === undefined || t.y === undefined) continue;
+      const hot = focus !== null && (s.id === focus || t.id === focus);
+      ctx.strokeStyle = hot ? colors.hot : colors.edge;
+      ctx.lineWidth = (hot ? 1.5 : 1) / scale;
+      ctx.setLineDash(link.embed ? [4 / scale, 3 / scale] : []);
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y);
+      ctx.lineTo(t.x, t.y);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    for (const node of nodes) {
+      if (node.x === undefined || node.y === undefined) continue;
+      const lit = focus === null || node.id === focus || (focusNeighbors?.has(node.id) ?? false);
+      const r = radiusOf(node);
+      ctx.globalAlpha = lit ? 1 : 0.25;
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
+      if (node.exists) {
+        ctx.fillStyle = node.kind === 'note' ? colors.note : colors.attach;
+        ctx.fill();
+      } else {
+        ctx.fillStyle = colors.bg;
+        ctx.fill();
+        ctx.strokeStyle = colors.missing;
+        ctx.lineWidth = 1.5 / scale;
+        ctx.setLineDash([3 / scale, 2 / scale]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (node.id === activePath) {
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, r + 3 / scale, 0, Math.PI * 2);
+        ctx.strokeStyle = colors.accent;
+        ctx.lineWidth = 2 / scale;
+        ctx.stroke();
+      }
+      if (scale > 0.6 || node === hovered || node.id === activePath) {
+        ctx.font = `${12 / scale}px ${getComputedStyle(document.body).fontFamily}`;
+        ctx.fillStyle = colors.text;
+        ctx.fillText(node.title, node.x + r + 3 / scale, node.y + 4 / scale);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /** Canvas pixel -> graph coordinates. */
+  function toWorld(clientX: number, clientY: number): { x: number; y: number } {
+    const rect = canvas?.getBoundingClientRect();
+    const left = rect?.left ?? 0;
+    const top = rect?.top ?? 0;
+    return {
+      x: (clientX - left - width / 2 - panX) / scale,
+      y: (clientY - top - height / 2 - panY) / scale,
+    };
+  }
+
+  function nodeAt(point: { x: number; y: number }): GNode | null {
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const node = nodes[i];
+      if (!node || node.x === undefined || node.y === undefined) continue;
+      const dx = node.x - point.x;
+      const dy = node.y - point.y;
+      const reach = radiusOf(node) + 4 / scale;
+      if (dx * dx + dy * dy <= reach * reach) return node;
+    }
+    return null;
+  }
+
+  function buildSimulation(graph: GraphResponse): void {
+    sim?.stop();
+    const degree = new Map<string, number>();
+    for (const edge of graph.edges) {
+      degree.set(edge.source, (degree.get(edge.source) ?? 0) + 1);
+      degree.set(edge.target, (degree.get(edge.target) ?? 0) + 1);
+    }
+    nodes = graph.nodes.map((n) => ({ ...n, degree: degree.get(n.id) ?? 0 }));
+    const known = new Set(nodes.map((n) => n.id));
+    links = graph.edges
+      .filter((e) => known.has(e.source) && known.has(e.target))
+      .map((e) => ({ source: e.source, target: e.target, embed: e.embed }));
+
+    adjacency = new Map();
+    for (const link of links) {
+      const s = link.source as string;
+      const t = link.target as string;
+      if (!adjacency.has(s)) adjacency.set(s, new Set());
+      if (!adjacency.has(t)) adjacency.set(t, new Set());
+      adjacency.get(s)?.add(t);
+      adjacency.get(t)?.add(s);
+    }
+
+    empty = nodes.length === 0;
+    sim = forceSimulation<GNode>(nodes)
+      .force(
+        'link',
+        forceLink<GNode, GLink>(links)
+          .id((d) => d.id)
+          .distance(70),
+      )
+      .force('charge', forceManyBody<GNode>().strength(-180))
+      .force('center', forceCenter(0, 0))
+      .force(
+        'collide',
+        forceCollide<GNode>().radius((d) => radiusOf(d) + 4),
+      )
+      .on('tick', schedule);
+    if (document.hidden) sim.stop();
+  }
+
+  async function load(): Promise<void> {
+    loading = true;
+    try {
+      buildSimulation(await api.graph());
+    } catch (err) {
+      toasts.show(errorMessage(err), 'error');
+    } finally {
+      loading = false;
+    }
+  }
+
+  function resize(): void {
+    if (!host || !canvas) return;
+    width = host.clientWidth;
+    height = host.clientHeight;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.max(1, Math.floor(width * dpr));
+    canvas.height = Math.max(1, Math.floor(height * dpr));
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
+    schedule();
+  }
+
+  function open(node: GNode): void {
+    if (node.exists) openPath(node.id);
+    else void createLinkedNote(node.title);
+  }
+
+  function onPointerDown(event: PointerEvent): void {
+    const node = nodeAt(toWorld(event.clientX, event.clientY));
+    travelled = 0;
+    canvas?.setPointerCapture(event.pointerId);
+    if (node) {
+      dragging = node;
+      node.fx = node.x;
+      node.fy = node.y;
+      sim?.alphaTarget(0.3).restart();
+    } else {
+      panFrom = { x: event.clientX, y: event.clientY };
+    }
+  }
+
+  function onPointerMove(event: PointerEvent): void {
+    if (dragging) {
+      const point = toWorld(event.clientX, event.clientY);
+      dragging.fx = point.x;
+      dragging.fy = point.y;
+      travelled += 1;
+      schedule();
+      return;
+    }
+    if (panFrom) {
+      const dx = event.clientX - panFrom.x;
+      const dy = event.clientY - panFrom.y;
+      panX += dx;
+      panY += dy;
+      panFrom = { x: event.clientX, y: event.clientY };
+      travelled += Math.abs(dx) + Math.abs(dy);
+      schedule();
+      return;
+    }
+    const node = nodeAt(toWorld(event.clientX, event.clientY));
+    if (node !== hovered) {
+      hovered = node;
+      if (canvas) canvas.style.cursor = node ? 'pointer' : 'grab';
+      schedule();
+    }
+  }
+
+  function onPointerUp(): void {
+    if (dragging) {
+      const node = dragging;
+      dragging = null;
+      node.fx = null;
+      node.fy = null;
+      sim?.alphaTarget(0);
+      if (travelled < 4) open(node);
+    }
+    panFrom = null;
+  }
+
+  // Wheel zoom around the pointer. Needs a non-passive listener to stop page scrolling.
+  $effect(() => {
+    const el = canvas;
+    if (!el) return;
+    const onWheel = (event: WheelEvent): void => {
+      event.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const px = event.clientX - rect.left - width / 2;
+      const py = event.clientY - rect.top - height / 2;
+      const next = Math.min(4, Math.max(0.2, scale * Math.exp(-event.deltaY * 0.0015)));
+      const ratio = next / scale;
+      panX = px - (px - panX) * ratio;
+      panY = py - (py - panY) * ratio;
+      scale = next;
+      schedule();
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  });
+
+  // Keep the canvas sized to its host.
+  $effect(() => {
+    const el = host;
+    if (!el) return;
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
+  // Stop the simulation while the page is hidden; resume when it is shown again.
+  $effect(() => {
+    const onVisibility = (): void => {
+      if (document.hidden) sim?.stop();
+      else sim?.alpha(0.3).restart();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      sim?.stop();
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+    };
+  });
+
+  // Redraw with the new colours when the theme or the active tab changes.
+  $effect(() => {
+    void theme.value;
+    void tabs.activeKey;
+    schedule();
+  });
+
+  // Reload the graph when files are added, removed or renamed.
+  $effect(() => {
+    void vault.entries;
+    untrack(() => void load());
+  });
+
+  function resetView(): void {
+    scale = 1;
+    panX = 0;
+    panY = 0;
+    schedule();
+  }
+</script>
+
+<div class="graph" bind:this={host}>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <canvas
+    bind:this={canvas}
+    aria-label="Graph of notes and their links. Drag to pan, scroll to zoom, click a note to open it."
+    onpointerdown={onPointerDown}
+    onpointermove={onPointerMove}
+    onpointerup={onPointerUp}
+    onpointercancel={onPointerUp}
+    onpointerleave={() => {
+      if (!dragging && !panFrom && hovered) {
+        hovered = null;
+        schedule();
+      }
+    }}
+  ></canvas>
+
+  {#if loading}
+    <p class="status"><span class="spinner"></span> Loading graph…</p>
+  {:else if empty}
+    <p class="status muted">No notes or links yet.</p>
+  {/if}
+
+  <div class="tools">
+    <button class="btn btn-ghost" onclick={resetView}>Reset view</button>
+  </div>
+</div>
+
+<style>
+  .graph {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  canvas {
+    display: block;
+    cursor: grab;
+    touch-action: none;
+  }
+
+  .status {
+    position: absolute;
+    left: 16px;
+    top: 12px;
+    margin: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+  }
+
+  .tools {
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+  }
+</style>

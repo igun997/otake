@@ -1,0 +1,47 @@
+//! Otake core.
+//!
+//! The vault (a folder of Markdown notes and attachments) is the source of
+//! truth. Everything that makes it a knowledge base (indexing, search by
+//! meaning, similarity) is delegated to a [`adapter::KnowledgeAdapter`]; this
+//! crate only keeps what a UI needs instantly and offline: the file tree and
+//! the link graph.
+
+pub mod adapter;
+pub mod app;
+pub mod error;
+pub mod index;
+pub mod kind;
+pub mod llm;
+pub mod markdown;
+pub mod media;
+pub mod paths;
+pub mod search;
+pub mod session;
+pub mod settings;
+mod sync;
+pub mod vault;
+
+pub use error::{Error, Result};
+
+/// Unix time in milliseconds.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Lowercase hex SHA-256 of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    hex(&sha2::Sha256::digest(bytes))
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}

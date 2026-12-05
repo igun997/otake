@@ -1,0 +1,148 @@
+<script lang="ts">
+  import { menu } from '../stores/menu.svelte';
+
+  let pop = $state<HTMLDivElement>();
+  let left = $state(0);
+  let top = $state(0);
+
+  function items(): HTMLButtonElement[] {
+    return [...(pop?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)') ?? [])];
+  }
+
+  // Shows the popover at the request point, keeping it inside the viewport.
+  $effect(() => {
+    const el = pop;
+    const req = menu.request;
+    if (!el) return;
+    if (!req) {
+      if (el.matches(':popover-open')) el.hidePopover();
+      return;
+    }
+    left = req.x;
+    top = req.y;
+    el.showPopover();
+    const r = el.getBoundingClientRect();
+    left = Math.max(8, Math.min(req.x, window.innerWidth - r.width - 8));
+    top = Math.max(8, Math.min(req.y, window.innerHeight - r.height - 8));
+    items()[0]?.focus();
+  });
+
+  // Light dismiss and Escape close the popover natively; reflect that and return focus.
+  $effect(() => {
+    const el = pop;
+    if (!el) return;
+    const onToggle = (event: Event): void => {
+      if ((event as ToggleEvent).newState !== 'closed') return;
+      const back = menu.request?.returnFocus ?? null;
+      menu.close();
+      back?.focus();
+    };
+    el.addEventListener('toggle', onToggle);
+    return () => el.removeEventListener('toggle', onToggle);
+  });
+
+  function onKeydown(event: KeyboardEvent): void {
+    const list = items();
+    const index = list.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      list[(index + 1) % list.length]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      list[(index - 1 + list.length) % list.length]?.focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      list[0]?.focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      list[list.length - 1]?.focus();
+    } else if (event.key === 'Tab') {
+      event.preventDefault();
+      pop?.hidePopover();
+    }
+  }
+
+  function activate(run: () => void): void {
+    pop?.hidePopover();
+    run();
+  }
+</script>
+
+<div
+  bind:this={pop}
+  popover="auto"
+  class="menu"
+  role="menu"
+  tabindex="-1"
+  aria-label="Context menu"
+  style:left="{left}px"
+  style:top="{top}px"
+  onkeydown={onKeydown}
+>
+  {#if menu.request}
+    {#each menu.request.items as entry, i (i)}
+      {#if entry === 'separator'}
+        <div class="menu-sep" role="separator"></div>
+      {:else}
+        <button
+          type="button"
+          role="menuitem"
+          class="menu-item"
+          class:danger={entry.danger}
+          disabled={entry.disabled}
+          onclick={() => activate(entry.run)}
+        >
+          {entry.label}
+        </button>
+      {/if}
+    {/each}
+  {/if}
+</div>
+
+<style>
+  .menu {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    min-width: 200px;
+    padding: 4px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    background: var(--bg-elev);
+    color: var(--text);
+    box-shadow: var(--shadow);
+  }
+
+  .menu-item {
+    display: block;
+    width: 100%;
+    padding: 5px 10px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  .menu-item:hover:not(:disabled),
+  .menu-item:focus-visible {
+    background: var(--bg-active);
+    box-shadow: none;
+    outline: none;
+  }
+
+  .menu-item.danger {
+    color: var(--danger);
+  }
+
+  .menu-item:disabled {
+    opacity: 0.45;
+  }
+
+  .menu-sep {
+    height: 1px;
+    margin: 4px 2px;
+    background: var(--border);
+  }
+</style>

@@ -1,0 +1,247 @@
+/* Rendered Markdown (reading view, AI text). Content is sanitized before it gets here. */
+.markdown {
+  font-family: var(--font-text);
+  font-size: var(--font-size-text);
+  line-height: 1.7;
+  color: var(--text);
+  overflow-wrap: break-word;
+}
+
+.markdown > :first-child {
+  margin-top: 0;
+}
+
+.markdown h1,
+.markdown h2,
+.markdown h3,
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  margin: 1.4em 0 0.5em;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.markdown h1 {
+  font-size: 1.9em;
+}
+
+.markdown h2 {
+  font-size: 1.5em;
+}
+
+.markdown h3 {
+  font-size: 1.25em;
+}
+
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  font-size: 1.05em;
+}
+
+.markdown p {
+  margin: 0.6em 0;
+}
+
+.markdown ul,
+.markdown ol {
+  padding-left: 1.6em;
+  margin: 0.5em 0;
+}
+
+.markdown li {
+  margin: 0.2em 0;
+}
+
+.markdown li.task-list-item {
+  list-style: none;
+  margin-left: -1.2em;
+}
+
+.markdown .task-checkbox {
+  margin: 0 0.5em 0 0;
+  vertical-align: middle;
+}
+
+.markdown blockquote {
+  margin: 0.8em 0;
+  padding: 0.1em 1em;
+  border-left: 3px solid var(--border-strong);
+  color: var(--text-muted);
+}
+
+.markdown .callout {
+  margin: 1em 0;
+  padding: 0.6em 1em 0.8em;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--bg-sidebar);
+}
+
+.markdown .callout-title {
+  font-weight: 700;
+  margin-bottom: 0.3em;
+}
+
+.markdown .callout-body > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown .callout-warning,
+.markdown .callout-caution,
+.markdown .callout-danger,
+.markdown .callout-bug {
+  border-left-color: var(--warn);
+}
+
+.markdown hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 1.5em 0;
+}
+
+.markdown a {
+  color: var(--link);
+  text-decoration: none;
+}
+
+.markdown a:hover {
+  text-decoration: underline;
+}
+
+.markdown a.internal-link.is-unresolved {
+  color: var(--text-faint);
+  text-decoration: underline dashed;
+}
+
+.markdown a.tag {
+  color: var(--accent-strong);
+  text-decoration: none;
+  background: var(--accent-soft);
+  padding: 0 4px;
+  border-radius: 4px;
+}
+
+.markdown code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  background: var(--bg-code);
+}
+
+.markdown pre {
+  overflow: auto;
+  padding: 0.8em 1em;
+  border-radius: var(--radius);
+  background: var(--bg-code);
+  line-height: 1.5;
+}
+
+.markdown pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.markdown table {
+  border-collapse: collapse;
+  margin: 1em 0;
+  display: block;
+  overflow: auto;
+  max-width: 100%;
+}
+
+.markdown th,
+.markdown td {
+  padding: 0.35em 0.7em;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.markdown th {
+  background: var(--bg-sidebar);
+  font-weight: 600;
+}
+
+.markdown mark {
+  background: var(--accent-soft);
+  color: inherit;
+}
+
+.markdown img,
+.markdown video {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius);
+}
+
+.markdown img.embed-image {
+  display: block;
+  margin: 1em auto;
+}
+
+.markdown audio.embed-audio {
+  display: block;
+  width: 100%;
+  margin: 1em 0;
+}
+
+.markdown video.embed-video {
+  display: block;
+  margin: 1em auto;
+}
+
+.markdown iframe.embed-pdf {
+  display: block;
+  width: 100%;
+  height: 70vh;
+  margin: 1em 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+}
+
+.markdown .embed-missing {
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+
+.markdown .embed-note {
+  margin: 1em 0;
+  padding: 0.5em 1em 0.8em;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-sidebar);
+}
+
+.markdown .embed-note-title {
+  display: inline-block;
+  font-weight: 600;
+  margin-bottom: 0.3em;
+}
+
+.markdown .embed-note-body {
+  font-size: 0.97em;
+}
+
+.markdown table.properties {
+  display: table;
+  width: 100%;
+  margin: 0 0 1.2em;
+  font-size: 0.9em;
+}
+
+.markdown table.properties th {
+  width: 28%;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.markdown table.properties ul {
+  margin: 0;
+  padding-left: 1.1em;
+}

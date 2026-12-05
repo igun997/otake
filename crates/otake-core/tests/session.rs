@@ -1,0 +1,169 @@
+//! A vault session end to end, with the built-in adapter standing in for a
+//! real knowledge engine.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use otake_core::adapter::{
+    AdapterContext, AdapterFactory, BuiltinAdapter, KnowledgeAdapter, SearchMode,
+};
+use otake_core::session::Session;
+use otake_core::settings::AdapterSettings;
+use otake_core::vault::Vault;
+use otake_core::Error;
+use tokio::sync::broadcast;
+
+struct Builtin;
+
+#[async_trait]
+impl AdapterFactory for Builtin {
+    async fn create(&self, _: &AdapterSettings, _: &AdapterContext) -> Arc<dyn KnowledgeAdapter> {
+        Arc::new(BuiltinAdapter::new())
+    }
+
+    fn store_id(&self, _: &AdapterSettings, _: &AdapterContext) -> String {
+        "builtin".into()
+    }
+}
+
+async fn open(files: &[(&str, &str)]) -> (tempfile::TempDir, Arc<Session>) {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::open(dir.path()).unwrap();
+    for (path, content) in files {
+        vault.write_text(path, content).unwrap();
+    }
+    let session = Session::open(vault, Arc::new(Builtin), broadcast::channel(64).0)
+        .await
+        .unwrap();
+    (dir, session)
+}
+
+/// Wait until every file of the vault has been sent to the adapter.
+async fn synced(session: &Session) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let status = session.status().await;
+        let index = &status["index"];
+        if index["pending"] == 0 && index["running"] == false && index["total"] == index["indexed"]
+        {
+            return;
+        }
+        assert!(Instant::now() < deadline, "index did not settle: {index}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn found(session: &Session, query: &str) -> Vec<String> {
+    let answer = session.search(query, SearchMode::Fts, 10).await.unwrap();
+    assert!(!answer.degraded);
+    answer.hits.into_iter().map(|h| h.path).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn index_follows_writes_and_removals() {
+    let (_dir, session) = open(&[
+        ("A.md", "alpha text, see [[B]]"),
+        ("B.md", "beta text"),
+        ("img/photo.png", "not really a png"),
+    ])
+    .await;
+    synced(&session).await;
+    assert_eq!(found(&session, "alpha").await, ["A.md"]);
+    // A file that is only referenced is found by its name.
+    assert_eq!(found(&session, "photo").await, ["img/photo.png"]);
+
+    let base = session.read_note("A.md").unwrap().mtime;
+    session
+        .write_note("A.md", "gamma text, see [[B]]", Some(base))
+        .await
+        .unwrap();
+    synced(&session).await;
+    assert!(found(&session, "alpha").await.is_empty());
+    assert_eq!(found(&session, "gamma").await, ["A.md"]);
+
+    session.trash("B.md").await.unwrap();
+    synced(&session).await;
+    assert!(found(&session, "beta").await.is_empty());
+    assert_eq!(session.meta("A.md").unwrap().links[0].resolved, None);
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_write_is_refused() {
+    let (_dir, session) = open(&[("A.md", "one")]).await;
+    let base = session.read_note("A.md").unwrap().mtime;
+    let result = session.write_note("A.md", "two", Some(base - 1)).await;
+    assert!(matches!(result, Err(Error::Conflict(_))));
+    assert_eq!(session.read_note("A.md").unwrap().content, "one");
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn moving_rewrites_links_that_pointed_at_what_moved() {
+    let home = "[[Old Name]] [[Old Name|alias]] [[sub/Old Name#Part]] [md](sub/Old%20Name.md) ![[img.png]] [[Other]]";
+    let (dir, session) = open(&[
+        ("Home.md", home),
+        ("sub/Old Name.md", "x"),
+        ("sub/img.png", "x"),
+        ("Other.md", "x"),
+    ])
+    .await;
+
+    // Renaming a note rewrites wikilinks (bare and by path) and Markdown links.
+    let (entry, edited) = session
+        .move_entry("sub/Old Name.md", "sub/New Name.md")
+        .await
+        .unwrap();
+    assert_eq!((entry.path.as_str(), edited), ("sub/New Name.md", 1));
+    let renamed = "[[New Name]] [[New Name|alias]] [[sub/New Name#Part]] [md](sub/New%20Name.md) ![[img.png]] [[Other]]";
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("Home.md")).unwrap(),
+        renamed
+    );
+
+    // Moving a folder leaves bare names alone and fixes paths.
+    let (_, edited) = session.move_entry("sub", "archive/2024").await.unwrap();
+    assert_eq!(edited, 1);
+    let moved =
+        "[[New Name]] [[New Name|alias]] [[archive/2024/New Name#Part]] [md](archive/2024/New%20Name.md) ![[img.png]] [[Other]]";
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("Home.md")).unwrap(),
+        moved
+    );
+    let resolved: Vec<Option<String>> = session
+        .meta("Home.md")
+        .unwrap()
+        .links
+        .into_iter()
+        .map(|l| l.resolved)
+        .collect();
+    assert!(resolved.iter().all(Option::is_some), "{resolved:?}");
+    assert_eq!(resolved[4].as_deref(), Some("archive/2024/img.png"));
+
+    // An existing destination is never overwritten.
+    let clash = session.move_entry("Other.md", "Home.md").await;
+    assert!(matches!(clash, Err(Error::Conflict(_))));
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn upload_gets_a_free_name_in_the_attachments_folder() {
+    let (dir, session) = open(&[("attachments/pic.png", "first")]).await;
+    let tmp = session.vault().temp_path().unwrap();
+    std::fs::write(&tmp, "second").unwrap();
+    let entry = session.import_file(&tmp, None, "pic.png").await.unwrap();
+    assert_eq!(entry.path, "attachments/pic 1.png");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("attachments/pic.png")).unwrap(),
+        "first"
+    );
+
+    let tmp = session.vault().temp_path().unwrap();
+    std::fs::write(&tmp, "x").unwrap();
+    assert!(session
+        .import_file(&tmp, Some(""), "../escape.txt")
+        .await
+        .is_err());
+    session.close().await;
+}

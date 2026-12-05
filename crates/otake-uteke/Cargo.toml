@@ -1,0 +1,24 @@
+[package]
+name = "otake-uteke"
+description = "Otake knowledge adapter for uteke (managed uteke-serve or an external server)"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+dirs.workspace = true
+flate2 = "1"
+otake-core.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar = "0.4"
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
