@@ -153,7 +153,8 @@ impl Passage {
                     len: segment.range.len(),
                     font,
                     color: look.color.unwrap_or(base.color),
-                    background_color: look.background,
+                    // A span with a background is a chip, painted by `chips`.
+                    background_color: None,
                     underline: look.underline.map(|color| UnderlineStyle {
                         thickness: px(1.),
                         color: Some(color),
@@ -358,8 +359,10 @@ impl Element for Passage {
         };
         *laid.copied.borrow_mut() = selected
             .iter()
-            .map(|range| &self.text[range.clone()])
+            .flat_map(|range| self.text[range.clone()].chars())
+            .filter(|c| *c != CHIP_SPACE)
             .collect();
+        chips(&self.segments, &layout, window);
         for range in selected {
             paint_selection(&layout, range, self.selection, window);
         }
@@ -375,6 +378,43 @@ impl Element for Passage {
             window,
             cx,
         );
+    }
+}
+
+/// The padding inside a chip: part of the text, so that lines wrap around
+/// the whole chip, and left out of what is copied.
+pub(super) const CHIP_SPACE: char = '\u{2009}';
+
+/// How far a chip reaches past its text on each side, and how much shorter
+/// than the line it is, top and bottom.
+const CHIP_PAD: f32 = 1.;
+const CHIP_INSET: f32 = 2.;
+
+/// Paints the chips behind the spans that have a background (tags, inline
+/// code): a rounded box around the text, as the web's `.tag` and `code` have.
+/// A span that wraps gets one box per line.
+fn chips(segments: &[Segment], layout: &TextLayout, window: &mut Window) {
+    for segment in segments {
+        let Some(color) = segment.look.background else {
+            continue;
+        };
+        let (Some(start), Some(end)) = (
+            layout.position_for_index(segment.range.start),
+            layout.position_for_index(segment.range.end),
+        ) else {
+            continue;
+        };
+        let line_height = layout.line_height();
+        for band in selection_bands(start, end, layout.bounds(), line_height) {
+            if band.size.width <= px(0.) {
+                continue;
+            }
+            let chip = Bounds::from_corners(
+                Point::new(band.left() - px(CHIP_PAD), band.top() + px(CHIP_INSET)),
+                Point::new(band.right() + px(CHIP_PAD), band.bottom() - px(CHIP_INSET)),
+            );
+            window.paint_quad(fill(chip, color).corner_radii(theme::RADIUS_SM));
+        }
     }
 }
 

@@ -9,7 +9,7 @@ use gpui_kit::{div, px, AnyElement, Context, MouseButton, TextStyleRefinement};
 use crate::markdown::{wiki_label, Inline, Link, Style};
 use crate::theme;
 
-use super::passage::{Click, Look, Runs};
+use super::passage::{Click, Look, Runs, CHIP_SPACE};
 use super::{Pass, Reader, ReaderEvent, Resolutions};
 
 /// The resolved target of a link, if the workspace has it.
@@ -32,6 +32,12 @@ fn look_of(style: Style, pass: &Pass) -> Look {
         color: pass.done.then_some(pass.palette.text_muted),
         ..Look::default()
     }
+}
+
+/// The text of a chip (a tag, inline code): a thin space on each side is its
+/// padding. Copying leaves the thin spaces out (`passage::CHIP_SPACE`).
+fn chip_text(text: &str) -> String {
+    format!("{CHIP_SPACE}{text}{CHIP_SPACE}")
 }
 
 impl Reader {
@@ -80,7 +86,12 @@ impl Reader {
             match inline {
                 Inline::Text { text, style, link } => {
                     let (look, click) = self.link_look(link.as_ref(), style, pass);
-                    runs.push(&text.replace('\n', " "), look, click);
+                    let text = text.replace('\n', " ");
+                    if style.code {
+                        runs.push(&chip_text(&text), look, click);
+                    } else {
+                        runs.push(&text, look, click);
+                    }
                 }
                 Inline::Wiki { target, alias } => {
                     let label = wiki_label(target, alias.as_deref());
@@ -94,7 +105,7 @@ impl Reader {
                         ..Look::default()
                     };
                     let click = Click::Tag(name.clone());
-                    runs.push(&format!("#{name}"), look, Some(click));
+                    runs.push(&chip_text(&format!("#{name}")), look, Some(click));
                 }
                 Inline::Break => runs.push("\n", Look::default(), None),
                 Inline::RemoteImage { .. } | Inline::Embed { .. } => {}
