@@ -97,7 +97,7 @@ impl Reader {
         stack(parts, flow.nested)
     }
 
-    fn block(
+    pub(super) fn block(
         &self,
         block: &Block,
         pass: &mut Pass,
@@ -113,7 +113,6 @@ impl Reader {
             Block::Heading {
                 level,
                 text,
-                index,
                 hidden,
                 ..
             } => {
@@ -121,29 +120,12 @@ impl Reader {
                     return None;
                 }
                 let (size, line, top) = heading_metrics(*level);
-                let mut heading = div()
-                    .relative()
+                let heading = div()
                     .w_full()
                     .text_size(px(size))
                     .line_height(px(line))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(pass.palette.text);
-                // Only the note's own headings are in the outline; a note
-                // embedded in it has headings of its own numbering.
-                if pass.depth == 0 {
-                    let layout = self.layout.clone();
-                    let index = *index;
-                    heading = heading.child(
-                        gpui_kit::canvas(
-                            move |bounds, _, _| {
-                                layout.borrow_mut().headings.insert(index, bounds.origin.y);
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .size_full(),
-                    );
-                }
                 let text = self.inlines(text, pass, cx);
                 (
                     Gap { top, bottom: 4. },

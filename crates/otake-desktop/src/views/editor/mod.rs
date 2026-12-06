@@ -8,6 +8,7 @@ mod wikilinks;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::ui;
 use gpui_kit::base::input::{DiagnosticColors, InputEditorStyle};
 use gpui_kit::component::input::highlight_contains;
 use gpui_kit::component::input::{
@@ -16,7 +17,6 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::Size;
-use gpui_kit::component::WindowExt as _;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -203,12 +203,7 @@ impl NoteEditor {
                     Ok(entry) => names.push(entry.name),
                     Err(error) => {
                         let _ = cx.update(|window, cx| {
-                            window.push_notification(
-                                gpui_kit::component::notification::Notification::error(
-                                    error.message,
-                                ),
-                                cx,
-                            );
+                            ui::show_toast(window, cx, ui::ToastKind::Error, error.message);
                         });
                     }
                 }

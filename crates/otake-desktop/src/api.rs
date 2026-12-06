@@ -959,6 +959,26 @@ impl Api {
         ))
     }
 
+    /// The bytes at a web address a note shows (a picture on the web), read
+    /// without the workspace's token: no credentials leave the app.
+    pub fn fetch_url(&self, url: &str) -> Call<Vec<u8>> {
+        let request = self.http.get(url);
+        let answer = self.runtime.spawn(async move {
+            let response = request.send().await.map_err(ApiError::unreachable)?;
+            let status = response.status();
+            if !status.is_success() {
+                return Err(ApiError {
+                    status: status.as_u16(),
+                    code: "internal".into(),
+                    message: format!("The picture could not be loaded ({}).", status.as_u16()),
+                });
+            }
+            let bytes = response.bytes().await.map_err(ApiError::unreachable)?;
+            Ok(bytes.to_vec())
+        });
+        Box::pin(async move { answer.await.map_err(ApiError::unreachable)? })
+    }
+
     /// The response to a read of a file of the workspace, for the relay that
     /// feeds a player. `range` is the request's `Range` header, when there is one.
     /// The body is read as it arrives.

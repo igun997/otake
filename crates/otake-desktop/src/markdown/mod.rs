@@ -19,6 +19,9 @@ use std::collections::BTreeSet;
 pub struct Note {
     pub properties: Option<Vec<Property>>,
     pub blocks: Vec<Block>,
+    /// The line of the file each top-level block starts on, from 0; it maps a
+    /// source line to the block that holds it.
+    pub starts: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -29,8 +32,6 @@ pub enum Block {
         text: Vec<Inline>,
         /// The text as a reader sees it, for comparing with the note's title.
         plain: String,
-        /// The heading's place among the headings of the note, from 0.
-        index: usize,
         /// The first heading that repeats the note's title is not shown.
         hidden: bool,
     },
@@ -116,7 +117,7 @@ pub enum Inline {
     /// `#tag`, without the `#`.
     Tag(String),
     /// An image with an address outside the vault.
-    RemoteImage { alt: String },
+    RemoteImage { src: String, alt: String },
     /// A line break that the author wrote.
     Break,
 }
@@ -263,4 +264,28 @@ pub fn plain_text(inlines: &[Inline]) -> String {
         }
     }
     out
+}
+
+/// The top-level block that holds source line `line` (from 0): the last block
+/// that starts at or before it. None before the first block, as in the front matter.
+pub fn block_at_line(starts: &[usize], line: usize) -> Option<usize> {
+    starts
+        .partition_point(|&start| start <= line)
+        .checked_sub(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_belongs_to_the_block_that_starts_last_before_it() {
+        let starts = [4, 7, 12];
+        assert_eq!(block_at_line(&starts, 0), None);
+        assert_eq!(block_at_line(&starts, 4), Some(0));
+        assert_eq!(block_at_line(&starts, 6), Some(0));
+        assert_eq!(block_at_line(&starts, 7), Some(1));
+        assert_eq!(block_at_line(&starts, 40), Some(2));
+        assert_eq!(block_at_line(&[], 3), None);
+    }
 }
