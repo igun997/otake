@@ -2,11 +2,15 @@
 //! of a finder, shortcut text and empty states. From `.chip`, `.notice`,
 //! `.spinner`, `.banner` in the web UI and the hint bars of its dialogs.
 
-use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::Sizable as _;
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
+use std::time::Duration;
+
 use gpui_kit::prelude::*;
 use gpui_kit::FontWeight;
-use gpui_kit::{div, px, App, Div, Hsla, Pixels, SharedString};
+use gpui_kit::{
+    canvas, div, point, px, Animation, AnimationElement, AnimationExt as _, App, Div, Hsla,
+    PathBuilder, Pixels, SharedString,
+};
 
 use super::icon;
 use crate::assets::IconName;
@@ -123,9 +127,52 @@ pub fn banner(tone: Tone, cx: &App) -> Div {
         .text_size(theme::TEXT_UI)
 }
 
-/// The spinner of a waiting control: a ring that turns, drawn in `color`.
-pub fn spinner(size: Pixels, color: Hsla) -> Spinner {
-    Spinner::new().with_size(size).color(color)
+/// The spinner of a waiting control: the web UI's ring, a 2 px circle with its top
+/// quarter in `color`, turning once every 0.8 s. The track is the color at a quarter
+/// of its strength, since the caller gives one color only.
+pub fn spinner(size: Pixels, color: Hsla) -> AnimationElement<Div> {
+    div().flex_none().size(size).with_animation(
+        "spinner",
+        Animation::new(Duration::from_millis(800)).repeat(),
+        move |el, turn| el.child(ring(color, turn)),
+    )
+}
+
+/// One frame of the ring, turned by `turn` (0 to 1): the track, then the top quarter.
+fn ring(color: Hsla, turn: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            const WIDTH: f32 = 2.;
+            const STEPS: u32 = 48;
+            let center = bounds.center();
+            let radius = bounds.size.width.min(bounds.size.height) / 2. - px(WIDTH / 2.);
+            let at = |angle: f32| {
+                point(
+                    center.x + radius * angle.cos(),
+                    center.y + radius * angle.sin(),
+                )
+            };
+            let mut track = PathBuilder::stroke(px(WIDTH));
+            track.move_to(at(0.));
+            for step in 1..=STEPS {
+                track.line_to(at(TAU * step as f32 / STEPS as f32));
+            }
+            if let Ok(path) = track.build() {
+                window.paint_path(path, color.opacity(0.25));
+            }
+            let start = -3. * FRAC_PI_4 + turn * TAU;
+            let mut top = PathBuilder::stroke(px(WIDTH));
+            top.move_to(at(start));
+            for step in 1..=12 {
+                top.line_to(at(start + FRAC_PI_2 * step as f32 / 12.));
+            }
+            if let Ok(path) = top.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .size_full()
 }
 
 /// The keys a finder lists under its list: 32 px high, muted, on a hairline.

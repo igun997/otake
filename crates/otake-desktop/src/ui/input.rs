@@ -47,6 +47,7 @@ impl TextField {
 /// padding of its own; an icon is placed 10 px in.
 fn frame(p: &Palette, focused: bool) -> gpui_kit::Div {
     let frame = div()
+        .relative()
         .flex()
         .items_center()
         .gap(px(8.))
@@ -58,7 +59,9 @@ fn frame(p: &Palette, focused: bool) -> gpui_kit::Div {
         .text_size(theme::TEXT_UI)
         .text_color(p.text);
     if focused {
-        frame.border_color(focus_border(p))
+        frame
+            .border_color(focus_border(p))
+            .child(super::focus_halo(theme::RADIUS, p))
     } else {
         frame
     }

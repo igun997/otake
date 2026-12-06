@@ -146,3 +146,21 @@ pub(crate) fn focus_handle_for(id: ElementId, window: &mut Window, cx: &mut App)
         .read(cx)
         .clone()
 }
+
+/// The focus ring of the web UI, drawn around a control: a 2 px line just outside its
+/// border, at the accent's halo opacity. GPUI paints a box shadow over a transparent
+/// box, so the ring is the border of an element laid over the control instead. The
+/// control is `relative()` and takes the ring as a child while it has the focus. Every
+/// control has a 1 px border, and the ring's inset of 3 px from the padding box puts its
+/// outer edge 2 px out from the border box, as the web's `0 0 0 2px` shadow does.
+pub(crate) fn focus_halo(radius: Pixels, palette: &crate::theme::Palette) -> Div {
+    div()
+        .absolute()
+        .top(px(-3.))
+        .left(px(-3.))
+        .right(px(-3.))
+        .bottom(px(-3.))
+        .rounded(radius + px(2.))
+        .border_2()
+        .border_color(palette.accent.opacity(0.35))
+}

@@ -280,6 +280,42 @@ fn move_highlight(state: &Entity<MenuState>, to: Option<usize>, cx: &mut App) {
     });
 }
 
+/// The keys of an open menu, from its panel or its trigger: the arrows, Home and End move the
+/// highlight, Enter and Space choose it, Escape and Tab close it.
+fn open_key(
+    state: &Entity<MenuState>,
+    rows_fn: &Rows,
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let key = event.keystroke.key.as_str();
+    let current = state.read(cx).highlight;
+    let rows = rows_fn(window, cx);
+    let next = match key {
+        "down" => step(&rows, current, true),
+        "up" => step(&rows, current, false),
+        "home" => step(&rows, None, true),
+        "end" => step(&rows, None, false),
+        "enter" | "space" => {
+            if let Some(MenuEntry::Item(item)) = current.and_then(|i| rows.get(i)) {
+                let item = item.clone();
+                cx.stop_propagation();
+                choose(state, &item, window, cx);
+            }
+            return;
+        }
+        "escape" | "tab" => {
+            cx.stop_propagation();
+            hide(state, window, cx);
+            return;
+        }
+        _ => return,
+    };
+    cx.stop_propagation();
+    move_highlight(state, next, cx);
+}
+
 impl RenderOnce for Menu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = cx.palette().clone();
@@ -299,6 +335,7 @@ impl RenderOnce for Menu {
         let rows_fn = self.rows;
         let focus_edge = self.ring.then(|| focus_border(&palette));
 
+        let trigger = trigger.tab_stop(!disabled && (self.ring || opens == Opens::AtPointer));
         let mut wrapper = div()
             .id(self.id)
             .relative()
@@ -321,8 +358,8 @@ impl RenderOnce for Menu {
 
         if !disabled {
             // A trigger that is a control (a button) takes the Tab key itself; only a
-            // frame or a context trigger, which draws no focus of its own, is a stop.
-            wrapper = wrapper.tab_stop(self.ring || opens == Opens::AtPointer);
+            // select or a context trigger, which draws no focus of its own, is a stop.
+            // The stop is set on the handle, since `track_focus` takes it as it is.
             let mouse_state = state.clone();
             let mouse_rows = rows_fn.clone();
             let mouse_bounds = bounds.clone();
@@ -353,7 +390,10 @@ impl RenderOnce for Menu {
             let key_bounds = bounds.clone();
             wrapper = wrapper.on_key_down(
                 move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+                    // A mouse click leaves the focus on the trigger, not on the panel: an open
+                    // menu takes its keys here as well.
                     if key_state.read(cx).open_at.is_some() {
+                        open_key(&key_state, &key_rows, event, window, cx);
                         return;
                     }
                     let key = event.keystroke.key.as_str();
@@ -374,6 +414,10 @@ impl RenderOnce for Menu {
 
         let trigger_el = self.trigger.unwrap_or_else(|| div().into_any_element());
         wrapper = wrapper.child(trigger_el);
+        // A select draws its focus as a ring around itself; a button trigger has its own.
+        if self.ring && trigger.is_focused(window) {
+            wrapper = wrapper.child(super::focus_halo(theme::RADIUS, &palette));
+        }
 
         let Some(at) = open_at else {
             return wrapper;
@@ -405,31 +449,7 @@ impl RenderOnce for Menu {
         let key_rows = rows_fn.clone();
         list = list.on_key_down(
             move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                let key = event.keystroke.key.as_str();
-                let current = key_state.read(cx).highlight;
-                let rows = key_rows(window, cx);
-                let next = match key {
-                    "down" => step(&rows, current, true),
-                    "up" => step(&rows, current, false),
-                    "home" => step(&rows, None, true),
-                    "end" => step(&rows, None, false),
-                    "enter" | "space" => {
-                        if let Some(MenuEntry::Item(item)) = current.and_then(|i| rows.get(i)) {
-                            let item = item.clone();
-                            cx.stop_propagation();
-                            choose(&key_state, &item, window, cx);
-                        }
-                        return;
-                    }
-                    "escape" | "tab" => {
-                        cx.stop_propagation();
-                        hide(&key_state, window, cx);
-                        return;
-                    }
-                    _ => return,
-                };
-                cx.stop_propagation();
-                move_highlight(&key_state, next, cx);
+                open_key(&key_state, &key_rows, event, window, cx);
             },
         );
 
