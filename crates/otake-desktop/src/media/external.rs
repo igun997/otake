@@ -46,10 +46,15 @@ pub fn downloads_dir() -> PathBuf {
 /// Save the bytes of a file named `name` in the Downloads folder, under a
 /// name that is not taken yet. Returns where it went.
 pub fn download(name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-    let dir = downloads_dir();
-    let path = free_name(&dir, name);
+    let path = free_path(name);
     fs::write(&path, bytes)?;
     Ok(path)
+}
+
+/// Where a file named `name` goes in the Downloads folder: its own name, or
+/// the first `name (2)`, `name (3)`… that is not taken.
+pub fn free_path(name: &str) -> PathBuf {
+    free_name(&downloads_dir(), name)
 }
 
 /// `name`, or `name (2)`, `name (3)`… in `dir`, the first that is free.

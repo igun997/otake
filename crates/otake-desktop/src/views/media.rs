@@ -16,6 +16,7 @@ use gpui_kit::{
 
 use crate::api::Kind;
 use crate::assets::IconName;
+use crate::media::download;
 use crate::media::format::{format_bytes, format_clock};
 use crate::media::pdf::PdfPages;
 use crate::media::player::{Load, Player};
@@ -282,6 +283,10 @@ impl MediaView {
         }
         self.drag = Drag::None;
         cx.notify();
+    }
+
+    fn download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        download::save(&self.workspace, &self.path, window, cx).detach();
     }
 }
 
@@ -581,6 +586,15 @@ impl MediaView {
         )
         .w(px(72.));
 
+        let download = ui::icon_button(
+            "download-media",
+            IconName::Download,
+            "Download",
+            px(28.),
+            cx,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.download(window, cx)));
+
         div()
             .w_full()
             .max_w(px(640.))
@@ -609,6 +623,7 @@ impl MediaView {
             .child(scrub)
             .child(mute)
             .child(volume_bar)
+            .child(download)
     }
 }
 

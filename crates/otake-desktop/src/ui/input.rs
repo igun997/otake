@@ -11,7 +11,7 @@ use super::icon;
 use crate::assets::IconName;
 use crate::theme::{self, ActivePalette as _, Palette};
 
-/// A single line of text, 32 px high. The state is created by the caller
+/// A single line of text, 32 px high unless `height` says otherwise. The state is created by the caller
 /// (`cx.new(|cx| InputState::new(window, cx).placeholder(..))`) and kept for
 /// as long as the field is shown.
 #[derive(IntoElement)]
@@ -19,6 +19,7 @@ pub struct TextField {
     state: Entity<InputState>,
     icon: Option<IconName>,
     disabled: bool,
+    height: gpui_kit::Pixels,
 }
 
 impl TextField {
@@ -27,6 +28,7 @@ impl TextField {
             state: state.clone(),
             icon: None,
             disabled: false,
+            height: px(32.),
         }
     }
 
@@ -38,6 +40,12 @@ impl TextField {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// The field's height, for the small fields that are 28 px high.
+    pub fn height(mut self, height: gpui_kit::Pixels) -> Self {
+        self.height = height;
         self
     }
 }
@@ -72,7 +80,7 @@ impl RenderOnce for TextField {
         let p = cx.palette().clone();
         let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
         // The field takes the width its parent gives it: a setting's control column is 260 px.
-        let mut frame = frame(&p, focused).h(px(32.)).w_full();
+        let mut frame = frame(&p, focused).h(self.height).w_full();
         if self.disabled {
             frame = frame.opacity(0.5);
         }
