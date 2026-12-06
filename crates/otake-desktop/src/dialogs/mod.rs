@@ -8,14 +8,16 @@ pub mod settings;
 pub mod tags;
 pub mod workspaces;
 
-use gpui_kit::component::notification::Notification;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, Window};
+
+use crate::ui::{show_toast, ToastKind};
 
 /// Tell the user that something was asked for that this build cannot do.
 pub(crate) fn not_available(what: &str, window: &mut Window, cx: &mut App) {
-    window.push_notification(
-        Notification::info(format!("{what} is not available in this build yet.")),
+    show_toast(
+        window,
         cx,
+        ToastKind::Info,
+        format!("{what} is not available in this build yet."),
     );
 }
