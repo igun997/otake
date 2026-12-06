@@ -235,6 +235,9 @@ pub struct Entry {
     pub kind: Kind,
     pub size: u64,
     pub mtime: i64,
+    /// How many tables a note holds; zero for other files.
+    #[serde(default)]
+    pub tables: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

@@ -182,6 +182,7 @@ mod tests {
             kind,
             size: 0,
             mtime: 0,
+            tables: 0,
         }
     }
 

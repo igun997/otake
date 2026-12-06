@@ -14,6 +14,7 @@ mod docs;
 mod gallery;
 mod markdown;
 mod media;
+mod ops;
 mod panels;
 mod paths;
 mod prefs;
