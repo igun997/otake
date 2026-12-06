@@ -30,7 +30,9 @@ pub fn write(workbook: &Workbook) -> Result<Vec<u8>> {
     }
 
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .unix_permissions(0o644);
     let mut add = |name: &str, content: String| -> Result<()> {
         zip.start_file(name, options)
             .and_then(|()| zip.write_all(content.as_bytes()).map_err(Into::into))
@@ -100,11 +102,21 @@ impl Strings {
 
 /// Cell styles: each distinct combination of font, fill, border and number format
 /// gets one `cellXfs` entry.
-#[derive(Default)]
 struct Styles {
+    /// Custom number formats, in the order of their ids from `FIRST_CUSTOM_FORMAT`.
     formats: Vec<String>,
     xfs: Vec<Xf>,
     xf_index: HashMap<Xf, usize>,
+}
+
+impl Default for Styles {
+    fn default() -> Self {
+        Styles {
+            formats: vec![DATE_FORMAT.to_string()],
+            xfs: Vec::new(),
+            xf_index: HashMap::new(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -158,10 +170,8 @@ impl Styles {
         let mut out =
             String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n");
         out.push_str(&format!("<styleSheet xmlns=\"{NS}\">"));
-        let mut formats: Vec<String> = vec![DATE_FORMAT.to_string()];
-        formats.extend(self.formats.iter().cloned());
-        out.push_str(&format!("<numFmts count=\"{}\">", formats.len()));
-        for (position, code) in formats.iter().enumerate() {
+        out.push_str(&format!("<numFmts count=\"{}\">", self.formats.len()));
+        for (position, code) in self.formats.iter().enumerate() {
             out.push_str(&format!(
                 "<numFmt numFmtId=\"{}\" formatCode=\"{}\"/>",
                 FIRST_CUSTOM_FORMAT + position as u32,

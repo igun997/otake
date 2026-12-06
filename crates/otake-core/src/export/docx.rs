@@ -33,6 +33,14 @@ const EMU_PER_TWIP: u32 = 635;
 const MAX_IMAGE_H_EMU: u32 = 7_772_400;
 
 const BULLETS: [&str; 3] = ["•", "◦", "▪"];
+/// Numbering ids. docx-rs writes its own definitions from 1; ours start well above them.
+const BULLET_ABSTRACT: usize = 90;
+const ORDERED_ABSTRACT: usize = 91;
+const BULLET_INSTANCE: usize = 100;
+const FIRST_ORDERED_INSTANCE: usize = 101;
+/// Space after a paragraph, and after a paragraph inside a list item, in twentieths of a point.
+const PARAGRAPH_AFTER: u32 = 160;
+const ITEM_AFTER: u32 = 60;
 /// Heading sizes by level, in half-points.
 const HEADING_SIZES: [usize; 4] = [40, 32, 26, 22];
 /// Left indent of one list or quote level, in twips.
@@ -89,16 +97,22 @@ pub fn render(doc: &m::Document) -> Result<Vec<u8>> {
     let mut parts = Parts::default();
     parts.numberings.push(bullet_definition());
     parts.numberings.push(ordered_definition());
-    parts.instances.push(Numbering::new(1, 1));
-    let mut lists = Lists { next_instance: 2 };
+    parts
+        .instances
+        .push(Numbering::new(BULLET_INSTANCE, BULLET_ABSTRACT));
+    let mut lists = Lists {
+        next_instance: FIRST_ORDERED_INSTANCE,
+    };
     for block in &doc.blocks {
         block_to(&mut parts, &mut lists, block, 0, 0);
     }
 
+    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let mut docx = Docx::new()
+        .created_at(&now)
+        .updated_at(&now)
         .default_fonts(fonts(BODY_FONT))
         .default_size(BODY_SIZE)
-        .default_spacing(160)
         .page_size(PAGE_W, PAGE_H)
         .page_margin(
             PageMargin::new()
@@ -150,7 +164,54 @@ pub fn render(doc: &m::Document) -> Result<Vec<u8>> {
     docx.build()
         .pack(&mut cursor)
         .map_err(|e| Error::internal(format!("the Word document could not be written: {e}")))?;
+    with_title(cursor.into_inner(), &doc.title)
+}
+
+/// Sets the document's title property, which docx-rs has no setter for.
+fn with_title(docx: Vec<u8>, title: &str) -> Result<Vec<u8>> {
+    use std::io::{Read, Write};
+
+    let failed = |e: &dyn std::fmt::Display| {
+        Error::internal(format!("the Word document could not be written: {e}"))
+    };
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&docx)).map_err(|e| failed(&e))?;
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut file = archive.by_index(index).map_err(|e| failed(&e))?;
+        let name = file.name().to_string();
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .unix_permissions(file.unix_mode().unwrap_or(0o644));
+        let mut data = Vec::with_capacity(file.size() as usize);
+        file.read_to_end(&mut data).map_err(|e| failed(&e))?;
+        if name == "docProps/core.xml" {
+            let xml = String::from_utf8_lossy(&data);
+            let titled = xml.replacen(
+                "</cp:coreProperties>",
+                &format!(
+                    "<dc:title>{}</dc:title></cp:coreProperties>",
+                    xml_text(title)
+                ),
+                1,
+            );
+            data = titled.into_bytes();
+        }
+        out.start_file(name, options).map_err(|e| failed(&e))?;
+        out.write_all(&data).map_err(|e| failed(&e))?;
+    }
+    let cursor = out.finish().map_err(|e| failed(&e))?;
     Ok(cursor.into_inner())
+}
+
+fn xml_text(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '&' => "&amp;".to_string(),
+            '<' => "&lt;".to_string(),
+            '>' => "&gt;".to_string(),
+            other => other.to_string(),
+        })
+        .collect()
 }
 
 struct Lists {
@@ -159,44 +220,50 @@ struct Lists {
 }
 
 fn bullet_definition() -> AbstractNumbering {
-    (0..6).fold(AbstractNumbering::new(1), |abstract_num, level| {
-        abstract_num.add_level(
-            Level::new(
-                level,
-                Start::new(1),
-                NumberFormat::new("bullet"),
-                LevelText::new(BULLETS[level % BULLETS.len()]),
-                LevelJc::new("left"),
+    (0..6).fold(
+        AbstractNumbering::new(BULLET_ABSTRACT),
+        |abstract_num, level| {
+            abstract_num.add_level(
+                Level::new(
+                    level,
+                    Start::new(1),
+                    NumberFormat::new("bullet"),
+                    LevelText::new(BULLETS[level % BULLETS.len()]),
+                    LevelJc::new("left"),
+                )
+                .indent(
+                    Some(LEVEL * (level as i32 + 1)),
+                    Some(SpecialIndentType::Hanging(360)),
+                    None,
+                    None,
+                ),
             )
-            .indent(
-                Some(LEVEL * (level as i32 + 1)),
-                Some(SpecialIndentType::Hanging(360)),
-                None,
-                None,
-            ),
-        )
-    })
+        },
+    )
 }
 
 fn ordered_definition() -> AbstractNumbering {
     const FORMATS: [&str; 3] = ["decimal", "lowerLetter", "lowerRoman"];
-    (0..6).fold(AbstractNumbering::new(2), |abstract_num, level| {
-        abstract_num.add_level(
-            Level::new(
-                level,
-                Start::new(1),
-                NumberFormat::new(FORMATS[level % FORMATS.len()]),
-                LevelText::new(format!("%{}.", level + 1)),
-                LevelJc::new("left"),
+    (0..6).fold(
+        AbstractNumbering::new(ORDERED_ABSTRACT),
+        |abstract_num, level| {
+            abstract_num.add_level(
+                Level::new(
+                    level,
+                    Start::new(1),
+                    NumberFormat::new(FORMATS[level % FORMATS.len()]),
+                    LevelText::new(format!("%{}.", level + 1)),
+                    LevelJc::new("left"),
+                )
+                .indent(
+                    Some(LEVEL * (level as i32 + 1)),
+                    Some(SpecialIndentType::Hanging(360)),
+                    None,
+                    None,
+                ),
             )
-            .indent(
-                Some(LEVEL * (level as i32 + 1)),
-                Some(SpecialIndentType::Hanging(360)),
-                None,
-                None,
-            ),
-        )
-    })
+        },
+    )
 }
 
 /// `indent` is the left edge of the block in twips; `list` the nesting of lists around it.
@@ -205,7 +272,9 @@ fn block_to(parts: &mut Parts, lists: &mut Lists, block: &m::Block, indent: i32,
         m::Block::Heading { level, content } => {
             let level = (*level).clamp(1, 4);
             let paragraph = inline_paragraph(
-                Paragraph::new().style(&format!("Heading{level}")),
+                Paragraph::new()
+                    .style(&format!("Heading{level}"))
+                    .keep_next(true),
                 content,
                 Base {
                     size: HEADING_SIZES[usize::from(level) - 1],
@@ -218,7 +287,8 @@ fn block_to(parts: &mut Parts, lists: &mut Lists, block: &m::Block, indent: i32,
                 .push(Child::paragraph(indented(paragraph, indent)));
         }
         m::Block::Paragraph(content) => {
-            let paragraph = inline_paragraph(Paragraph::new(), content, BODY);
+            let paragraph =
+                inline_paragraph(spaced(Paragraph::new(), PARAGRAPH_AFTER), content, BODY);
             parts
                 .children
                 .push(Child::paragraph(indented(paragraph, indent)));
@@ -232,12 +302,12 @@ fn block_to(parts: &mut Parts, lists: &mut Lists, block: &m::Block, indent: i32,
                 let id = lists.next_instance;
                 lists.next_instance += 1;
                 parts.instances.push(
-                    Numbering::new(id, 2)
+                    Numbering::new(id, ORDERED_ABSTRACT)
                         .add_override(LevelOverride::new(0).start(*start as usize)),
                 );
                 id
             } else {
-                1
+                BULLET_INSTANCE
             };
             for item in items {
                 item_to(parts, lists, item, instance, indent, list);
@@ -334,7 +404,7 @@ fn item_to(
         match (index, block, item.checked) {
             (0, m::Block::Paragraph(content), Some(checked)) => {
                 let mark = if checked { "☑ " } else { "☐ " };
-                let mut paragraph = Paragraph::new().add_run(
+                let mut paragraph = spaced(Paragraph::new(), ITEM_AFTER).add_run(
                     Run::new()
                         .fonts(fonts(BODY_FONT))
                         .size(BODY_SIZE)
@@ -356,7 +426,11 @@ fn item_to(
             }
             (0, m::Block::Paragraph(content), None) => {
                 let paragraph = inline_paragraph(
-                    Paragraph::new().numbering(NumberingId::new(instance), IndentLevel::new(level)),
+                    spaced(
+                        Paragraph::new()
+                            .numbering(NumberingId::new(instance), IndentLevel::new(level)),
+                        ITEM_AFTER,
+                    ),
                     content,
                     BODY,
                 );
@@ -366,10 +440,17 @@ fn item_to(
         }
     }
     if item.blocks.is_empty() {
-        let paragraph =
-            Paragraph::new().numbering(NumberingId::new(instance), IndentLevel::new(level));
+        let paragraph = spaced(
+            Paragraph::new().numbering(NumberingId::new(instance), IndentLevel::new(level)),
+            ITEM_AFTER,
+        );
         parts.children.push(Child::paragraph(paragraph));
     }
+}
+
+/// Paragraph spacing after, in twentieths of a point.
+fn spaced(paragraph: Paragraph, after: u32) -> Paragraph {
+    paragraph.line_spacing(LineSpacing::new().after(after))
 }
 
 fn indented(paragraph: Paragraph, indent: i32) -> Paragraph {

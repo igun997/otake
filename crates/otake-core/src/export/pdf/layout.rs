@@ -19,6 +19,10 @@ const BODY_SIZE: f32 = 10.5;
 const CODE_SIZE: f32 = 9.0;
 const CAPTION_SIZE: f32 = 8.5;
 const PARA_GAP: f32 = 8.0;
+/// Space after a paragraph inside a list item, which reads as part of the item.
+const ITEM_GAP: f32 = 2.0;
+/// Room a heading needs below it on the page: a few lines of what follows it.
+const HEADING_KEEP: f32 = 48.0;
 const CELL_PAD_X: f32 = 6.0;
 const CELL_PAD_Y: f32 = 4.0;
 /// Space a list marker takes before the item text.
@@ -125,12 +129,14 @@ pub struct Page {
     pub ops: Vec<Op>,
 }
 
-/// Where a block sits: its left edge, width, and the quote bars to its left.
+/// Where a block sits: its left edge, width, the quote bars to its left, and whether
+/// it belongs to a list item.
 #[derive(Clone)]
 pub struct Ctx {
     pub x: f32,
     pub width: f32,
     pub bars: Vec<f32>,
+    pub tight: bool,
 }
 
 #[derive(Clone)]
@@ -176,6 +182,7 @@ impl<'f> Layout<'f> {
             x: MARGIN,
             width: CONTENT_W,
             bars: Vec::new(),
+            tight: false,
         };
         self.blocks(blocks, &ctx, None);
     }
@@ -310,7 +317,7 @@ impl<'f> Layout<'f> {
         let lines = self.wrap(content, ctx.width, base);
         if let Some(first) = lines.first() {
             // A heading is never left alone at the foot of a page.
-            self.room(before + first.height);
+            self.room(before + first.height + HEADING_KEEP);
         }
         self.y += before;
         self.flow(&lines, ctx);
@@ -320,7 +327,7 @@ impl<'f> Layout<'f> {
     fn paragraph(&mut self, content: &m::Inlines, ctx: &Ctx, marker: Option<MarkerAt>) {
         let lines = self.wrap(content, ctx.width, BODY);
         self.flow_with_marker(&lines, ctx, marker);
-        self.y += PARA_GAP;
+        self.y += if ctx.tight { ITEM_GAP } else { PARA_GAP };
     }
 
     fn flow_with_marker(&mut self, lines: &[Line], ctx: &Ctx, marker: Option<MarkerAt>) {
@@ -357,6 +364,7 @@ impl<'f> Layout<'f> {
                 x: ctx.x + MARKER_INDENT,
                 width: ctx.width - MARKER_INDENT,
                 bars: ctx.bars.clone(),
+                tight: true,
             };
             self.blocks(&item.blocks, &item_ctx, Some((ctx.x, marker)));
             self.y += 2.0;

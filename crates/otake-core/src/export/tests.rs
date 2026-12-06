@@ -114,6 +114,11 @@ fn word_document_has_the_text_structure_and_pictures() {
     let xml = roxmltree::Document::parse(&document).expect("well-formed XML");
     let text = word_text(&xml);
     assert!(text.contains("Order to delivery"), "title: {text}");
+    let properties = part(&bytes, "docProps/core.xml");
+    assert!(
+        properties.contains("<dc:title>Order to delivery</dc:title>"),
+        "document title: {properties}"
+    );
     assert!(
         text.contains("phone or chat") && !text.contains("[["),
         "wikilink label: {text}"
