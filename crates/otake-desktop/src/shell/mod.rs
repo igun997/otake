@@ -10,6 +10,8 @@ mod right;
 mod sidebar;
 mod tabs;
 
+use gpui_kit::base::input::Copy;
+use gpui_kit::base::TextSelection;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     div, px, svg, AnyElement, App, Context, Entity, FontWeight, SharedString, Subscription, Window,
@@ -21,6 +23,7 @@ use crate::assets;
 use crate::theme::{self, ActivePalette as _};
 use crate::ui::Button;
 use crate::views::picker::picker;
+use crate::views::reader;
 use crate::views::setup::Setup;
 use crate::workspace::Workspace;
 
@@ -291,6 +294,18 @@ impl Render for Shell {
             .text_color(palette.text)
             .font_family(theme::FONT_UI)
             .text_size(theme::TEXT_UI)
+            // Text selected in a note is copied as it reads. A field with the
+            // focus copies its own text before this is asked.
+            .on_action(|_: &Copy, window, cx| {
+                let selected = TextSelection::selected_text(window, cx);
+                if selected.is_empty() {
+                    cx.propagate();
+                    return;
+                }
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(reader::joined(
+                    &selected,
+                )));
+            })
             .child(content)
     }
 }

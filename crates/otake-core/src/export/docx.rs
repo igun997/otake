@@ -659,7 +659,13 @@ fn image_to(parts: &mut Parts, image: &m::Image, indent: i32) {
             .push(Child::paragraph(indented(paragraph, indent)));
         return;
     };
-    let (width, height) = picture_size(picture, width_of(indent) as u32);
+    // A diagram takes half a page at most, as in the PDF.
+    let max_height = if image.centered {
+        MAX_IMAGE_H_EMU / 2
+    } else {
+        MAX_IMAGE_H_EMU
+    };
+    let (width, height) = picture_size(picture, width_of(indent) as u32, max_height);
     let pic = Pic::new_with_dimensions(picture.bytes.clone(), picture.width, picture.height)
         .size(width, height);
     let mut paragraph = Paragraph::new().add_run(Run::new().add_image(pic));
@@ -671,8 +677,8 @@ fn image_to(parts: &mut Parts, image: &m::Image, indent: i32) {
         .push(Child::paragraph(indented(paragraph, indent)));
 }
 
-/// The size of a picture in EMU: its own size at 96 dpi, shrunk to the text width and page height.
-fn picture_size(picture: &m::Picture, max_width_twips: u32) -> (u32, u32) {
+/// The size of a picture in EMU: its own size at 96 dpi, shrunk to the text width and to `max_height_emu`.
+fn picture_size(picture: &m::Picture, max_width_twips: u32, max_height_emu: u32) -> (u32, u32) {
     let max_w = f64::from(max_width_twips * EMU_PER_TWIP);
     let (px_w, px_h) = picture.size_px();
     let natural_w = f64::from(px_w) * f64::from(EMU_PER_PX);
@@ -681,8 +687,8 @@ fn picture_size(picture: &m::Picture, max_width_twips: u32) -> (u32, u32) {
     if natural_w > max_w {
         scale = max_w / natural_w;
     }
-    if natural_h * scale > f64::from(MAX_IMAGE_H_EMU) {
-        scale = f64::from(MAX_IMAGE_H_EMU) / natural_h;
+    if natural_h * scale > f64::from(max_height_emu) {
+        scale = f64::from(max_height_emu) / natural_h;
     }
     (
         (natural_w * scale).round() as u32,

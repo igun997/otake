@@ -13,7 +13,7 @@ use crate::markdown::{wiki_label, Inline, Link, Style};
 use crate::theme;
 
 use super::blocks::mono_style;
-use super::{Pass, Reader, ReaderEvent, Resolutions};
+use super::{Pass, Reader, ReaderEvent, Resolutions, RUN_JOIN};
 
 /// The resolved target of a link, if the workspace has it.
 pub(super) fn hit<'a>(resolved: &'a Resolutions, target: &str) -> Option<&'a crate::api::Resolved> {
@@ -111,9 +111,11 @@ impl Reader {
             return self.flat(inlines, pass);
         }
         let mut row = div().flex().flex_wrap().items_center().w_full();
+        let outer = pass.row_runs.replace(0);
         for inline in inlines {
             row = row.children(self.piece(inline, pass, cx));
         }
+        pass.row_runs = outer;
         row.into_any_element()
     }
 
@@ -275,7 +277,7 @@ impl Reader {
             .into_any_element()
     }
 
-    /// Plain text that joins the note's selection.
+    /// Plain text that can be selected.
     pub(super) fn plain(&self, text: &str, pass: &mut Pass) -> AnyElement {
         self.run_with(
             text.to_owned(),
@@ -304,7 +306,27 @@ impl Reader {
     ) -> AnyElement {
         let id = pass.next_id();
         let order = pass.next_order();
-        SelectableText::with_handle(id, pass.selection.clone(), text)
+        // A run that goes on in the row of the one before it says so, for copying.
+        let continues = pass.row_runs.as_mut().is_some_and(|runs| {
+            *runs += 1;
+            *runs > 1
+        });
+        let (text, highlights) = if continues {
+            let shift = RUN_JOIN.len_utf8();
+            (
+                format!("{RUN_JOIN}{text}"),
+                highlights
+                    .into_iter()
+                    .map(|(range, style)| (range.start + shift..range.end + shift, style))
+                    .collect(),
+            )
+        } else {
+            (text, highlights)
+        };
+        // Each run is a participant of its own in the window's selection (a
+        // handle holds one run); the order makes a selection across runs read
+        // and copy in the order of the note.
+        SelectableText::new(id, text)
             .document_order(order)
             .text_style(style)
             .highlights(highlights)

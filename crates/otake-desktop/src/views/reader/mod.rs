@@ -14,7 +14,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::base::TextSelectionHandle;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     canvas, div, App, AsyncApp, Context, Entity, EventEmitter, Image, ImageFormat, Pixels,
@@ -87,7 +86,6 @@ pub struct Reader {
     media: HashMap<String, embed::Media>,
     /// Keeps the players of the media in view redrawn while they play.
     watching: Vec<Subscription>,
-    selection: TextSelectionHandle,
     layout: Rc<RefCell<Layout>>,
     /// Counts the notes shown, so that a resolve answer for an older note is dropped.
     generation: u64,
@@ -95,13 +93,12 @@ pub struct Reader {
 
 impl EventEmitter<ReaderEvent> for Reader {}
 
-/// What one paint needs: the palette, the selection document the text joins,
+/// What one paint needs: the palette,
 /// the link targets in scope (the note's, or an embedded note's), the width of
 /// the page and the window's height, and the counters that keep element ids
 /// and reading order unique.
 pub(super) struct Pass {
     palette: Palette,
-    selection: TextSelectionHandle,
     resolved: Rc<Resolutions>,
     /// 0 for the note itself, 1 for a note embedded in it.
     depth: u8,
@@ -113,6 +110,22 @@ pub(super) struct Pass {
     view_height: f32,
     order: u64,
     ids: u64,
+    /// Inside a row of words and pieces that wraps: how many runs of text it
+    /// has so far. `None` outside such a row.
+    row_runs: Option<usize>,
+}
+
+/// Starts every run of a wrapping row but its first. It has no width; in
+/// copied text it tells a new run of the same line from a new block (see
+/// [`joined`]).
+pub const RUN_JOIN: char = '\u{200B}';
+
+/// Text copied from a note as it reads: the selection gives every run on a
+/// line of its own, and the runs of one wrapping row are put back together.
+pub fn joined(copied: &str) -> String {
+    copied
+        .replace(&format!("\n{RUN_JOIN}"), "")
+        .replace(RUN_JOIN, "")
 }
 
 impl Pass {
@@ -132,7 +145,7 @@ impl Reader {
         workspace: Entity<Workspace>,
         path: String,
         _window: &mut Window,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> Reader {
         Reader {
             workspace,
@@ -146,7 +159,6 @@ impl Reader {
             diagrams: HashMap::new(),
             media: HashMap::new(),
             watching: Vec::new(),
-            selection: TextSelectionHandle::new(String::new(), cx),
             layout: Rc::new(RefCell::new(Layout::default())),
             generation: 0,
         }
@@ -391,7 +403,6 @@ impl Reader {
     fn pass(&self, cx: &App) -> Pass {
         Pass {
             palette: cx.palette().clone(),
-            selection: self.selection.clone(),
             resolved: self.resolved.clone(),
             depth: 0,
             done: false,
@@ -399,6 +410,7 @@ impl Reader {
             view_height: 0.,
             order: 0,
             ids: 0,
+            row_runs: None,
         }
     }
 
@@ -524,6 +536,22 @@ fn sniff(bytes: &[u8]) -> Option<ImageFormat> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copied_runs_of_one_row_are_one_line_again() {
+        let copied = format!(
+            "See \n{RUN_JOIN}Returns policy\n{RUN_JOIN} for what\n{RUN_JOIN}happens.\nNext block"
+        );
+        assert_eq!(
+            joined(&copied),
+            "See Returns policy for what happens.\nNext block"
+        );
+        // A selection that starts inside a row keeps its first run as it is.
+        assert_eq!(
+            joined(&format!("{RUN_JOIN}tail\n{RUN_JOIN} end")),
+            "tail end"
+        );
+    }
 
     #[test]
     fn a_picture_is_read_by_its_bytes_before_its_name() {

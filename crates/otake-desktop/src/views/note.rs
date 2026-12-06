@@ -32,9 +32,6 @@ const NARROW: f32 = 900.;
 /// How many frames a reveal waits for the reader to paint the line it wants.
 const REVEAL_FRAMES: u32 = 120;
 
-/// The scroll area of the page: the kit's scrollable keeps its handle under this key.
-const PAGE_SCROLL: &str = "note-scroll";
-
 /// The title as the user is typing it, in a field that replaces the title.
 struct Rename {
     state: Entity<InputState>,
@@ -52,6 +49,8 @@ pub struct NoteView {
     reveal: Rc<Cell<Option<u32>>>,
     /// Frames the pending reveal has waited for the reader to paint.
     reveal_frames: Rc<Cell<u32>>,
+    /// The scroll position of the page.
+    scroll: ScrollHandle,
     /// The page area is narrower than [`NARROW`]: set while painting.
     narrow: Rc<Cell<bool>>,
     /// The editor's content height last drawn, to size the editor once it is known.
@@ -101,6 +100,7 @@ impl NoteView {
             rename: None,
             reveal: Rc::new(Cell::new(None)),
             reveal_frames: Rc::new(Cell::new(0)),
+            scroll: ScrollHandle::new(),
             narrow: Rc::new(Cell::new(false)),
             content_height: 0.,
             _subscriptions: [changes, following, failures],
@@ -221,20 +221,19 @@ impl NoteView {
         div().flex().gap(px(2.)).child(edit).child(read)
     }
 
-    /// Brings the pending line into view in reading mode. It is a paint of a
-    /// sibling of the page, so that the page's scroll handle is found under the
-    /// same element path as the page's own. A line the reader has not placed
-    /// yet waits for the next frames, up to a limit.
+    /// Brings the pending line into view in reading mode, once the reader has
+    /// painted it: a line it has not placed yet waits for the next frames, up
+    /// to a limit.
     fn reveal_canvas(&self, reader: Entity<Reader>) -> AnyElement {
         let reveal = self.reveal.clone();
         let frames = self.reveal_frames.clone();
+        let scroll = self.scroll.clone();
         canvas(
             move |_, window, cx| {
                 let Some(line) = reveal.get() else {
                     return;
                 };
                 let top = reader.read(cx).top_of_line(line as usize);
-                let scroll = page_scroll(window, cx);
                 let viewport = scroll.bounds();
                 match top {
                     Some(top) if viewport.size.height > px(0.) => {
@@ -243,6 +242,8 @@ impl NoteView {
                         scroll.set_offset(point(px(0.), px(-local.min(max))));
                         reveal.set(None);
                         frames.set(0);
+                        // The page was laid out before this: draw it again where it now is.
+                        window.refresh();
                     }
                     _ if frames.get() < REVEAL_FRAMES => {
                         frames.set(frames.get() + 1);
@@ -466,11 +467,12 @@ impl Render for NoteView {
         }
 
         let page_height = f32::from(viewport.height);
+        // The page keeps its own scroll handle: a reveal scrolls with it.
         let page = div()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scrollbar()
-            .id(PAGE_SCROLL)
+            .id("note-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .child(
                 div()
                     .mx_auto()
@@ -516,8 +518,10 @@ impl Render for NoteView {
                     .flex()
                     .flex_col()
                     .child(measure)
+                    .child(div().flex_1().min_h_0().child(page))
+                    // After the page: the reader has placed its blocks by then.
                     .when_some(reveal, |column, reveal| column.child(reveal))
-                    .child(page),
+                    .vertical_scrollbar(&self.scroll),
             )
             .into_any_element()
     }
@@ -574,15 +578,6 @@ impl NoteView {
         )
         .into_any_element()
     }
-}
-
-/// The scroll handle of the page. The kit's scrollable keeps it under the page's
-/// id, in the element path of the page; this must be asked from that same place.
-fn page_scroll(window: &mut Window, cx: &mut App) -> ScrollHandle {
-    window
-        .use_keyed_state(PAGE_SCROLL, cx, |_, _| ScrollHandle::default())
-        .read(cx)
-        .clone()
 }
 
 /// A button on a banner: 32 px, a hairline border, danger in red.

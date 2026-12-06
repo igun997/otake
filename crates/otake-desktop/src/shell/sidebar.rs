@@ -235,7 +235,8 @@ fn rename_field(
                 cx.stop_propagation();
             }
         }))
-        .on_key_down(|_: &KeyDownEvent, _, cx| cx.stop_propagation())
+        // Key presses must reach the field's own text handling, which runs
+        // after the listeners: nothing here may stop them.
         .child(Input::new(&input).appearance(false).flex_1().min_w_0())
 }
 

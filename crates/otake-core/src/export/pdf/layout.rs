@@ -485,9 +485,14 @@ impl<'f> Layout<'f> {
         let (px_w, px_h) = picture.size_px();
         let natural_w = px_w * 0.75;
         let natural_h = px_h * 0.75;
-        let scale = (ctx.width / natural_w)
-            .min((BOTTOM - TOP) / natural_h)
-            .min(1.0);
+        // A diagram takes half a page at most, so that it mostly stays under
+        // the text that leads to it; a picture may take the whole page.
+        let room = if image.centered {
+            (BOTTOM - TOP) / 2.0
+        } else {
+            BOTTOM - TOP
+        };
+        let scale = (ctx.width / natural_w).min(room / natural_h).min(1.0);
         let (w, h) = (natural_w * scale, natural_h * scale);
         self.room(h);
         let top = self.y;
