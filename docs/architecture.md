@@ -24,19 +24,33 @@ flowchart LR
 |---|---|
 | `otake-core` | Workspace files, Markdown parsing (links, tags, headings), link index and resolver, settings, the adapter contract and the built-in adapter, the media pipeline, the OpenAI-compatible client, whisper.cpp and speaker diarization (install and run), meeting minutes, the sync engine, and `Session`, which ties them together for one workspace |
 | `otake-uteke` | The uteke adapter: HTTP client, managed `uteke-serve` process, version probe, release download |
-| `otake` | The binary: CLI, HTTP API, MCP server, tokens and the instance configuration, requirement installs, embedded web UI. `state.rs` holds the open workspaces and maps an adapter name to its implementation; a new engine is one more arm there |
+| `otake` | The server and command line, as a library and a binary: CLI, HTTP API, MCP server, tokens and the instance configuration, requirement installs, embedded web UI. `state.rs` holds the open workspaces and maps an adapter name to its implementation; a new engine is one more arm there |
 
-`web/` is the UI. `scripts/build-web.sh` builds it into `web/dist`, which the binary embeds
+| `otake-desktop` | The native app (GPUI Kit). It links `otake` and hosts it in its own process (`otake::cli::host`), then talks to it over the same HTTP API and event stream as the web UI, through a typed client (`api.rs`). Models (`app.rs`, `workspace.rs`, `docs.rs`) hold what the window shows; `shell/` is the frame, `views/` the tabs, `dialogs/` and `panels/` the rest; `ui/` has the shared parts and `theme.rs` the same color tokens as `web/src/styles/theme.css` |
+
+`web/` is the web UI. `scripts/build-web.sh` builds it into `web/dist`, which the binary embeds
 at compile time.
 
 ## Desktop
 
-The desktop app is the same server on loopback plus a window. `window.rs` starts an installed
+There are two ways to have Otake in a window, and both are the same server on loopback plus a
+window.
+
+`otake-desktop` is the native app. It starts the server inside its own process, waits for its
+address and the token of the run, and draws the UI itself: no browser, no web view. Because it
+only speaks the HTTP API, nothing in the server knows which UI is in front of it, and the two
+UIs cannot drift apart in behaviour without a visible difference in the API. Audio and video are
+decoded by ffmpeg (fed through a loopback relay so that the token never appears in a command
+line) and PDFs are drawn by a Rust renderer. With a command (`serve`, `mcp`, ...) or with
+`--no-open` or `--browser` it behaves as `otake` does, which is why the AppImage needs only
+this one binary.
+
+`otake` without a command opens the web UI in a browser window: `window.rs` starts an installed
 Chromium-family browser in app mode (`--app=<url>`) with a profile of its own, so that browser
 process lives exactly as long as the window; when it ends, the server stops and takes the
 managed engine with it. Without such a browser (or with `--browser`) the default browser opens
-and the server runs until it is stopped. `scripts/package-linux.sh` wraps the binary into an
-AppImage.
+and the server runs until it is stopped. `scripts/package-linux.sh` wraps the native app into an AppImage and both binaries into a
+tarball.
 
 One Otake runs per user. The running one writes `run.json` (its address and the token of its
 run, mode 0600) next to the instance file; a second start, or `otake mcp`, finds it there and

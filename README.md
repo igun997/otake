@@ -2,8 +2,9 @@
 
 # Otake
 
-A knowledge base in one Rust binary: plain Markdown files underneath, the calm look of Notion on
-top. Your workspace is a folder of Markdown notes and attachments; Otake gives it an editor,
+A knowledge base in Rust: plain Markdown files underneath, the calm look of Notion on top, as a
+native desktop app and as a server with the same app in the browser. Your workspace is a folder
+of Markdown notes and attachments; Otake gives it an editor,
 links, a graph and search, and hands the "understanding" (indexing, search by meaning, similar
 notes) to a pluggable knowledge engine. The default engine is
 [uteke](https://github.com/codecoradev/uteke).
@@ -18,6 +19,8 @@ notes) to a pluggable knowledge engine. The default engine is
 - **Meetings**: recordings are transcribed on your own machine (whisper.cpp, Silero VAD), the
   voices are told apart (sherpa-onnx), and one click writes structured minutes with decisions,
   action items and process diagrams, in the language of the meeting.
+- **Documents**: a note becomes a Word or PDF file with its diagrams drawn, its tables an
+  Excel workbook with working formulas; agents write documents and workbooks too.
 - **Server and sync**: `otake serve` is the same app headless, behind access tokens; a desktop
   workspace links to a server workspace and files flow both ways, live.
 - **Agents**: an [MCP](docs/api.md#mcp) server over HTTP and stdio, and the same
@@ -28,32 +31,39 @@ notes) to a pluggable knowledge engine. The default engine is
 ## Install
 
 Linux desktop: download `Otake-<version>-x86_64.AppImage`, make it executable and run it. It
-opens the app in a window of its own and stops when that window is closed. The same file is
-the command line: `./Otake-*.AppImage serve`. The published build needs glibc
-2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40).
+is the native app: a window of its own, drawn on the graphics card, and it stops when that
+window is closed. The same file is the command line: `./Otake-*.AppImage serve`. The published
+build needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40), an X11 or XWayland
+display, and Vulkan (any current graphics driver; Mesa's software Vulkan works where there is
+no graphics card).
 
-Anywhere else, or on a server: the `otake` binary from the tarball, or build it (below).
+Anywhere else, or on a server: the tarball has `otake` (the server and the command line, with
+the app for the browser inside) and `otake-desktop` (the native app). Or build them (below).
 
 ## Run
 
 ```bash
-otake                                   # desktop: the app window, with the workspaces last open
-otake --workspace ~/Notes               # desktop, with this folder registered and open
-otake --browser                         # desktop, in a tab of the default browser instead
+otake-desktop                           # the native app, with the workspaces last open
+otake-desktop --workspace ~/Notes       # the native app, with this folder registered and open
+otake                                   # the same app in a browser window of its own
+otake --browser                         # in a tab of the default browser instead
 otake doctor                            # what this machine has of what Otake needs
 ```
 
-The desktop window is the app mode of an installed Chrome, Chromium, Brave, Edge or Vivaldi
-(`OTAKE_BROWSER` picks another one), with a browser profile of its own in Otake's data
-directory. Without such a browser, or with `--browser`, the UI opens in the default browser
-and the server runs until it is stopped (Ctrl+C). One Otake runs per user: a second start
-opens another window on the first.
+`otake-desktop` hosts Otake in its own process and shows it in a native window: no browser is
+involved. It takes every command and option of `otake`, so one file serves both uses.
+
+`otake` without a command opens the app in the app mode of an installed Chrome, Chromium,
+Brave, Edge or Vivaldi (`OTAKE_BROWSER` picks another one), with a browser profile of its own
+in Otake's data directory. Without such a browser, or with `--browser`, the UI opens in the
+default browser and the server runs until it is stopped (Ctrl+C). One Otake runs per user: a
+second start, of either program, joins the first.
 
 The first run of a workspace shows what is installed and what is missing (the knowledge
 engine, ffmpeg, whisper.cpp and its model, speaker recognition), installs what it can at a
 click, and asks which engine to use and how media is indexed. With managed uteke, Otake starts
 its own `uteke-serve` per workspace. The first start of uteke downloads its embedding model
-(about 200 MB, once).
+(about 200 MB, once). The native app plays recordings and videos through ffmpeg.
 
 ### Server
 
@@ -147,14 +157,18 @@ Rust builds run on a remote machine through [rcargo](rcargo.toml); the UI is bui
 ```bash
 rcargo remote sync                               # upload the working tree
 rcargo remote shell sh scripts/build-web.sh      # build web/dist on the build machine
-rcargo --pull build --release                    # compile, copy target/release/otake back
+rcargo --pull build --release                    # compile, copy the binaries in target/release back
 rcargo test --workspace
 ```
 
-With a local toolchain: `sh scripts/build-web.sh && cargo build --release`.
+With a local toolchain: `sh scripts/build-web.sh && cargo build --release`. The native app
+needs Rust 1.92 or newer and, on Linux, the development files of fontconfig, freetype, xcb,
+xkbcommon-x11, zstd and ALSA (`libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev
+libxkbcommon-x11-dev libzstd-dev libasound2-dev` on Debian and Ubuntu); `cargo build -p otake`
+builds the server alone and needs none of them.
 
-`sh scripts/package-linux.sh` packs `target/release/otake` into `dist/`: the AppImage and a
-tarball of the binary.
+`sh scripts/package-linux.sh` packs the two binaries into `dist/`: the AppImage (the native
+app) and a tarball of both.
 
 UI development: `cd web && npm install && npm run dev` (Vite on :5173, proxying `/api` to a
 running `otake` on :7878).
@@ -163,10 +177,11 @@ running `otake` on :7878).
 
 | Path | What |
 |---|---|
-| `crates/otake-core` | Workspace, link index, adapter contract, media pipeline, whisper and speaker recognition, minutes, sync, session |
+| `crates/otake-core` | Workspace, link index, adapter contract, media pipeline, whisper and speaker recognition, minutes, documents (Word, PDF, Excel), sync, session |
 | `crates/otake-uteke` | uteke adapter (managed process or external server) |
-| `crates/otake` | CLI, HTTP API, MCP server, tokens and instance configuration, embedded UI |
-| `web` | The UI (Svelte 5, CodeMirror 6) |
+| `crates/otake` | CLI, HTTP API, MCP server, tokens and instance configuration, embedded web UI |
+| `crates/otake-desktop` | The native app ([GPUI Kit](https://crates.io/crates/gpui-kit)): the same screens as the web UI, drawn natively, over the same HTTP API |
+| `web` | The web UI (Svelte 5, CodeMirror 6) |
 | `docs` | [API](docs/api.md), [architecture](docs/architecture.md), [research](docs/research.md) |
 | `assets/brand` | The mark, the app icon and its PNG sizes; `logo-variants.png` shows the six candidates the mark was picked from |
 | `packaging` | Desktop entry for the AppImage |
