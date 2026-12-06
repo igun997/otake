@@ -12,7 +12,7 @@ use crate::theme::{self, ActivePalette as _};
 use crate::ui::{code_block, icon, notice, row, rows, spinner, stack, Button, Tone};
 use crate::workspace::Workspace;
 
-use super::tokens::{copy_text, hint_text, Ink};
+use super::tokens::{copy_text, hint_text_line, Ink};
 
 /// The body of the section, without its title: the settings dialog lays
 /// it out among the others.
@@ -179,15 +179,6 @@ fn snippet(label: &'static str, id: &'static str, text: String, cx: &App) -> Div
         text,
         cx,
     )
-}
-
-/// The line under a field, with inline code: 12 px, muted.
-fn hint_text_line(parts: &[(&str, Ink)], cx: &App) -> Div {
-    div()
-        .min_w_0()
-        .text_size(theme::TEXT_SMALL)
-        .line_height(px(18.))
-        .child(hint_text(parts, cx.palette().text_muted, cx))
 }
 
 #[derive(Serialize)]

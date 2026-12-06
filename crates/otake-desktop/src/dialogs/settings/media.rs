@@ -5,7 +5,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, Window};
 
 use super::draft::SettingsDraft;
-use crate::ui::{field_hint, setting, stack, Segmented, Switch};
+use super::tokens::{hint_text_line, Ink};
+use crate::ui::{setting, stack, Segmented, Switch};
 
 /// The media kinds: the setting's path, its name, and what each mode does.
 const KINDS: [(&str, &str, &str, &str, &str); 3] = [
@@ -46,8 +47,13 @@ impl MediaForm {
 impl Render for MediaForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editable = self.editable;
-        let mut stack = stack().child(field_hint(
-            "Reference only indexes files by name and by the notes that embed them. Advanced sends the file to the chat model, and its description or transcript is indexed.",
+        let mut stack = stack().child(hint_text_line(
+            &[
+                ("Reference only", Ink::Italic),
+                (" indexes files by name and by the notes that embed them. ", Ink::Plain),
+                ("Advanced", Ink::Italic),
+                (" sends the file to the chat model, and its description or transcript is indexed.", Ink::Plain),
+            ],
             cx,
         ));
         for (path, label, reference, advanced, name) in KINDS {

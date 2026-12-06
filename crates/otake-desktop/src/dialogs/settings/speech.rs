@@ -7,12 +7,13 @@ use gpui_kit::{div, px, App, Context, Entity, Subscription, Window};
 
 use super::draft::SettingsDraft;
 use super::requirements::Requirements;
-use super::{setting_row, text_input};
+use super::text_input;
 use crate::api::RequirementStatus;
 use crate::assets::IconName;
 use crate::theme::{self, ActivePalette as _};
 use crate::ui::{
-    field_error, icon, notice, setting, stack, Select, SelectOption, Switch, TextField, Tone,
+    field_error, icon, notice, setting, setting_with, stack, Select, SelectOption, Switch,
+    TextField, Tone,
 };
 
 /// The modes: value, label and what the mode does.
@@ -210,9 +211,9 @@ impl Render for SpeechForm {
                 };
                 let key_description = super::description(key_text, key_color);
                 if overridden("api_key") {
-                    stack = stack.child(setting_row("API key", key_description, div(), cx));
+                    stack = stack.child(setting_with("API key", key_description, div(), cx));
                 } else {
-                    stack = stack.child(setting_row(
+                    stack = stack.child(setting_with(
                         "API key",
                         key_description,
                         div()

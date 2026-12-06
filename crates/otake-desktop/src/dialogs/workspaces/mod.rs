@@ -18,6 +18,7 @@ use gpui_kit::{
 };
 
 pub use browser::browse_folder;
+pub use switcher::ANCHOR;
 
 use crate::api::ApiError;
 use crate::app::{AppModel, OtakeContext as _};
@@ -52,10 +53,25 @@ pub(super) fn choice(
     window: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
-    let p = cx.palette().clone();
     let id: ElementId = id.into();
+    let focus = run
+        .is_some()
+        .then(|| ui::focus_handle_for(id.clone(), window, cx));
+    choice_on(id, focus, run, cx)
+}
+
+/// [`choice`] with the focus handle given by the caller, for a dialog that
+/// keeps its rows' handles itself (the arrow keys move between them). A row
+/// with no handle or no `run` is only drawn.
+pub(super) fn choice_on(
+    id: impl Into<ElementId>,
+    focus: Option<gpui_kit::FocusHandle>,
+    run: Option<Run>,
+    cx: &App,
+) -> Stateful<Div> {
+    let p = cx.palette().clone();
     let row = div()
-        .id(id.clone())
+        .id(id.into())
         .flex()
         .items_center()
         .gap(px(8.))
@@ -63,10 +79,9 @@ pub(super) fn choice(
         .rounded(theme::RADIUS)
         .text_size(theme::TEXT_UI)
         .text_color(p.text);
-    let Some(run) = run else {
+    let (Some(focus), Some(run)) = (focus, run) else {
         return row;
     };
-    let focus = ui::focus_handle_for(id, window, cx);
     let hover = p.bg_hover;
     let by_key = run.clone();
     row.track_focus(&focus)

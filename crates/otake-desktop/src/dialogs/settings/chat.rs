@@ -7,13 +7,14 @@ use gpui_kit::{div, Context, Entity, Subscription, Window};
 use serde_json::{json, Map, Value};
 
 use super::draft::SettingsDraft;
-use super::{description, setting_row, text_input, valid_url};
+use super::{description, text_input, valid_url};
 use crate::api::{Settings, Status};
 use crate::app::OtakeContext as _;
 use crate::assets::IconName;
 use crate::theme::ActivePalette as _;
 use crate::ui::{
-    field_error, field_hint, notice, setting, stack, Button, Select, SelectOption, TextField, Tone,
+    field_error, field_hint, notice, setting, setting_with, stack, Button, Select, SelectOption,
+    TextField, Tone,
 };
 use crate::workspace::Workspace;
 
@@ -296,7 +297,7 @@ impl Render for ChatForm {
                 .child(TextField::new(&self.api_key).disabled(!editable))
                 .into_any_element()
         };
-        stack = stack.child(setting_row(
+        stack = stack.child(setting_with(
             "API key",
             description(key_text, key_color),
             key_control,
@@ -406,7 +407,7 @@ impl Render for ChatForm {
                     let _ = this.update(cx, |form, cx| form.test(window, cx));
                 }
             });
-        stack.child(setting_row(
+        stack.child(setting_with(
             "Connection",
             description(connection_text, connection_color),
             test_control,

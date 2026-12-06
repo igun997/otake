@@ -17,6 +17,7 @@ mod input;
 mod menu;
 mod modal;
 mod overlay;
+mod popover;
 mod prompt;
 mod select;
 mod toast;
@@ -35,11 +36,15 @@ pub use feedback::{
 };
 pub use forms::{
     code_block, field, field_error, field_hint, key_values, row, rows, section_title, setting,
+    setting_with,
 };
 pub use input::{TextField, Textarea};
 pub use menu::{Menu, MenuEntry, MenuItem, Opens};
 pub use modal::{
     close as close_modal, dialog_actions, open as open_modal, stack, Modal, ModalSize,
+};
+pub use popover::{
+    anchor_bounds, close_popover, open_popover, popover_open, track_anchor, Popover,
 };
 pub use prompt::{ask_confirm, ask_text, ConfirmPrompt, TextPrompt};
 pub use select::{Select, SelectOption};

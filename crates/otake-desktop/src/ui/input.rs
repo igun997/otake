@@ -71,7 +71,8 @@ impl RenderOnce for TextField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = cx.palette().clone();
         let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
-        let mut frame = frame(&p, focused).h(px(32.));
+        // The field takes the width its parent gives it: a setting's control column is 260 px.
+        let mut frame = frame(&p, focused).h(px(32.)).w_full();
         if self.disabled {
             frame = frame.opacity(0.5);
         }

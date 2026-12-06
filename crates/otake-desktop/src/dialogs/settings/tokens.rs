@@ -446,7 +446,7 @@ pub fn hint_text(parts: &[(&str, Ink)], color: Hsla, cx: &App) -> StyledText {
 }
 
 /// The line under a field, with inline emphasis: 12 px, muted.
-fn hint_text_line(parts: &[(&str, Ink)], cx: &App) -> Div {
+pub fn hint_text_line(parts: &[(&str, Ink)], cx: &App) -> Div {
     div()
         .min_w_0()
         .text_size(theme::TEXT_SMALL)
