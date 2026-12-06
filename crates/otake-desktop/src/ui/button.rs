@@ -7,8 +7,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::FontWeight;
 use gpui_kit::{
-    div, hsla, point, px, App, BoxShadow, Div, ElementId, FocusHandle, Hsla, Pixels, SharedString,
-    Stateful, Window,
+    div, hsla, px, App, Div, ElementId, FocusHandle, Hsla, Pixels, SharedString, Stateful, Window,
 };
 
 use super::feedback::spinner;
@@ -169,24 +168,11 @@ fn colors(variant: ButtonVariant, p: &Palette) -> Colors {
     }
 }
 
-/// The ring a focused control draws around itself: `--focus-ring` in the web UI.
-pub fn focus_ring(p: &Palette) -> Vec<BoxShadow> {
-    vec![
-        BoxShadow {
-            color: p.accent.opacity(0.57),
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(1.),
-            inset: true,
-        },
-        BoxShadow {
-            color: p.accent.opacity(0.35),
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(2.),
-            inset: false,
-        },
-    ]
+/// The border of a focused control: the accent at the web UI's ring opacity.
+/// It is the focus ring: GPUI paints a box shadow over a transparent box, so the
+/// outer halo of the web UI cannot be drawn without filling the control.
+pub(super) fn focus_border(p: &Palette) -> Hsla {
+    p.accent.opacity(0.57)
 }
 
 impl RenderOnce for Button {
@@ -199,7 +185,11 @@ impl RenderOnce for Button {
             Some(handle) => handle,
             None => focus_handle_for(self.id.clone(), window, cx),
         };
-        let ring = focus_ring(&palette);
+        // A primary button sits on the accent, where the accent border would not show.
+        let focus_edge = match self.variant {
+            ButtonVariant::Primary => palette.accent_contrast.opacity(0.8),
+            _ => focus_border(&palette),
+        };
         let (hover, pressed) = (c.hover, c.pressed);
         let icon_size = if small { px(14.) } else { px(16.) };
 
@@ -221,7 +211,7 @@ impl RenderOnce for Button {
             .text_size(theme::TEXT_UI)
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
-            .focus(move |style| style.shadow(ring.clone()));
+            .focus(move |style| style.border_color(focus_edge));
 
         if disabled {
             button = button.opacity(0.5);

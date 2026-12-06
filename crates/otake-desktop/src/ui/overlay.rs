@@ -8,15 +8,19 @@
 
 use std::time::Duration;
 
+use std::rc::Rc;
+
 use gpui_kit::base::{FocusTrapElement as _, Root, RootPlugin};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::*;
 use gpui_kit::FontWeight;
 use gpui_kit::{
-    div, px, AnyElement, App, AsyncApp, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent,
-    MouseDownEvent, Pixels, Render, SharedString, WeakEntity, Window,
+    div, hsla, px, AnyElement, App, AsyncApp, ClickEvent, Context, ElementId, Entity, FocusHandle,
+    KeyDownEvent, MouseDownEvent, Pixels, Render, SharedString, Size, WeakEntity, Window,
 };
 
+use super::button::focus_border;
+use super::focus_handle_for;
 use super::icon;
 use super::modal::Modal;
 use super::toast::ToastKind;
@@ -131,7 +135,12 @@ impl Overlays {
 
     /// Shows a toast. It leaves by itself: errors after 7 seconds, the rest
     /// after 3.5, or when its close button is pressed.
-    pub(crate) fn push_toast(&mut self, kind: ToastKind, message: SharedString, cx: &mut Context<Self>) {
+    pub(crate) fn push_toast(
+        &mut self,
+        kind: ToastKind,
+        message: SharedString,
+        cx: &mut Context<Self>,
+    ) {
         let id = self.next_toast;
         self.next_toast += 1;
         self.toasts.push(Toast { id, kind, message });
@@ -166,12 +175,33 @@ impl Render for Overlays {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette().clone();
         let viewport = window.viewport_size();
-        let mut layer = div();
+        // Absolute children are placed against this box, so it fills the window.
+        let mut layer = div().size_full();
+        // Only the topmost overlay takes a click outside it as a dismissal: a
+        // click on a prompt is not a click outside the dialog below it.
+        let dialog_on_top = self.prompt.is_none();
         if let Some(open) = &self.dialog {
-            layer = layer.child(render_overlay(Slot::Dialog, open, &palette, viewport, cx));
+            let dismiss = dialog_on_top;
+            layer = layer.child(render_overlay(
+                Slot::Dialog,
+                open,
+                dismiss,
+                &palette,
+                viewport,
+                window,
+                cx,
+            ));
         }
         if let Some(open) = &self.prompt {
-            layer = layer.child(render_overlay(Slot::Prompt, open, &palette, viewport, cx));
+            layer = layer.child(render_overlay(
+                Slot::Prompt,
+                open,
+                true,
+                &palette,
+                viewport,
+                window,
+                cx,
+            ));
         }
         layer.child(render_toasts(&self.toasts, &palette, cx))
     }
@@ -181,8 +211,10 @@ impl Render for Overlays {
 fn render_overlay(
     slot: Slot,
     open: &Open,
+    dismiss_outside: bool,
     palette: &Palette,
-    viewport: gpui_kit::Size<Pixels>,
+    viewport: Size<Pixels>,
+    window: &mut Window,
     cx: &mut Context<Overlays>,
 ) -> AnyElement {
     let modal = &open.modal;
@@ -192,25 +224,15 @@ fn render_overlay(
         Slot::Dialog => "dialog",
         Slot::Prompt => "prompt",
     };
-    let close_header = cx.listener(move |this: &mut Overlays, _: &ClickEvent, window, cx| {
-        this.close(slot, window, cx);
-    });
-    let close_bare = cx.listener(move |this: &mut Overlays, _: &ClickEvent, window, cx| {
-        this.close(slot, window, cx);
-    });
-    let dismiss = cx.listener(move |this: &mut Overlays, _: &MouseDownEvent, window, cx| {
-        this.close(slot, window, cx);
-    });
-    let escape = cx.listener(move |this: &mut Overlays, event: &KeyDownEvent, window, cx| {
-        if event.keystroke.key == "escape" {
-            cx.stop_propagation();
-            this.close(slot, window, cx);
-        }
+    let overlays = cx.entity();
+    let close: Close = Rc::new(move |window, cx| {
+        overlays.update(cx, |this, cx| this.close(slot, window, cx));
     });
 
     let mut card = div()
         .id(key)
         .track_focus(&open.panel)
+        .tab_group()
         .occlude()
         .flex()
         .flex_col()
@@ -221,8 +243,23 @@ fn render_overlay(
         .rounded(theme::RADIUS_XL)
         .shadow(palette.shadow_modal())
         .overflow_hidden()
-        .on_key_down(escape)
-        .on_mouse_down_out(dismiss);
+        .on_key_down({
+            let close = close.clone();
+            move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    close(window, cx);
+                }
+            }
+        })
+        .when(dismiss_outside, |card| {
+            let close = close.clone();
+            card.on_mouse_down_out(
+                move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+                    close(window, cx);
+                },
+            )
+        });
     if let Some(height) = height {
         card = card.h(height);
     }
@@ -265,7 +302,7 @@ fn render_overlay(
                     .child(modal.title.clone()),
             );
         if modal.closable {
-            header = header.child(close_button(key, palette, close_header));
+            header = header.child(close_button(key, palette, close.clone(), window, cx));
         }
         card = card.child(header);
     }
@@ -277,7 +314,7 @@ fn render_overlay(
                 .absolute()
                 .top(px(12.))
                 .right(px(12.))
-                .child(close_button(key, palette, close_bare)),
+                .child(close_button(key, palette, close.clone(), window, cx)),
         )
     });
 
@@ -294,35 +331,62 @@ fn render_overlay(
     } else {
         backdrop.items_center()
     };
-    backdrop.child(card.focus_trap(key, &open.panel)).into_any_element()
+    backdrop
+        .child(card.focus_trap(key, &open.panel))
+        .into_any_element()
 }
 
-/// The X of a modal, 28 px, in the top right corner of its header.
+/// Closes an overlay: its slot is emptied and the focus goes back.
+type Close = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The X of a modal, 28 px, in the top right corner of its header. It takes
+/// the focus like a button: Enter and Space close the modal.
 fn close_button(
     key: &'static str,
     palette: &Palette,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    close: Close,
+    window: &mut Window,
+    cx: &mut Context<Overlays>,
 ) -> impl IntoElement {
+    let focus = focus_handle_for(ElementId::from((key, 2usize)), window, cx);
     let hover = palette.bg_hover;
     let pressed = palette.bg_active;
+    let edge = focus_border(palette);
+    let key_close = close.clone();
     div()
         .id((key, 2usize))
+        .track_focus(&focus)
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
         .size(px(28.))
         .rounded(theme::RADIUS)
+        .border_1()
+        .border_color(hsla(0., 0., 0., 0.))
         .cursor_pointer()
         .tab_stop(true)
+        .focus(move |style| style.border_color(edge))
         .hover(move |style| style.bg(hover))
         .active(move |style| style.bg(pressed))
-        .on_click(on_click)
+        .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| close(window, cx))
+        .on_key_down(
+            move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    key_close(window, cx);
+                }
+            },
+        )
         .child(icon(IconName::X, px(16.), palette.text_muted))
 }
 
 /// The toasts, bottom center, the newest last.
-fn render_toasts(toasts: &[Toast], palette: &Palette, cx: &mut Context<Overlays>) -> impl IntoElement {
+fn render_toasts(
+    toasts: &[Toast],
+    palette: &Palette,
+    cx: &mut Context<Overlays>,
+) -> impl IntoElement {
     div()
         .absolute()
         .bottom(px(16.))
@@ -358,13 +422,7 @@ fn render_toasts(toasts: &[Toast], palette: &Palette, cx: &mut Context<Overlays>
                 .text_color(palette.text_toast)
                 .text_size(theme::TEXT_UI)
                 .shadow(palette.shadow())
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(7.))
-                        .rounded_full()
-                        .bg(dot),
-                )
+                .child(div().flex_none().size(px(7.)).rounded_full().bg(dot))
                 .child(div().min_w_0().child(toast.message.clone()))
                 .child(
                     div()

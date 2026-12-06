@@ -148,3 +148,34 @@ pub fn dialog_actions() -> Div {
 pub fn stack() -> Div {
     div().flex().flex_col().gap(px(12.)).min_w_0()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ModalSize;
+    use gpui_kit::{px, size};
+
+    #[test]
+    fn sizes_keep_32_px_from_the_window_edges() {
+        let narrow = size(px(300.), px(400.));
+        assert_eq!(ModalSize::Small.width(narrow), px(268.));
+        assert_eq!(ModalSize::Medium.width(narrow), px(268.));
+        let wide = size(px(1440.), px(900.));
+        assert_eq!(ModalSize::Small.width(wide), px(400.));
+        assert_eq!(ModalSize::Large.width(wide), px(760.));
+        assert_eq!(ModalSize::Search.width(wide), px(620.));
+        assert_eq!(ModalSize::Small.height(wide), None);
+    }
+
+    #[test]
+    fn settings_keep_96_px_or_24_px_in_a_small_window() {
+        let wide = size(px(1440.), px(900.));
+        assert_eq!(ModalSize::Settings.width(wide), px(1150.));
+        assert_eq!(ModalSize::Settings.height(wide), Some(px(715.)));
+        let short = size(px(1000.), px(500.));
+        assert_eq!(ModalSize::Settings.width(short), px(904.));
+        assert_eq!(ModalSize::Settings.height(short), Some(px(404.)));
+        let phone = size(px(700.), px(800.));
+        assert_eq!(ModalSize::Settings.width(phone), px(676.));
+        assert_eq!(ModalSize::Settings.height(phone), Some(px(776.)));
+    }
+}

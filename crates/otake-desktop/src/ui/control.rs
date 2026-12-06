@@ -9,7 +9,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::FontWeight;
 use gpui_kit::{div, px, App, ElementId, FocusHandle, SharedString, Stateful, Window};
 
-use super::button::focus_ring;
+use super::button::focus_border;
 use super::{focus_handle_for, icon};
 use crate::assets::IconName;
 use crate::theme::{self, ActivePalette as _};
@@ -53,7 +53,7 @@ impl RenderOnce for Switch {
         let focus = focus_handle_for(self.id.clone(), window, cx);
         let (checked, disabled) = (self.checked, self.disabled);
         let track = if checked { p.accent } else { p.switch_off };
-        let ring = focus_ring(&p);
+        let edge = focus_border(&p);
         let thumb_left = if checked { px(14.) } else { px(2.) };
 
         let mut track_el = div()
@@ -64,8 +64,10 @@ impl RenderOnce for Switch {
             .w(px(30.))
             .h(px(18.))
             .rounded_full()
+            .border_1()
+            .border_color(track)
             .bg(track)
-            .focus(move |style| style.shadow(ring.clone()))
+            .focus(move |style| style.border_color(edge))
             .child(
                 div()
                     .absolute()
@@ -96,10 +98,10 @@ impl RenderOnce for Switch {
 }
 
 /// A checkbox of 16 px: accent with a white tick when checked, with an
-/// optional label to its right.
+/// optional label to its right. `name` must be unique in its window.
 #[derive(IntoElement)]
 pub struct Checkbox {
-    id: ElementId,
+    name: SharedString,
     checked: bool,
     disabled: bool,
     label: Option<SharedString>,
@@ -107,9 +109,9 @@ pub struct Checkbox {
 }
 
 impl Checkbox {
-    pub fn new(id: impl Into<ElementId>, checked: bool) -> Self {
+    pub fn new(name: impl Into<SharedString>, checked: bool) -> Self {
         Self {
-            id: id.into(),
+            name: name.into(),
             checked,
             disabled: false,
             label: None,
@@ -136,9 +138,10 @@ impl Checkbox {
 impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = cx.palette().clone();
-        let focus = focus_handle_for(self.id.clone(), window, cx);
+        let name = self.name;
+        let focus = focus_handle_for(ElementId::from(name.clone()), window, cx);
         let (checked, disabled) = (self.checked, self.disabled);
-        let ring = focus_ring(&p);
+        let edge = focus_border(&p);
         let box_el = div()
             .flex()
             .flex_none()
@@ -149,18 +152,24 @@ impl RenderOnce for Checkbox {
             .border_1()
             .border_color(if checked { p.accent } else { p.border_strong })
             .bg(if checked { p.accent } else { p.bg })
-            .when(checked, |b| b.child(icon(IconName::Check, px(12.), p.accent_contrast)));
+            .when(checked, |b| {
+                b.child(icon(IconName::Check, px(12.), p.accent_contrast))
+            });
 
+        // The box takes the focus and the keys; the whole row is the click target.
         let mut row = div()
-            .id(self.id)
-            .track_focus(&focus)
+            .id(ElementId::from(name.clone()))
             .flex()
             .items_center()
             .gap(px(8.))
             .min_w_0()
             .text_size(theme::TEXT_UI)
-            .focus(move |style| style.shadow(ring.clone()))
-            .child(box_el);
+            .child(
+                box_el
+                    .id((name.clone(), 0usize))
+                    .track_focus(&focus)
+                    .focus(move |style| style.border_color(edge)),
+            );
         if let Some(label) = self.label {
             row = row.child(label);
         }
@@ -188,7 +197,7 @@ impl RenderOnce for Checkbox {
 /// Arrow keys move the choice along, as the radio buttons of the web UI do.
 #[derive(IntoElement)]
 pub struct Segmented {
-    id: ElementId,
+    name: SharedString,
     options: Vec<SharedString>,
     selected: usize,
     disabled: bool,
@@ -196,9 +205,11 @@ pub struct Segmented {
 }
 
 impl Segmented {
-    pub fn new(id: impl Into<ElementId>, options: Vec<SharedString>, selected: usize) -> Self {
+    /// `name` names the control and must be unique in its window: it is the
+    /// id of the control and of each of its choices.
+    pub fn new(name: impl Into<SharedString>, options: Vec<SharedString>, selected: usize) -> Self {
         Self {
-            id: id.into(),
+            name: name.into(),
             options,
             selected,
             disabled: false,
@@ -221,15 +232,16 @@ impl Segmented {
 impl RenderOnce for Segmented {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = cx.palette().clone();
-        let focus: FocusHandle = focus_handle_for(self.id.clone(), window, cx);
-        let ring = focus_ring(&p);
+        let name = self.name;
+        let focus: FocusHandle = focus_handle_for(ElementId::from(name.clone()), window, cx);
+        let edge = focus_border(&p);
         let count = self.options.len();
         let selected = self.selected;
         let disabled = self.disabled;
         let change = self.on_change;
 
         let mut group = div()
-            .id(self.id.clone())
+            .id(ElementId::from(name.clone()))
             .track_focus(&focus)
             .flex()
             .flex_wrap()
@@ -239,7 +251,7 @@ impl RenderOnce for Segmented {
             .border_1()
             .border_color(p.border_strong)
             .rounded(theme::RADIUS)
-            .focus(move |style| style.shadow(ring.clone()));
+            .focus(move |style| style.border_color(edge));
 
         if disabled {
             group = group.opacity(0.5);
@@ -262,7 +274,7 @@ impl RenderOnce for Segmented {
             let is_selected = index == selected;
             let (hover_bg, hover_text) = (p.bg_hover, p.text);
             let mut segment: Stateful<gpui_kit::Div> = div()
-                .id(("segment", index))
+                .id((name.clone(), index))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -272,12 +284,13 @@ impl RenderOnce for Segmented {
                 .text_size(theme::TEXT_UI)
                 .whitespace_nowrap()
                 .text_color(if is_selected { p.text } else { p.text_muted })
-                .when(is_selected, |s| s.bg(p.bg_active).font_weight(FontWeight::MEDIUM));
+                .when(is_selected, |s| {
+                    s.bg(p.bg_active).font_weight(FontWeight::MEDIUM)
+                });
             if !disabled {
                 segment = segment.cursor_pointer();
                 if !is_selected {
-                    segment = segment
-                        .hover(move |style| style.bg(hover_bg).text_color(hover_text));
+                    segment = segment.hover(move |style| style.bg(hover_bg).text_color(hover_text));
                 }
                 if let Some(change) = change.clone() {
                     segment = segment.on_click(move |_, window, cx| {

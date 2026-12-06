@@ -21,17 +21,26 @@ mod prompt;
 mod select;
 mod toast;
 
-use gpui_kit::{App, ElementId, FocusHandle, Hsla, Pixels, SharedString, Stateful, Svg, Div, Window, div, px, svg};
 use gpui_kit::prelude::*;
 use gpui_kit::FontWeight;
+use gpui_kit::{
+    div, px, svg, App, Div, ElementId, FocusHandle, Hsla, Pixels, SharedString, Stateful, Svg,
+    Window,
+};
 
 pub use button::{icon_button, Button};
 pub use control::{Checkbox, Segmented, Switch};
-pub use feedback::{banner, chip, empty_note, empty_state, hint_bar, notice, shortcut, spinner, Tone};
-pub use forms::{code_block, field, field_error, field_hint, key_values, row, rows, section_title, setting};
+pub use feedback::{
+    banner, chip, empty_note, empty_state, hint_bar, notice, shortcut, spinner, Tone,
+};
+pub use forms::{
+    code_block, field, field_error, field_hint, key_values, row, rows, section_title, setting,
+};
 pub use input::{TextField, Textarea};
 pub use menu::{Menu, MenuEntry, MenuItem, Opens};
-pub use modal::{close as close_modal, dialog_actions, open as open_modal, stack, Modal, ModalSize};
+pub use modal::{
+    close as close_modal, dialog_actions, open as open_modal, stack, Modal, ModalSize,
+};
 pub use prompt::{ask_confirm, ask_text, ConfirmPrompt, TextPrompt};
 pub use select::{Select, SelectOption};
 pub use toast::{show_toast, ToastKind};

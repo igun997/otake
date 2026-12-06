@@ -8,7 +8,7 @@
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, App, Context, Entity, Focusable as _, FocusHandle, SharedString, Window};
+use gpui_kit::{div, px, App, Context, Entity, FocusHandle, Focusable as _, SharedString, Window};
 use tokio::sync::oneshot;
 
 use super::button::Button;
@@ -83,9 +83,14 @@ impl ConfirmPrompt {
 
 /// Asks for a line of text over the dialog. The receiver gets the trimmed
 /// text when the user answers.
-pub fn ask_text(window: &mut Window, cx: &mut App, prompt: TextPrompt) -> oneshot::Receiver<String> {
+pub fn ask_text(
+    window: &mut Window,
+    cx: &mut App,
+    prompt: TextPrompt,
+) -> oneshot::Receiver<String> {
     let (answer, received) = oneshot::channel();
-    let body = cx.new(|cx| TextBody::new(window, cx, prompt.value, prompt.label, prompt.ok, answer));
+    let body =
+        cx.new(|cx| TextBody::new(window, cx, prompt.value, prompt.label, prompt.ok, answer));
     let focus = body.read(cx).input.read(cx).focus_handle(cx).clone();
     open_prompt(
         window,
@@ -100,7 +105,11 @@ pub fn ask_text(window: &mut Window, cx: &mut App, prompt: TextPrompt) -> onesho
 
 /// Asks a yes or no question over the dialog. The receiver gets `true` for
 /// yes. Cancelling gives `false`, and the receiver an error.
-pub fn ask_confirm(window: &mut Window, cx: &mut App, prompt: ConfirmPrompt) -> oneshot::Receiver<bool> {
+pub fn ask_confirm(
+    window: &mut Window,
+    cx: &mut App,
+    prompt: ConfirmPrompt,
+) -> oneshot::Receiver<bool> {
     let (answer, received) = oneshot::channel();
     let cancel = cx.focus_handle();
     let body = cx.new(|_| ConfirmBody {
@@ -191,7 +200,7 @@ impl Render for TextBody {
         let field = field(self.label.clone(), TextField::new(&self.input), cx);
         let cancel = Button::new("prompt-cancel")
             .label("Cancel")
-            .on_click(|window, cx| close_prompt(window, cx));
+            .on_click(close_prompt);
         let ok = Button::new("prompt-ok")
             .label(self.ok.clone())
             .primary()
@@ -234,14 +243,22 @@ impl Render for ConfirmBody {
             .label("Cancel")
             .focus_handle(self.cancel.clone())
             .on_click(move |window, cx| {
-                no_weak.update(cx, |this, cx| this.finish(false, window, cx)).ok();
+                no_weak
+                    .update(cx, |this, cx| this.finish(false, window, cx))
+                    .ok();
             });
         let mut ok = Button::new("prompt-ok")
             .label(self.ok.clone())
             .on_click(move |window, cx| {
-                yes_weak.update(cx, |this, cx| this.finish(true, window, cx)).ok();
+                yes_weak
+                    .update(cx, |this, cx| this.finish(true, window, cx))
+                    .ok();
             });
-        ok = if self.danger { ok.danger() } else { ok.primary() };
+        ok = if self.danger {
+            ok.danger()
+        } else {
+            ok.primary()
+        };
         div()
             .flex()
             .flex_col()

@@ -6,7 +6,7 @@ use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, AnyElement, App, ClickEvent, Context, Div, Entity, Focusable as _, FocusHandle,
+    div, px, AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable as _,
     FontWeight, SharedString, Window,
 };
 
@@ -14,18 +14,24 @@ use crate::assets::IconName;
 use crate::theme::{self, ActivePalette as _};
 use crate::ui::{
     ask_confirm, ask_text, banner, chip, close_modal, code_block, dialog_actions, empty_note,
-    empty_state, field, field_error, field_hint, hairline, hint_bar, icon, icon_button,
-    key_values, nav_row, notice, open_modal, row, rows, section_label, section_title, setting,
-    shortcut, show_toast, spinner, stack, Button, Checkbox, ConfirmPrompt, Menu, MenuEntry,
-    MenuItem, Modal, ModalSize, Opens, Select, SelectOption, Segmented, Switch, TextField,
-    TextPrompt, Textarea, ToastKind, Tone,
+    empty_state, field, field_error, field_hint, hairline, hint_bar, icon, icon_button, key_values,
+    nav_row, notice, open_modal, row, rows, section_label, section_title, setting, shortcut,
+    show_toast, spinner, stack, Button, Checkbox, ConfirmPrompt, Menu, MenuEntry, MenuItem, Modal,
+    ModalSize, Opens, Segmented, Select, SelectOption, Switch, TextField, TextPrompt, Textarea,
+    ToastKind, Tone,
 };
 
 /// The gallery window's root view. It keeps the state of its own controls.
 pub struct Gallery {
-    query: Entity<InputState>,
-    field: Entity<InputState>,
+    // One state per field: the input of a field is bound to its state.
+    filled: Entity<InputState>,
+    empty: Entity<InputState>,
+    search: Entity<InputState>,
+    disabled: Entity<InputState>,
+    folder: Entity<InputState>,
+    server: Entity<InputState>,
     notes: Entity<TextareaState>,
+    notes_disabled: Entity<TextareaState>,
     switch: bool,
     checked: bool,
     segment: usize,
@@ -34,17 +40,31 @@ pub struct Gallery {
 
 impl Gallery {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Gallery {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Find a file by name…"));
-        let field = cx.new(|cx| InputState::new(window, cx).default_value("Product Notes"));
+        let filled = cx.new(|cx| InputState::new(window, cx).default_value("Product Notes"));
+        let empty = cx.new(|cx| InputState::new(window, cx).placeholder("Type a name…"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a file by name…"));
+        let disabled = cx.new(|cx| InputState::new(window, cx).default_value("Read only"));
+        let folder = cx.new(|cx| InputState::new(window, cx).placeholder("Folder name"));
+        let server = cx.new(|cx| InputState::new(window, cx).default_value("localhost:7878"));
         let notes = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("Write a few lines…")
                 .rows(4)
         });
+        let notes_disabled = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Read only")
+                .rows(3)
+        });
         Gallery {
-            query,
-            field,
+            filled,
+            empty,
+            search,
+            disabled,
+            folder,
+            server,
             notes,
+            notes_disabled,
             switch: true,
             checked: false,
             segment: 1,
@@ -54,7 +74,10 @@ impl Gallery {
 }
 
 fn segmented_options(labels: &[&str]) -> Vec<SharedString> {
-    labels.iter().map(|label| SharedString::from(*label)).collect()
+    labels
+        .iter()
+        .map(|label| SharedString::from(*label))
+        .collect()
 }
 
 /// A short action that shows what it was: the same toast for every row of a demo.
@@ -113,20 +136,55 @@ impl Render for Gallery {
             vec![
                 line(vec![
                     Button::new("b-default").label("Default").into_any_element(),
-                    Button::new("b-primary").label("Primary").primary().into_any_element(),
-                    Button::new("b-danger").label("Danger").danger().into_any_element(),
-                    Button::new("b-ghost").label("Ghost").ghost().into_any_element(),
+                    Button::new("b-primary")
+                        .label("Primary")
+                        .primary()
+                        .into_any_element(),
+                    Button::new("b-danger")
+                        .label("Danger")
+                        .danger()
+                        .into_any_element(),
+                    Button::new("b-ghost")
+                        .label("Ghost")
+                        .ghost()
+                        .into_any_element(),
                 ]),
                 line(vec![
-                    Button::new("s-default").label("Default").small().into_any_element(),
-                    Button::new("s-primary").label("Primary").small().primary().into_any_element(),
-                    Button::new("s-danger").label("Danger").small().danger().into_any_element(),
-                    Button::new("s-ghost").label("Ghost").small().ghost().into_any_element(),
+                    Button::new("s-default")
+                        .label("Default")
+                        .small()
+                        .into_any_element(),
+                    Button::new("s-primary")
+                        .label("Primary")
+                        .small()
+                        .primary()
+                        .into_any_element(),
+                    Button::new("s-danger")
+                        .label("Danger")
+                        .small()
+                        .danger()
+                        .into_any_element(),
+                    Button::new("s-ghost")
+                        .label("Ghost")
+                        .small()
+                        .ghost()
+                        .into_any_element(),
                 ]),
                 line(vec![
-                    Button::new("d-default").label("Disabled").disabled(true).into_any_element(),
-                    Button::new("d-primary").label("Disabled").primary().disabled(true).into_any_element(),
-                    Button::new("busy").label("Saving").primary().busy(true).into_any_element(),
+                    Button::new("d-default")
+                        .label("Disabled")
+                        .disabled(true)
+                        .into_any_element(),
+                    Button::new("d-primary")
+                        .label("Disabled")
+                        .primary()
+                        .disabled(true)
+                        .into_any_element(),
+                    Button::new("busy")
+                        .label("Saving")
+                        .primary()
+                        .busy(true)
+                        .into_any_element(),
                     Button::new("icon")
                         .label("New note")
                         .icon(IconName::SquarePen)
@@ -157,26 +215,38 @@ impl Render for Gallery {
             cx,
             vec![
                 line(vec![
-                    cell("Filled", TextField::new(&self.field), cx).w(px(260.)).into_any_element(),
-                    cell("Empty", TextField::new(&self.query), cx).w(px(260.)).into_any_element(),
+                    cell("Filled", TextField::new(&self.filled), cx)
+                        .w(px(260.))
+                        .into_any_element(),
+                    cell("Empty", TextField::new(&self.empty), cx)
+                        .w(px(260.))
+                        .into_any_element(),
                     cell(
                         "With icon",
-                        TextField::new(&self.query).icon(IconName::Search),
+                        TextField::new(&self.search).icon(IconName::Search),
                         cx,
                     )
                     .w(px(260.))
                     .into_any_element(),
-                    cell("Disabled", TextField::new(&self.field).disabled(true), cx)
-                        .w(px(260.))
-                        .into_any_element(),
+                    cell(
+                        "Disabled",
+                        TextField::new(&self.disabled).disabled(true),
+                        cx,
+                    )
+                    .w(px(260.))
+                    .into_any_element(),
                 ]),
                 line(vec![
                     cell("Textarea", Textarea::new(&self.notes), cx)
                         .w(px(520.))
                         .into_any_element(),
-                    cell("Textarea, disabled", Textarea::new(&self.notes).disabled(true), cx)
-                        .w(px(320.))
-                        .into_any_element(),
+                    cell(
+                        "Textarea, disabled",
+                        Textarea::new(&self.notes_disabled).disabled(true),
+                        cx,
+                    )
+                    .w(px(320.))
+                    .into_any_element(),
                 ]),
             ],
         );
@@ -214,7 +284,9 @@ impl Render for Gallery {
                     .into_any_element(),
                     cell(
                         "Select, disabled",
-                        div().w(px(260.)).child(Select::new("select-d", "Media", Vec::new()).disabled(true)),
+                        div()
+                            .w(px(260.))
+                            .child(Select::new("select-d", "Media", Vec::new()).disabled(true)),
                         cx,
                     )
                     .into_any_element(),
@@ -236,8 +308,12 @@ impl Render for Gallery {
                         .into_any_element()
                     },
                     cell("Switch, off", Switch::new("switch-off", false), cx).into_any_element(),
-                    cell("Switch, disabled", Switch::new("switch-d", true).disabled(true), cx)
-                        .into_any_element(),
+                    cell(
+                        "Switch, disabled",
+                        Switch::new("switch-d", true).disabled(true),
+                        cx,
+                    )
+                    .into_any_element(),
                 ]),
                 line(vec![
                     {
@@ -259,7 +335,9 @@ impl Render for Gallery {
                     },
                     cell(
                         "Checkbox, disabled",
-                        Checkbox::new("check-d", true).label("Locked").disabled(true),
+                        Checkbox::new("check-d", true)
+                            .label("Locked")
+                            .disabled(true),
                         cx,
                     )
                     .into_any_element(),
@@ -287,7 +365,8 @@ impl Render for Gallery {
                     },
                     cell(
                         "Segmented, disabled",
-                        Segmented::new("segmented-d", segmented_options(&["Off", "On"]), 1).disabled(true),
+                        Segmented::new("segmented-d", segmented_options(&["Off", "On"]), 1)
+                            .disabled(true),
                         cx,
                     )
                     .into_any_element(),
@@ -299,11 +378,11 @@ impl Render for Gallery {
             "Forms and settings",
             cx,
             vec![
-                field("Folder name", TextField::new(&self.field), cx)
+                field("Folder name", TextField::new(&self.folder), cx)
                     .child(field_hint("Letters, numbers and spaces.", cx))
                     .w(px(360.))
                     .into_any_element(),
-                field("Server address", TextField::new(&self.query), cx)
+                field("Server address", TextField::new(&self.server), cx)
                     .child(field_error("This address does not answer.", cx))
                     .w(px(360.))
                     .into_any_element(),
@@ -317,8 +396,17 @@ impl Render for Gallery {
                     ))
                     .into_any_element(),
                 rows(cx)
-                    .child(row(cx).child("Knowledge engine").child(div().flex_1()).child(chip("Ready", Tone::Ok, cx)))
-                    .child(row(cx).child("Media").child(div().flex_1()).child(chip("Not set", Tone::Neutral, cx)))
+                    .child(
+                        row(cx)
+                            .child("Knowledge engine")
+                            .child(div().flex_1())
+                            .child(chip("Ready", Tone::Ok, cx)),
+                    )
+                    .child(row(cx).child("Media").child(div().flex_1()).child(chip(
+                        "Not set",
+                        Tone::Neutral,
+                        cx,
+                    )))
                     .w(px(640.))
                     .into_any_element(),
                 key_values(
@@ -352,7 +440,10 @@ impl Render for Gallery {
                     .child(nav_row("nav-today", IconName::CalendarDays, "Today", cx))
                     .child(nav_row("nav-graph", IconName::Network, "Graph", cx))
                     .child(hairline(cx).my(px(6.)))
-                    .child(nav_row("nav-notes", IconName::FileText, "Product Notes", cx).bg(palette.bg_active))
+                    .child(
+                        nav_row("nav-notes", IconName::FileText, "Product Notes", cx)
+                            .bg(palette.bg_active),
+                    )
                     .into_any_element(),
                 caption("Hover a row to see its background.", cx).into_any_element(),
             ],
@@ -369,18 +460,38 @@ impl Render for Gallery {
                     chip("Warning", Tone::Warn, cx).into_any_element(),
                     chip("Failed", Tone::Danger, cx).into_any_element(),
                 ]),
-                notice("A plain note about what the next step is.", Tone::Neutral, None, cx)
-                    .w(px(640.))
-                    .into_any_element(),
-                notice("The sync finished.", Tone::Ok, Some(IconName::CircleCheck), cx)
-                    .w(px(640.))
-                    .into_any_element(),
-                notice("The model is still loading.", Tone::Warn, Some(IconName::TriangleAlert), cx)
-                    .w(px(640.))
-                    .into_any_element(),
-                notice("The file could not be saved.", Tone::Danger, Some(IconName::CircleX), cx)
-                    .w(px(640.))
-                    .into_any_element(),
+                notice(
+                    "A plain note about what the next step is.",
+                    Tone::Neutral,
+                    None,
+                    cx,
+                )
+                .w(px(640.))
+                .into_any_element(),
+                notice(
+                    "The sync finished.",
+                    Tone::Ok,
+                    Some(IconName::CircleCheck),
+                    cx,
+                )
+                .w(px(640.))
+                .into_any_element(),
+                notice(
+                    "The model is still loading.",
+                    Tone::Warn,
+                    Some(IconName::TriangleAlert),
+                    cx,
+                )
+                .w(px(640.))
+                .into_any_element(),
+                notice(
+                    "The file could not be saved.",
+                    Tone::Danger,
+                    Some(IconName::CircleX),
+                    cx,
+                )
+                .w(px(640.))
+                .into_any_element(),
                 banner(Tone::Warn, cx)
                     .child(div().flex_1().child("This workspace is read only."))
                     .child(Button::new("b-banner").label("Reconnect").small())
@@ -411,7 +522,9 @@ impl Render for Gallery {
                 .border_color(palette.border)
                 .rounded(theme::RADIUS)
                 .into_any_element(),
-                empty_note("Nothing in this folder.", cx).w(px(320.)).into_any_element(),
+                empty_note("Nothing in this folder.", cx)
+                    .w(px(320.))
+                    .into_any_element(),
             ],
         );
 
@@ -458,7 +571,11 @@ impl Render for Gallery {
                         })
                         .into_any_element(),
                     Menu::new("menu-disabled")
-                        .trigger(Button::new("menu-disabled-button").label("Disabled trigger").disabled(true))
+                        .trigger(
+                            Button::new("menu-disabled-button")
+                                .label("Disabled trigger")
+                                .disabled(true),
+                        )
                         .disabled(true)
                         .items(|_, _| Vec::new())
                         .into_any_element(),
@@ -490,10 +607,14 @@ impl Render for Gallery {
                             let body = cx.new(|cx| DemoBody::new(Demo::Form, window, cx));
                             let focus = body.read(cx).focus.clone();
                             let modal = Modal::new("New folder").body(body);
-                            open_modal(window, cx, match focus {
-                                Some(focus) => modal.focus(focus),
-                                None => modal,
-                            });
+                            open_modal(
+                                window,
+                                cx,
+                                match focus {
+                                    Some(focus) => modal.focus(focus),
+                                    None => modal,
+                                },
+                            );
                         })
                         .into_any_element(),
                     Button::new("open-settings")
@@ -517,9 +638,7 @@ impl Render for Gallery {
                             open_modal(
                                 window,
                                 cx,
-                                Modal::new("Large dialog")
-                                    .size(ModalSize::Large)
-                                    .body(body),
+                                Modal::new("Large dialog").size(ModalSize::Large).body(body),
                             );
                         })
                         .into_any_element(),
@@ -534,10 +653,14 @@ impl Render for Gallery {
                                 .bare()
                                 .closable(false)
                                 .body(body);
-                            open_modal(window, cx, match focus {
-                                Some(focus) => modal.focus(focus),
-                                None => modal,
-                            });
+                            open_modal(
+                                window,
+                                cx,
+                                match focus {
+                                    Some(focus) => modal.focus(focus),
+                                    None => modal,
+                                },
+                            );
                         })
                         .into_any_element(),
                 ]),
@@ -554,7 +677,12 @@ impl Render for Gallery {
                                 .spawn(cx, async move |cx| {
                                     if let Ok(text) = answer.await {
                                         cx.update(|window, cx| {
-                                            show_toast(window, cx, ToastKind::Ok, format!("Answer: {text}"));
+                                            show_toast(
+                                                window,
+                                                cx,
+                                                ToastKind::Ok,
+                                                format!("Answer: {text}"),
+                                            );
                                         })
                                         .ok();
                                     }
@@ -568,13 +696,20 @@ impl Render for Gallery {
                             let answer = ask_text(
                                 window,
                                 cx,
-                                TextPrompt::new("Rename", "Name").value("Product Notes").ok("Rename"),
+                                TextPrompt::new("Rename", "Name")
+                                    .value("Product Notes")
+                                    .ok("Rename"),
                             );
                             window
                                 .spawn(cx, async move |cx| {
                                     if let Ok(text) = answer.await {
                                         cx.update(|window, cx| {
-                                            show_toast(window, cx, ToastKind::Ok, format!("Renamed to {text}"));
+                                            show_toast(
+                                                window,
+                                                cx,
+                                                ToastKind::Ok,
+                                                format!("Renamed to {text}"),
+                                            );
                                         })
                                         .ok();
                                     }
@@ -589,9 +724,12 @@ impl Render for Gallery {
                             let answer = ask_confirm(
                                 window,
                                 cx,
-                                ConfirmPrompt::new("Delete this note?", "The note moves to the trash. You can restore it for 30 days.")
-                                    .ok("Delete")
-                                    .danger(),
+                                ConfirmPrompt::new(
+                                    "Delete this note?",
+                                    "The note moves to the trash. You can restore it for 30 days.",
+                                )
+                                .ok("Delete")
+                                .danger(),
                             );
                             window
                                 .spawn(cx, async move |cx| {
@@ -666,15 +804,33 @@ impl Render for Gallery {
 /// row and a danger row, with separators between the groups.
 fn file_menu() -> Vec<MenuEntry> {
     vec![
-        MenuItem::new("New note here", say("New note here")).icon(IconName::FilePlus).into(),
-        MenuItem::new("New folder here", say("New folder here")).icon(IconName::FolderPlus).into(),
+        MenuItem::new("New note here", say("New note here"))
+            .icon(IconName::FilePlus)
+            .into(),
+        MenuItem::new("New folder here", say("New folder here"))
+            .icon(IconName::FolderPlus)
+            .into(),
         MenuEntry::Separator,
-        MenuItem::new("Rename…", say("Rename")).icon(IconName::PenLine).shortcut("F2").into(),
-        MenuItem::new("Copy path", say("Copy path")).icon(IconName::Copy).shortcut("Ctrl+Shift+C").into(),
-        MenuItem::new("Show hidden files", say("Show hidden files")).checked(true).into(),
-        MenuItem::new("Export", say("Export")).icon(IconName::Download).disabled(true).into(),
+        MenuItem::new("Rename…", say("Rename"))
+            .icon(IconName::PenLine)
+            .shortcut("F2")
+            .into(),
+        MenuItem::new("Copy path", say("Copy path"))
+            .icon(IconName::Copy)
+            .shortcut("Ctrl+Shift+C")
+            .into(),
+        MenuItem::new("Show hidden files", say("Show hidden files"))
+            .checked(true)
+            .into(),
+        MenuItem::new("Export", say("Export"))
+            .icon(IconName::Download)
+            .disabled(true)
+            .into(),
         MenuEntry::Separator,
-        MenuItem::new("Delete…", say("Delete")).icon(IconName::Trash).danger().into(),
+        MenuItem::new("Delete…", say("Delete"))
+            .icon(IconName::Trash)
+            .danger()
+            .into(),
     ]
 }
 
@@ -717,11 +873,23 @@ impl Render for DemoBody {
         let palette = cx.palette().clone();
         match self.kind {
             Demo::Message => stack()
-                .child(caption("This note moves to the trash. You can restore it for 30 days.", cx))
+                .child(caption(
+                    "This note moves to the trash. You can restore it for 30 days.",
+                    cx,
+                ))
                 .child(
                     dialog_actions()
-                        .child(Button::new("m-cancel").label("Cancel").on_click(|w, cx| close_modal(w, cx)))
-                        .child(Button::new("m-delete").label("Delete").danger().on_click(|w, cx| close_modal(w, cx))),
+                        .child(
+                            Button::new("m-cancel")
+                                .label("Cancel")
+                                .on_click(close_modal),
+                        )
+                        .child(
+                            Button::new("m-delete")
+                                .label("Delete")
+                                .danger()
+                                .on_click(close_modal),
+                        ),
                 )
                 .into_any_element(),
             Demo::Form => stack()
@@ -729,15 +897,28 @@ impl Render for DemoBody {
                 .child(field_hint("Letters, numbers and spaces.", cx))
                 .child(
                     dialog_actions()
-                        .child(Button::new("f-cancel").label("Cancel").on_click(|w, cx| close_modal(w, cx)))
-                        .child(Button::new("f-create").label("Create").primary().on_click(|w, cx| close_modal(w, cx))),
+                        .child(
+                            Button::new("f-cancel")
+                                .label("Cancel")
+                                .on_click(close_modal),
+                        )
+                        .child(
+                            Button::new("f-create")
+                                .label("Create")
+                                .primary()
+                                .on_click(close_modal),
+                        ),
                 )
                 .into_any_element(),
             Demo::Finder => {
                 let items = [
                     ("Product Notes", "Product Notes.md", IconName::FileText),
                     ("Roadmap", "Plans/Roadmap.md", IconName::FileText),
-                    ("Meeting 2026-11-03", "Meetings/Meeting 2026-11-03.md", IconName::FileText),
+                    (
+                        "Meeting 2026-11-03",
+                        "Meetings/Meeting 2026-11-03.md",
+                        IconName::FileText,
+                    ),
                     ("Brand", "Brand", IconName::Folder),
                 ];
                 div()
@@ -762,34 +943,34 @@ impl Render for DemoBody {
                             ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.))
-                            .p(px(4.))
-                            .children(items.into_iter().enumerate().map(|(index, (label, detail, glyph))| {
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .min_h(px(36.))
-                                    .px(px(8.))
-                                    .py(px(4.))
-                                    .rounded(theme::RADIUS)
-                                    .text_size(theme::TEXT_UI)
-                                    .when(index == 0, |row| row.bg(palette.bg_hover))
-                                    .child(icon(glyph, px(16.), palette.icon))
-                                    .child(div().min_w_0().truncate().child(label))
-                                    .child(
-                                        div()
-                                            .ml_auto()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(theme::TEXT_SMALL)
-                                            .text_color(palette.text_muted)
-                                            .child(detail),
-                                    )
-                            })),
+                        div().flex().flex_col().gap(px(1.)).p(px(4.)).children(
+                            items
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, (label, detail, glyph))| {
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .min_h(px(36.))
+                                        .px(px(8.))
+                                        .py(px(4.))
+                                        .rounded(theme::RADIUS)
+                                        .text_size(theme::TEXT_UI)
+                                        .when(index == 0, |row| row.bg(palette.bg_hover))
+                                        .child(icon(glyph, px(16.), palette.icon))
+                                        .child(div().min_w_0().truncate().child(label))
+                                        .child(
+                                            div()
+                                                .ml_auto()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(theme::TEXT_SMALL)
+                                                .text_color(palette.text_muted)
+                                                .child(detail),
+                                        )
+                                }),
+                        ),
                     )
                     .child(hint_bar(&["↑↓ Select", "↵ Open", "Esc Close"], cx))
                     .into_any_element()
@@ -906,7 +1087,7 @@ impl Render for DemoBody {
                                     .py(px(12.))
                                     .border_t_1()
                                     .border_color(palette.border)
-                                    .child(Button::new("set-cancel").label("Cancel").on_click(|w, cx| close_modal(w, cx)))
+                                    .child(Button::new("set-cancel").label("Cancel").on_click(close_modal))
                                     .child(Button::new("set-save").label("Save").primary().disabled(true)),
                             ),
                     )

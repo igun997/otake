@@ -12,13 +12,15 @@ use super::menu::{Menu, MenuEntry, MenuItem};
 use crate::assets::IconName;
 use crate::theme::{self, ActivePalette as _};
 
+type Choose = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// One option of a select: its label, whether it is the current one, and
 /// what happens when it is picked.
 #[derive(Clone)]
 pub struct SelectOption {
     pub label: SharedString,
     pub selected: bool,
-    pub on_select: Rc<dyn Fn(&mut Window, &mut App)>,
+    pub on_select: Choose,
 }
 
 impl SelectOption {
@@ -69,10 +71,17 @@ impl RenderOnce for Select {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = cx.palette().clone();
         let options = Rc::new(self.options);
-        let frame = div()
+        let content = div()
             .flex()
             .items_center()
             .gap(px(8.))
+            .size_full()
+            .child(div().flex_1().min_w_0().truncate().child(self.value))
+            .child(icon(IconName::ChevronDown, px(14.), p.icon));
+        Menu::new(self.id)
+            .trigger(content)
+            .ring()
+            .disabled(self.disabled)
             .w_full()
             .h(px(32.))
             .px(px(10.))
@@ -82,12 +91,6 @@ impl RenderOnce for Select {
             .bg(p.bg_input)
             .text_size(theme::TEXT_UI)
             .text_color(p.text)
-            .child(div().flex_1().min_w_0().truncate().child(self.value))
-            .child(icon(IconName::ChevronDown, px(14.), p.icon));
-        Menu::new(self.id)
-            .trigger(frame)
-            .ring()
-            .disabled(self.disabled)
             .items(move |_, _| {
                 options
                     .iter()

@@ -9,13 +9,15 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    anchored, canvas, deferred, div, px, App, Bounds, Context, Div, ElementId, Entity,
-    FocusHandle, MouseButton, Point, Pixels, SharedString, Window,
+    anchored, canvas, deferred, div, px, App, Bounds, ClickEvent, Context, Div, ElementId, Entity,
+    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
+    SharedString, StyleRefinement, Window,
 };
 
-use super::button::focus_ring;
+use super::button::focus_border;
 use super::icon;
 use crate::assets::IconName;
 use crate::theme::{self, ActivePalette as _};
@@ -120,6 +122,8 @@ pub(crate) struct MenuState {
     trigger: FocusHandle,
     /// The trigger's bounds as the last frame drew it: a dropdown opens under them.
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The focus to give back when the menu closes: what had it when the menu opened.
+    returned: Option<FocusHandle>,
 }
 
 impl MenuState {
@@ -130,6 +134,7 @@ impl MenuState {
             panel: cx.focus_handle(),
             trigger: cx.focus_handle(),
             bounds: Rc::new(Cell::new(Bounds::default())),
+            returned: None,
         }
     }
 }
@@ -146,6 +151,7 @@ pub struct Menu {
     opens: Opens,
     disabled: bool,
     ring: bool,
+    style: StyleRefinement,
 }
 
 impl Menu {
@@ -157,6 +163,7 @@ impl Menu {
             opens: Opens::Below,
             disabled: false,
             ring: false,
+            style: StyleRefinement::default(),
         }
     }
 
@@ -185,11 +192,19 @@ impl Menu {
         self
     }
 
-    /// Draws the focus ring around the trigger while the menu has the focus.
-    /// For triggers that look like a control (a select), not for rows.
+    /// Draws the focus border around the menu while it has the focus. For
+    /// triggers that look like a control (a select), not for rows.
     pub fn ring(mut self) -> Self {
         self.ring = true;
         self
+    }
+}
+
+/// The menu's wrapper takes the style: a select is a styled menu whose
+/// trigger is its content.
+impl Styled for Menu {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -213,26 +228,37 @@ pub(crate) fn step(entries: &[MenuEntry], from: Option<usize>, forward: bool) ->
     None
 }
 
-fn show(state: &Entity<MenuState>, at: Point<Pixels>, rows: &[MenuEntry], window: &mut Window, cx: &mut App) {
+fn show(
+    state: &Entity<MenuState>,
+    at: Point<Pixels>,
+    rows: &[MenuEntry],
+    window: &mut Window,
+    cx: &mut App,
+) {
     let highlight = step(rows, None, true);
     let panel = state.read(cx).panel.clone();
+    let trigger = state.read(cx).trigger.clone();
+    let returned = window.focused(cx).unwrap_or(trigger);
     state.update(cx, |state, cx| {
         state.open_at = Some(at);
         state.highlight = highlight;
+        state.returned = Some(returned);
         cx.notify();
     });
     window.focus(&panel, cx);
 }
 
-/// Closes the menu and gives the focus back to its trigger.
+/// Closes the menu and gives the focus back to what had it when it opened.
 fn hide(state: &Entity<MenuState>, window: &mut Window, cx: &mut App) {
-    let trigger = state.read(cx).trigger.clone();
-    state.update(cx, |state, cx| {
+    let returned = state.update(cx, |state, cx| {
         state.open_at = None;
         state.highlight = None;
         cx.notify();
+        state.returned.take()
     });
-    window.focus(&trigger, cx);
+    if let Some(returned) = returned {
+        window.focus(&returned, cx);
+    }
 }
 
 /// Closes the menu, then runs the row, so that a row which moves the focus
@@ -271,15 +297,16 @@ impl RenderOnce for Menu {
         let disabled = self.disabled;
         let opens = self.opens;
         let rows_fn = self.rows;
-        let ring = self.ring.then(|| focus_ring(&palette));
+        let focus_edge = self.ring.then(|| focus_border(&palette));
 
         let mut wrapper = div()
             .id(self.id)
             .relative()
             .track_focus(&trigger)
-            .when_some(ring, |wrapper, ring| {
-                wrapper.focus(move |style| style.shadow(ring.clone()))
+            .when_some(focus_edge, |wrapper, edge| {
+                wrapper.focus(move |style| style.border_color(edge))
             })
+            .refine_style(&self.style)
             .child(
                 canvas(
                     {
@@ -293,7 +320,9 @@ impl RenderOnce for Menu {
             );
 
         if !disabled {
-            wrapper = wrapper.tab_stop(true);
+            // A trigger that is a control (a button) takes the Tab key itself; only a
+            // frame or a context trigger, which draws no focus of its own, is a stop.
+            wrapper = wrapper.tab_stop(self.ring || opens == Opens::AtPointer);
             let mouse_state = state.clone();
             let mouse_rows = rows_fn.clone();
             let mouse_bounds = bounds.clone();
@@ -302,7 +331,7 @@ impl RenderOnce for Menu {
                     Opens::Below => MouseButton::Left,
                     Opens::AtPointer => MouseButton::Right,
                 },
-                move |event, window, cx| {
+                move |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
                     if mouse_state.read(cx).open_at.is_some() {
                         hide(&mouse_state, window, cx);
                         return;
@@ -322,23 +351,25 @@ impl RenderOnce for Menu {
             let key_state = state.clone();
             let key_rows = rows_fn.clone();
             let key_bounds = bounds.clone();
-            wrapper = wrapper.on_key_down(move |event, window, cx| {
-                if key_state.read(cx).open_at.is_some() {
-                    return;
-                }
-                let key = event.keystroke.key.as_str();
-                let opens_here = matches!(key, "enter" | "space" | "down" | "up")
-                    || (key == "f10" && event.keystroke.modifiers.shift)
-                    || key == "menu";
-                if !opens_here {
-                    return;
-                }
-                cx.stop_propagation();
-                let b = key_bounds.get();
-                let at = Point::new(b.origin.x, b.origin.y + b.size.height + px(4.));
-                let rows = key_rows(window, cx);
-                show(&key_state, at, &rows, window, cx);
-            });
+            wrapper = wrapper.on_key_down(
+                move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+                    if key_state.read(cx).open_at.is_some() {
+                        return;
+                    }
+                    let key = event.keystroke.key.as_str();
+                    let opens_here = matches!(key, "enter" | "space" | "down" | "up")
+                        || (key == "f10" && event.keystroke.modifiers.shift)
+                        || key == "menu";
+                    if !opens_here {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    let b = key_bounds.get();
+                    let at = Point::new(b.origin.x, b.origin.y + b.size.height + px(4.));
+                    let rows = key_rows(window, cx);
+                    show(&key_state, at, &rows, window, cx);
+                },
+            );
         }
 
         let trigger_el = self.trigger.unwrap_or_else(|| div().into_any_element());
@@ -355,6 +386,7 @@ impl RenderOnce for Menu {
         let mut list = div()
             .id(("menu-panel", state.entity_id().as_u64()))
             .track_focus(&panel)
+            .tab_group()
             .occlude()
             .flex()
             .flex_col()
@@ -365,56 +397,57 @@ impl RenderOnce for Menu {
             .shadow(palette.shadow())
             .text_color(palette.text)
             .text_size(theme::TEXT_UI)
-            .on_any_mouse_down(|_, _, cx| cx.stop_propagation());
+            .on_any_mouse_down(|_: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+                cx.stop_propagation()
+            });
 
         let key_state = state.clone();
         let key_rows = rows_fn.clone();
-        list = list.on_key_down(move |event, window, cx| {
-            let key = event.keystroke.key.as_str();
-            let current = key_state.read(cx).highlight;
-            let rows = key_rows(window, cx);
-            let next = match key {
-                "down" => step(&rows, current, true),
-                "up" => step(&rows, current, false),
-                "home" => step(&rows, None, true),
-                "end" => step(&rows, None, false),
-                "enter" | "space" => {
-                    if let Some(MenuEntry::Item(item)) = current.and_then(|i| rows.get(i)) {
-                        let item = item.clone();
-                        cx.stop_propagation();
-                        choose(&key_state, &item, window, cx);
+        list = list.on_key_down(
+            move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+                let key = event.keystroke.key.as_str();
+                let current = key_state.read(cx).highlight;
+                let rows = key_rows(window, cx);
+                let next = match key {
+                    "down" => step(&rows, current, true),
+                    "up" => step(&rows, current, false),
+                    "home" => step(&rows, None, true),
+                    "end" => step(&rows, None, false),
+                    "enter" | "space" => {
+                        if let Some(MenuEntry::Item(item)) = current.and_then(|i| rows.get(i)) {
+                            let item = item.clone();
+                            cx.stop_propagation();
+                            choose(&key_state, &item, window, cx);
+                        }
+                        return;
                     }
-                    return;
-                }
-                "escape" | "tab" => {
-                    cx.stop_propagation();
-                    hide(&key_state, window, cx);
-                    return;
-                }
-                _ => return,
-            };
-            cx.stop_propagation();
-            move_highlight(&key_state, next, cx);
-        });
+                    "escape" | "tab" => {
+                        cx.stop_propagation();
+                        hide(&key_state, window, cx);
+                        return;
+                    }
+                    _ => return,
+                };
+                cx.stop_propagation();
+                move_highlight(&key_state, next, cx);
+            },
+        );
 
         let out_state = state.clone();
         let out_bounds = bounds.clone();
-        list = list.on_mouse_down_out(move |event, window, cx| {
-            // The trigger handles its own clicks: it opens and closes the menu.
-            if out_bounds.get().contains(&event.position) {
-                return;
-            }
-            hide(&out_state, window, cx);
-        });
+        list = list.on_mouse_down_out(
+            move |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+                // The trigger handles its own clicks: it opens and closes the menu.
+                if out_bounds.get().contains(&event.position) {
+                    return;
+                }
+                hide(&out_state, window, cx);
+            },
+        );
 
         for (index, entry) in rows.into_iter().enumerate() {
             list = match entry {
-                MenuEntry::Separator => list.child(
-                    div()
-                        .h(px(1.))
-                        .my(px(4.))
-                        .bg(palette.border),
-                ),
+                MenuEntry::Separator => list.child(div().h(px(1.)).my(px(4.)).bg(palette.border)),
                 MenuEntry::Item(item) => list.child(menu_row(
                     index,
                     item,
@@ -426,14 +459,12 @@ impl RenderOnce for Menu {
             };
         }
 
-        wrapper = wrapper.child(
-            deferred(
-                anchored()
-                    .position(at)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(list),
-            ),
-        );
+        wrapper = wrapper.child(deferred(
+            anchored()
+                .position(at)
+                .snap_to_window_with_margin(px(8.))
+                .child(list),
+        ));
         wrapper
     }
 }
@@ -449,8 +480,16 @@ fn menu_row(
 ) -> impl IntoElement {
     let disabled = item.disabled;
     let danger_text = highlighted && item.danger;
-    let text = if danger_text { palette.danger } else { palette.text };
-    let glyph = if danger_text { palette.danger } else { palette.icon };
+    let text = if danger_text {
+        palette.danger
+    } else {
+        palette.text
+    };
+    let glyph = if danger_text {
+        palette.danger
+    } else {
+        palette.icon
+    };
 
     let mut row: gpui_kit::Stateful<Div> = div()
         .id(("menu-row", index))
@@ -471,12 +510,12 @@ fn menu_row(
         let run = item.clone();
         row = row
             .cursor_pointer()
-            .on_mouse_move(move |_, _, cx| {
+            .on_mouse_move(move |_: &MouseMoveEvent, _: &mut Window, cx: &mut App| {
                 if hover_state.read(cx).highlight != Some(index) {
                     move_highlight(&hover_state, Some(index), cx);
                 }
             })
-            .on_click(move |_, window, cx| {
+            .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 cx.stop_propagation();
                 choose(&click_state, &run, window, cx);
             });
@@ -488,7 +527,13 @@ fn menu_row(
         };
         row = row.child(leading);
     }
-    row = row.child(div().flex_1().min_w_0().truncate().child(item.label.clone()));
+    row = row.child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .child(item.label.clone()),
+    );
     if let Some(shortcut) = item.shortcut {
         row = row.child(
             div()
@@ -502,4 +547,35 @@ fn menu_row(
         row = row.child(icon(IconName::Check, px(14.), text));
     }
     row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{step, MenuEntry, MenuItem};
+
+    fn row(label: &str, disabled: bool) -> MenuEntry {
+        MenuEntry::Item(MenuItem::new(label.to_owned(), |_, _| {}).disabled(disabled))
+    }
+
+    #[test]
+    fn keys_skip_separators_and_disabled_rows_and_wrap() {
+        let rows = [
+            row("a", false),
+            MenuEntry::Separator,
+            row("b", true),
+            row("c", false),
+        ];
+        assert_eq!(step(&rows, None, true), Some(0));
+        assert_eq!(step(&rows, Some(0), true), Some(3));
+        assert_eq!(step(&rows, Some(3), true), Some(0));
+        assert_eq!(step(&rows, Some(0), false), Some(3));
+        assert_eq!(step(&rows, None, false), Some(3));
+    }
+
+    #[test]
+    fn a_menu_without_a_choosable_row_has_no_step() {
+        let rows = [MenuEntry::Separator, row("off", true)];
+        assert_eq!(step(&rows, None, true), None);
+        assert_eq!(step(&[], None, false), None);
+    }
 }
