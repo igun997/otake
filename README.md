@@ -150,6 +150,13 @@ converting image formats.
 | ![Speech settings](docs/screenshots/10-settings-speech.png) Speech to text on this computer | ![MCP](docs/screenshots/11-settings-mcp.png) Connecting AI agents (MCP) |
 | ![Sync](docs/screenshots/13-settings-sync.png) A workspace linked to a server | ![Dark](docs/screenshots/12-dark.png) Dark appearance |
 
+The native app shows the same screens:
+
+| | |
+|---|---|
+| ![Native app, reading view](docs/screenshots/16-desktop-reading.png) A note in the native app | ![Native app, search](docs/screenshots/17-desktop-search.png) Search |
+| ![Native app, settings](docs/screenshots/18-desktop-settings.png) Settings | ![Native app, dark](docs/screenshots/19-desktop-dark.png) Dark appearance |
+
 ## Build
 
 Rust builds run on a remote machine through [rcargo](rcargo.toml); the UI is built there too.
