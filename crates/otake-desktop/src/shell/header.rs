@@ -83,6 +83,7 @@ fn reveal(workspace: &Entity<Workspace>, path: &str, cx: &mut App) {
         if !workspace.is_expanded(path) {
             workspace.toggle_folder(path, cx);
         }
+        workspace.request_tree(path, false, cx);
     });
 }
 
