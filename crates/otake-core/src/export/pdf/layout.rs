@@ -482,8 +482,9 @@ impl<'f> Layout<'f> {
             return;
         };
         // Pixels at 96 dpi are three quarters of a point.
-        let natural_w = picture.width.max(1) as f32 * 0.75;
-        let natural_h = picture.height.max(1) as f32 * 0.75;
+        let (px_w, px_h) = picture.size_px();
+        let natural_w = px_w * 0.75;
+        let natural_h = px_h * 0.75;
         let scale = (ctx.width / natural_w)
             .min((BOTTOM - TOP) / natural_h)
             .min(1.0);
@@ -493,7 +494,11 @@ impl<'f> Layout<'f> {
         let index = self.pictures.len();
         self.pictures.push(picture.clone());
         self.push(Op::Image {
-            x: ctx.x,
+            x: if image.centered {
+                ctx.x + (ctx.width - w) / 2.0
+            } else {
+                ctx.x
+            },
             y: top,
             w,
             h,

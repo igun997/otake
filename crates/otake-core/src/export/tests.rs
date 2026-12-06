@@ -128,7 +128,10 @@ fn word_document_has_the_text_structure_and_pictures() {
         text.contains("[Image: Diagram]"),
         "missing picture keeps its alt text"
     );
-    assert!(text.contains("Mermaid diagram (source code)"));
+    assert!(
+        !text.contains("Mermaid diagram (source code)"),
+        "the diagram is a picture"
+    );
     assert!(text.contains("fn main() { println!(\"hello\"); }"));
 
     let runs = |name: &str| {
@@ -154,8 +157,8 @@ fn word_document_has_the_text_structure_and_pictures() {
         xml.descendants()
             .filter(|n| n.tag_name().name() == "drawing")
             .count(),
-        2,
-        "the two embedded pictures"
+        3,
+        "the two pictures and the Mermaid diagram"
     );
     let tables = xml
         .descendants()
@@ -403,4 +406,125 @@ fn a_note_without_tables_has_no_workbook() {
         note_bytes(&workspace, "a.md", "# Only text\n", Format::Xlsx).expect_err("no table");
     assert!(error.to_string().contains("no table"));
     assert!(markdown_bytes(&workspace, "a.xlsx", "x", Format::Xlsx).is_err());
+}
+
+const MERMAID_NOTE: &str = r#"---
+title: Approval flow
+related: ["[[Returns policy]]", "[[Order form|Order]]"]
+---
+Steps of the approval:
+
+```mermaid
+flowchart TD
+  A[Request] --> B{Within 30 days?}
+  B -->|"yes"| C[Approve]
+```
+"#;
+
+/// The ZIP parts of a Word file that are pictures.
+fn media_parts(bytes: &[u8]) -> Vec<String> {
+    zip::ZipArchive::new(Cursor::new(bytes))
+        .expect("archive")
+        .file_names()
+        .filter(|name| name.starts_with("word/media/") && !name.ends_with('/'))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn mermaid_diagrams_are_pictures_in_word() {
+    let (_dir, workspace) = workspace();
+    let bytes = note_bytes(&workspace, NOTE_PATH, MERMAID_NOTE, Format::Docx).expect("a Word file");
+    let media = media_parts(&bytes);
+    assert_eq!(media.len(), 1, "the diagram is one picture: {media:?}");
+    let mut picture = Vec::new();
+    zip::ZipArchive::new(Cursor::new(&bytes))
+        .expect("archive")
+        .by_name(&media[0])
+        .expect("the picture part")
+        .read_to_end(&mut picture)
+        .expect("picture bytes");
+    assert!(picture.starts_with(b"\x89PNG"), "a PNG picture");
+    assert!(
+        image::load_from_memory(&picture).is_ok(),
+        "a decodable picture"
+    );
+
+    let document = part(&bytes, "word/document.xml");
+    let xml = roxmltree::Document::parse(&document).expect("well-formed XML");
+    let text = word_text(&xml);
+    assert!(!text.contains("Mermaid diagram (source code)"), "{text}");
+    assert!(
+        !text.contains("flowchart TD"),
+        "the source is not written: {text}"
+    );
+}
+
+#[test]
+fn mermaid_diagrams_are_image_objects_in_pdf() {
+    let (_dir, workspace) = workspace();
+    let bytes = note_bytes(&workspace, NOTE_PATH, MERMAID_NOTE, Format::Pdf).expect("a PDF");
+    let document = lopdf::Document::load_mem(&bytes).expect("a readable PDF");
+    let images = document
+        .objects
+        .values()
+        .filter(|object| {
+            object
+                .as_stream()
+                .ok()
+                .and_then(|stream| stream.dict.get(b"Subtype").ok())
+                .and_then(|name| name.as_name().ok())
+                == Some(&b"Image"[..])
+        })
+        .count();
+    assert_eq!(images, 1, "the diagram is an image object");
+    let text = pdf_extract::extract_text_from_mem(&bytes).expect("extractable text");
+    assert!(!text.contains("Mermaid diagram (source code)"), "{text}");
+    assert!(
+        !text.contains("flowchart TD"),
+        "the source is not drawn: {text}"
+    );
+}
+
+#[test]
+fn a_mermaid_diagram_that_cannot_be_drawn_keeps_its_source() {
+    let (_dir, workspace) = workspace();
+    let note = "```mermaid\nnot a diagram at all\n```\n";
+    let bytes = note_bytes(&workspace, NOTE_PATH, note, Format::Docx).expect("a Word file");
+    assert!(media_parts(&bytes).is_empty(), "no picture for it");
+    let document = part(&bytes, "word/document.xml");
+    let xml = roxmltree::Document::parse(&document).expect("well-formed XML");
+    let text = word_text(&xml);
+    assert!(text.contains("Mermaid diagram (source code)"), "{text}");
+    assert!(
+        text.contains("not a diagram at all"),
+        "the source is kept: {text}"
+    );
+}
+
+#[test]
+fn wikilinks_in_properties_show_their_labels() {
+    let (_dir, workspace) = workspace();
+    let source = r#"---
+title: Refunds
+related: ["[[Returns policy]]", "[[Order form|Order]]"]
+owner: "[[Ana]]"
+---
+Body.
+"#;
+    let (pairs, _) = super::parse::split_front_matter(source);
+    assert_eq!(
+        pairs,
+        vec![
+            ("title".to_string(), "Refunds".to_string()),
+            ("related".to_string(), "Returns policy, Order".to_string()),
+            ("owner".to_string(), "Ana".to_string()),
+        ]
+    );
+    let bytes = note_bytes(&workspace, NOTE_PATH, source, Format::Docx).expect("a Word file");
+    let document = part(&bytes, "word/document.xml");
+    let xml = roxmltree::Document::parse(&document).expect("well-formed XML");
+    let text = word_text(&xml);
+    assert!(text.contains("Returns policy, Order"), "{text}");
+    assert!(text.contains("Ana") && !text.contains("[["), "{text}");
 }

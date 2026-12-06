@@ -88,6 +88,7 @@ impl Picture {
             format,
             width,
             height,
+            scale: 1.0,
         })
     }
 }

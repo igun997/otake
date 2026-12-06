@@ -4,8 +4,12 @@
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
-use super::model::{plain_text, Align, Block, Document, Image, Inlines, Item, Span, Style, Table};
+use super::model::{
+    plain_text, Align, Block, Document, Image, ImageFormat, Inlines, Item, Picture, Span, Style,
+    Table,
+};
 use super::Assets;
+use crate::diagram;
 use crate::kind::Kind;
 use crate::paths;
 
@@ -107,18 +111,22 @@ pub fn split_front_matter(src: &str) -> (Vec<(String, String)>, &str) {
                 let Some(item) = lines[i].trim_start().strip_prefix('-') else {
                     break;
                 };
-                items.push(unquote(item.trim()).to_string());
+                items.push(property_text(unquote(item.trim())));
                 i += 1;
             }
-        } else if let Some(inner) = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+        } else if let Some(inner) = value
+            .strip_prefix('[')
+            .and_then(|v| v.strip_suffix(']'))
+            .filter(|_| !value.starts_with("[["))
+        {
             items.extend(
                 inner
                     .split(',')
-                    .map(|item| unquote(item.trim()).to_string())
+                    .map(|item| property_text(unquote(item.trim())))
                     .filter(|item| !item.is_empty()),
             );
         } else {
-            items.push(unquote(value).to_string());
+            items.push(property_text(unquote(value)));
         }
         pairs.push((key.to_string(), items.join(", ")));
     }
@@ -132,6 +140,30 @@ fn unquote(text: &str) -> &str {
         }
     }
     text
+}
+
+/// The text of a property value with each wikilink replaced by its label: the alias
+/// of `[[Note|Alias]]`, else the target.
+fn property_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("[[") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("]]") else {
+            break;
+        };
+        out.push_str(&rest[..start]);
+        let inner = &after[..end];
+        let (target, alias) = inner.split_once('|').unwrap_or((inner, ""));
+        out.push_str(if alias.trim().is_empty() {
+            target
+        } else {
+            alias
+        });
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Rewrites `![[file]]` as a Markdown image when the file is an image, and as a
@@ -307,10 +339,24 @@ impl<'a, 'b> Walk<'a, 'b> {
                     }
                     let mermaid = matches!(&kind, CodeBlockKind::Fenced(lang)
                         if lang.trim().eq_ignore_ascii_case("mermaid"));
-                    out.push(Block::Code {
-                        text,
-                        caption: mermaid.then(|| MERMAID_CAPTION.to_string()),
-                    });
+                    let picture = mermaid.then(|| diagram::render_png(&text).ok()).flatten();
+                    match picture {
+                        Some(png) => out.push(Block::Image(Image {
+                            alt: "Mermaid diagram".to_string(),
+                            picture: Some(Picture {
+                                bytes: png.bytes,
+                                format: ImageFormat::Png,
+                                width: png.width,
+                                height: png.height,
+                                scale: png.scale,
+                            }),
+                            centered: true,
+                        })),
+                        None => out.push(Block::Code {
+                            text,
+                            caption: mermaid.then(|| MERMAID_CAPTION.to_string()),
+                        }),
+                    }
                 }
                 Event::Start(Tag::List(start)) => {
                     self.pos += 1;
@@ -514,6 +560,7 @@ impl<'a, 'b> Walk<'a, 'b> {
                         Some(picture) => self.images.push(Block::Image(Image {
                             alt,
                             picture: Some(picture),
+                            centered: false,
                         })),
                         None => push_text(
                             &mut out,
@@ -683,7 +730,14 @@ mod tests {
         assert_eq!(plain_text(&table.rows[0][1]), "2");
         assert!(matches!(
             &doc.blocks[2],
-            Block::Code { caption: Some(caption), .. } if caption == MERMAID_CAPTION
+            Block::Image(Image {
+                picture: Some(Picture {
+                    format: ImageFormat::Png,
+                    ..
+                }),
+                centered: true,
+                ..
+            })
         ));
         assert_eq!(doc.blocks[3], Block::Rule);
         assert!(

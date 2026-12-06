@@ -112,8 +112,9 @@ a note has Export as Word (.docx), Export as PDF and Export tables as Excel (.xl
 same through `export_note`, `create_document` and `create_spreadsheet`; a workbook can hold
 formulas such as `=SUM(B2:B5)`, which Excel and LibreOffice calculate when the file opens.
 
-Word and PDF files keep the front matter as a table, the headings, lists, task lists, tables,
-code, links and the images of the workspace; Mermaid diagrams appear as their source. Excel
+Word and PDF files keep the front matter as a table, with each wikilink shown as its label, the
+headings, lists, task lists, tables, code, links and the images of the workspace. Mermaid
+diagrams are drawn as pictures; one that cannot be drawn keeps its source. Excel
 gets one sheet per table, named after the heading above it. The PDF embeds Inter and
 JetBrains Mono, so it looks the same everywhere; a Word file names those fonts and uses them
 where they are installed. Nothing else needs to be installed: the files are written by Otake
