@@ -151,6 +151,9 @@ pub struct Menu {
     opens: Opens,
     disabled: bool,
     ring: bool,
+    /// A list owns the keys of this menu: see `pointer_only`.
+    pointer_only: bool,
+    open_requested: bool,
     style: StyleRefinement,
 }
 
@@ -163,6 +166,8 @@ impl Menu {
             opens: Opens::Below,
             disabled: false,
             ring: false,
+            pointer_only: false,
+            open_requested: false,
             style: StyleRefinement::default(),
         }
     }
@@ -196,6 +201,20 @@ impl Menu {
     /// triggers that look like a control (a select), not for rows.
     pub fn ring(mut self) -> Self {
         self.ring = true;
+        self
+    }
+
+    /// A context menu whose keys belong to the list it is in: the trigger is no tab stop
+    /// and takes no focus, and the menu opens from a right click or with `open_requested`.
+    pub fn pointer_only(mut self) -> Self {
+        self.pointer_only = true;
+        self
+    }
+
+    /// Opens the menu under its trigger in the frame where `open` is true and the menu is
+    /// closed. A list asks for a row's menu this way when its key opens the menu.
+    pub fn open_requested(mut self, open: bool) -> Self {
+        self.open_requested = open;
         self
     }
 }
@@ -320,6 +339,17 @@ impl RenderOnce for Menu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = cx.palette().clone();
         let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| MenuState::new(cx));
+        let disabled = self.disabled;
+        let opens = self.opens;
+        let rows_fn = self.rows;
+        let pointer_only = self.pointer_only;
+        if self.open_requested && state.read(cx).open_at.is_none() {
+            // Opened by a key: under the trigger, as a click would open it.
+            let b = state.read(cx).bounds.get();
+            let at = Point::new(b.origin.x, b.origin.y + b.size.height + px(4.));
+            let rows = rows_fn(window, cx);
+            show(&state, at, &rows, window, cx);
+        }
         let (open_at, highlight, panel, trigger, bounds) = {
             let state = state.read(cx);
             (
@@ -330,16 +360,14 @@ impl RenderOnce for Menu {
                 state.bounds.clone(),
             )
         };
-        let disabled = self.disabled;
-        let opens = self.opens;
-        let rows_fn = self.rows;
         let focus_edge = self.ring.then(|| focus_border(&palette));
 
-        let trigger = trigger.tab_stop(!disabled && (self.ring || opens == Opens::AtPointer));
+        let trigger = trigger
+            .tab_stop(!disabled && !pointer_only && (self.ring || opens == Opens::AtPointer));
         let mut wrapper = div()
             .id(self.id)
             .relative()
-            .track_focus(&trigger)
+            .when(!pointer_only, |wrapper| wrapper.track_focus(&trigger))
             .when_some(focus_edge, |wrapper, edge| {
                 wrapper.focus(move |style| style.border_color(edge))
             })
@@ -382,34 +410,40 @@ impl RenderOnce for Menu {
                     };
                     let rows = mouse_rows(window, cx);
                     show(&mouse_state, at, &rows, window, cx);
+                    if opens == Opens::AtPointer {
+                        // The menu of a row is the one that answers; the list's own menu does not open too.
+                        cx.stop_propagation();
+                    }
                 },
             );
 
             let key_state = state.clone();
             let key_rows = rows_fn.clone();
             let key_bounds = bounds.clone();
-            wrapper = wrapper.on_key_down(
-                move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                    // A mouse click leaves the focus on the trigger, not on the panel: an open
-                    // menu takes its keys here as well.
-                    if key_state.read(cx).open_at.is_some() {
-                        open_key(&key_state, &key_rows, event, window, cx);
-                        return;
-                    }
-                    let key = event.keystroke.key.as_str();
-                    let opens_here = matches!(key, "enter" | "space" | "down" | "up")
-                        || (key == "f10" && event.keystroke.modifiers.shift)
-                        || key == "menu";
-                    if !opens_here {
-                        return;
-                    }
-                    cx.stop_propagation();
-                    let b = key_bounds.get();
-                    let at = Point::new(b.origin.x, b.origin.y + b.size.height + px(4.));
-                    let rows = key_rows(window, cx);
-                    show(&key_state, at, &rows, window, cx);
-                },
-            );
+            if !pointer_only {
+                wrapper = wrapper.on_key_down(
+                    move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+                        // A mouse click leaves the focus on the trigger, not on the panel: an open
+                        // menu takes its keys here as well.
+                        if key_state.read(cx).open_at.is_some() {
+                            open_key(&key_state, &key_rows, event, window, cx);
+                            return;
+                        }
+                        let key = event.keystroke.key.as_str();
+                        let opens_here = matches!(key, "enter" | "space" | "down" | "up")
+                            || (key == "f10" && event.keystroke.modifiers.shift)
+                            || key == "menu";
+                        if !opens_here {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        let b = key_bounds.get();
+                        let at = Point::new(b.origin.x, b.origin.y + b.size.height + px(4.));
+                        let rows = key_rows(window, cx);
+                        show(&key_state, at, &rows, window, cx);
+                    },
+                );
+            }
         }
 
         let trigger_el = self.trigger.unwrap_or_else(|| div().into_any_element());

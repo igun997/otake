@@ -3,16 +3,14 @@
 //! what the file tree needs of its own: the row the keys act on, a rename in
 //! progress, the row a menu is for.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::Focusable as _;
 use gpui_kit::{
-    div, px, svg, AnyView, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, ScrollStrategy,
-    Subscription, UniformListScrollHandle, Window,
+    div, px, svg, AnyView, App, Context, Entity, FocusHandle, FontWeight, KeyDownEvent,
+    ScrollStrategy, Subscription, UniformListScrollHandle, Window,
 };
 
 use crate::actions::*;
@@ -36,6 +34,8 @@ pub(super) struct Rename {
     pub(super) path: String,
     pub(super) state: Entity<InputState>,
     _submitted: Subscription,
+    /// The field takes the focus when the list paints it, the frame it first appears in.
+    pub(super) focus_pending: bool,
 }
 
 pub struct Frame {
@@ -50,8 +50,8 @@ pub struct Frame {
     pub(super) cursor: Option<String>,
     /// The file or folder renamed in place, for as long as the rename lasts.
     pub(super) rename: Option<Rename>,
-    /// The row the context menu of the tree is for: set by a right click or by the menu key.
-    pub(super) menu_row: Rc<RefCell<Option<String>>>,
+    /// The row whose menu the menu key opens: the next draw of the tree opens it.
+    pub(super) menu_open: Option<String>,
     /// The file the tree last scrolled to, so that it scrolls only when the active tab changes.
     followed: Option<String>,
     details: Entity<Details>,
@@ -84,7 +84,7 @@ impl Frame {
             tree_focus: cx.focus_handle(),
             cursor: None,
             rename: None,
-            menu_row: Rc::default(),
+            menu_open: None,
             followed: None,
             details,
             focus,
@@ -155,8 +155,24 @@ impl Frame {
         };
         self.workspace
             .update(cx, |workspace, cx| workspace.reveal(&request.path, cx));
+        self.cursor = Some(request.path.clone());
+        self.scroll_to_row(&request.path, cx);
         if request.rename {
             self.start_rename(&request.path, window, cx);
+        }
+    }
+
+    /// Scrolls the tree so that the row at `path` is in view.
+    fn scroll_to_row(&self, path: &str, cx: &App) {
+        let index = self
+            .workspace
+            .read(cx)
+            .tree_rows()
+            .iter()
+            .position(|row| row.path == path);
+        if let Some(index) = index {
+            self.tree_scroll
+                .scroll_to_item(index, ScrollStrategy::Nearest);
         }
     }
 
@@ -222,20 +238,27 @@ impl Frame {
             &state,
             window,
             |this: &mut Self, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } | InputEvent::Blur => this.finish_rename(window, cx),
+                InputEvent::PressEnter { .. } => this.finish_rename(true, window, cx),
+                InputEvent::Blur => this.finish_rename(false, window, cx),
                 _ => {}
             },
         );
         self.rename = Some(Rename {
             path: path.to_owned(),
             state,
+            focus_pending: true,
             _submitted: submitted,
         });
         cx.notify();
     }
 
     /// Applies the name typed in the rename field. An empty or unchanged name does nothing.
-    pub(super) fn finish_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn finish_rename(
+        &mut self,
+        refocus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(rename) = self.rename.take() else {
             return;
         };
@@ -251,7 +274,9 @@ impl Frame {
                 workspace.rename_path(&path, &typed, window, cx)
             });
         }
-        window.focus(&self.tree_focus, cx);
+        if refocus {
+            window.focus(&self.tree_focus, cx);
+        }
         cx.notify();
     }
 
@@ -290,7 +315,9 @@ impl Frame {
             return;
         };
         if (key == "f10" && event.keystroke.modifiers.shift) || key == "menu" {
-            *self.menu_row.borrow_mut() = Some(row.path.clone());
+            self.menu_open = Some(row.path.clone());
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         let folder = row.kind == Kind::Folder;

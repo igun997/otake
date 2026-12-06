@@ -2,16 +2,15 @@
 //! of the engine. Measures follow `LeftSidebar.svelte`, `FilesPanel.svelte`
 //! and `SidebarFooter.svelte` of the web UI.
 
-use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
+use gpui_kit::Focusable as _;
 use gpui_kit::{
     div, px, uniform_list, ClickEvent, Context, Div, Entity, ExternalPaths, FontWeight, Hsla,
-    KeyDownEvent, MouseButton, MouseDownEvent, Render, SharedString, Stateful, StyleRefinement,
-    Window,
+    KeyDownEvent, Render, SharedString, Stateful, StyleRefinement, Window,
 };
 
 use crate::actions::*;
@@ -167,7 +166,8 @@ struct TreeState {
     cursor: Option<String>,
     focused: bool,
     renaming: Option<(String, Entity<InputState>)>,
-    menu_row: Rc<RefCell<Option<String>>>,
+    /// The row whose menu the keys opened: the row opens its menu in this frame.
+    menu_open: Option<String>,
 }
 
 /// The path of a row that is dragged.
@@ -201,6 +201,15 @@ fn drop_style<S: 'static>(
 ) -> impl Fn(StyleRefinement, &S, &mut Window, &mut gpui_kit::App) -> StyleRefinement + 'static {
     let (tint, edge) = (palette.accent_soft, palette.accent);
     move |style, _, _, _| style.bg(tint).border_1().border_color(edge)
+}
+
+/// The look of the tree while something is dragged over its empty part, which
+/// drops at the root: the whole tree takes the accent tint (`.tree.drop-root`).
+fn drop_root_style<S: 'static>(
+    palette: &Palette,
+) -> impl Fn(StyleRefinement, &S, &mut Window, &mut gpui_kit::App) -> StyleRefinement + 'static {
+    let tint = palette.accent_soft;
+    move |style, _, _, _| style.bg(tint)
 }
 
 /// The field a row is renamed in: a 24 px box with an accent border.
@@ -312,11 +321,6 @@ fn tree_row(
             let path = path.clone();
             move |this, _: &ClickEvent, window, cx| this.activate_row(&path, window, cx)
         }))
-        .on_mouse_down(MouseButton::Right, {
-            let menu_row = state.menu_row.clone();
-            let path = path.clone();
-            move |_: &MouseDownEvent, _, _| *menu_row.borrow_mut() = Some(path.clone())
-        })
         .on_drop::<DragRow>({
             let workspace = state.workspace.clone();
             let dir = dir.clone();
@@ -354,7 +358,7 @@ fn tree_row(
         px(16.),
         palette.icon,
     ));
-    match renaming {
+    let row = match renaming {
         Some(input) => row.child(rename_field(input, palette, cx)),
         None => {
             let actions = div()
@@ -398,7 +402,17 @@ fn tree_row(
             )
             .child(actions)
         }
-    }
+    };
+    let workspace = state.workspace.clone();
+    let menu_path = path.clone();
+    // A row's menu opens from its right click, or from the keys when the tree asks for it.
+    Menu::new(SharedString::from(format!("tree-row-menu:{path}")))
+        .pointer_only()
+        .opens(Opens::AtPointer)
+        .open_requested(state.menu_open.as_deref() == Some(path.as_str()))
+        .w_full()
+        .trigger(row)
+        .items(move |window, cx| file_menu::entries(&workspace, &menu_path, window, cx))
 }
 
 fn files(
@@ -434,7 +448,7 @@ fn files(
             .rename
             .as_ref()
             .map(|rename| (rename.path.clone(), rename.state.clone())),
-        menu_row: frame.menu_row.clone(),
+        menu_open: frame.menu_open.take(),
     });
     let message = if loaded {
         "This workspace is empty. Create a note to start."
@@ -449,7 +463,12 @@ fn files(
         uniform_list(
             "tree",
             rows.len(),
-            cx.processor(move |_: &mut Frame, range: Range<usize>, _, cx| {
+            cx.processor(move |frame: &mut Frame, range: Range<usize>, window, cx| {
+                if let Some(rename) = frame.rename.as_mut().filter(|rename| rename.focus_pending) {
+                    rename.focus_pending = false;
+                    let handle = rename.state.read(cx).focus_handle(cx);
+                    window.focus(&handle, cx);
+                }
                 range
                     .map(|index| tree_row(index, &rows[index], &state, cx))
                     .collect::<Vec<_>>()
@@ -471,14 +490,11 @@ fn files(
         .pb(px(24.))
         .track_focus(&frame.tree_focus)
         .tab_stop(true)
+        .drag_over::<DragRow>(drop_root_style(palette))
+        .drag_over::<ExternalPaths>(drop_root_style(palette))
         .capture_key_down(
             cx.listener(|this, event: &KeyDownEvent, window, cx| this.tree_key(event, window, cx)),
         )
-        .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
-            if event.button == MouseButton::Right {
-                *this.menu_row.borrow_mut() = None;
-            }
-        }))
         .on_drop::<DragRow>({
             let workspace = workspace.clone();
             move |drag, window, cx| {
@@ -498,8 +514,8 @@ fn files(
         })
         .child(list);
 
-    let menu_row = frame.menu_row.clone();
     let tree = Menu::new("tree-menu")
+        .pointer_only()
         .opens(Opens::AtPointer)
         .flex()
         .flex_col()
@@ -508,13 +524,7 @@ fn files(
         .trigger(body)
         .items({
             let workspace = workspace.clone();
-            move |window, cx| {
-                let row = menu_row.borrow().clone();
-                match row {
-                    Some(path) => file_menu::entries(&workspace, &path, window, cx),
-                    None => file_menu::root_entries(&workspace),
-                }
-            }
+            move |_, _| file_menu::root_entries(&workspace)
         });
 
     let new_folder = workspace.clone();
