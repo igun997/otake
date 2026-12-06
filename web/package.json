@@ -1,7 +1,7 @@
 {
   "name": "otake-web",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -24,6 +24,7 @@
     "d3-force": "^3.0.1",
     "dompurify": "^3.5.1",
     "markdown-it": "^15.0.3",
+    "mermaid": "^12.4.1",
     "svelte": "^5.60.2",
     "vite": "^8.4.1"
   },

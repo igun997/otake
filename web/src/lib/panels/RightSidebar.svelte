@@ -5,8 +5,9 @@
   import { tabs } from '../stores/tabs.svelte';
   import { toasts } from '../stores/toasts.svelte';
   import { ui } from '../stores/ui.svelte';
-  import { vault } from '../stores/vault.svelte';
+  import { workspace } from '../stores/workspace.svelte';
   import { noteTitle } from '../util';
+  import { X } from '@lucide/svelte';
   import Section from './Section.svelte';
 
   const activePath = $derived(tabs.active && tabs.active.kind !== 'graph' ? tabs.active.path : null);
@@ -52,7 +53,7 @@
   // Similar notes depend on the adapter; refreshed when the open file changes.
   $effect(() => {
     const path = activePath;
-    const available = vault.status?.adapter.similar ?? false;
+    const available = workspace.status?.adapter.similar ?? false;
     if (path === null || !available) {
       similar = [];
       return;
@@ -84,6 +85,10 @@
 </script>
 
 <aside class="right" aria-label="Note details">
+  <!-- Only shown while the panel lies over the page (narrow windows): it covers its own toggle. -->
+  <button class="icon-btn close" aria-label="Close details" title="Close details" onclick={() => ui.toggleRight()}>
+    <X size={16} aria-hidden="true" />
+  </button>
   {#if activePath === null}
     <p class="empty muted">No file open.</p>
   {:else if data}
@@ -97,7 +102,7 @@
               <li>
                 <button
                   class="item heading"
-                  style:padding-left="{4 + (heading.level - 1) * 10}px"
+                  style:padding-left="{6 + (heading.level - 1) * 12}px"
                   onclick={() => openHeading(heading.line)}
                 >
                   {heading.text}
@@ -158,7 +163,7 @@
       {/if}
     </Section>
 
-    {#if vault.status?.adapter.similar}
+    {#if workspace.status?.adapter.similar}
       <Section title="Similar" count={similar.length}>
         {#if similar.length === 0}
           <p class="muted">No similar notes.</p>
@@ -186,14 +191,35 @@
     flex: none;
     overflow: auto;
     border-left: 1px solid var(--border);
-    background: var(--bg-sidebar);
+    background: var(--bg);
     display: flex;
     flex-direction: column;
+    padding: 8px 4px 24px;
+  }
+
+  /* In a narrow window the panel lies over the page instead of squeezing it. */
+  .close {
+    display: none;
+    align-self: flex-end;
+    margin: 0 4px 4px;
+  }
+
+  @media (max-width: 1100px) {
+    .right {
+      position: absolute;
+      inset: 0 0 0 auto;
+      z-index: 5;
+      max-width: calc(100% - 48px);
+      box-shadow: var(--shadow);
+    }
+
+    .close {
+      display: inline-flex;
+    }
   }
 
   .empty {
-    padding: 16px;
-    font-size: 12px;
+    padding: 12px;
   }
 
   .list {
@@ -211,10 +237,12 @@
     gap: 6px;
     width: 100%;
     min-width: 0;
-    padding: 3px 4px;
+    min-height: 28px;
+    padding: 3px 8px;
     border: 0;
-    border-radius: 4px;
+    border-radius: var(--radius);
     background: transparent;
+    font-size: 14px;
     text-align: left;
     color: var(--text);
   }
@@ -244,34 +272,43 @@
     white-space: normal;
     overflow-wrap: anywhere;
     color: var(--text-muted);
+    font-size: 12px;
     line-height: 1.4;
   }
 
   .tag-badge {
     flex: none;
-    font-size: 10px;
-    padding: 0 5px;
-    border-radius: 999px;
-    border: 1px solid var(--border-strong);
-    color: var(--text-faint);
+    font-size: 12px;
+    padding: 0 6px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-tag);
+    color: var(--text-muted);
+    line-height: 18px;
   }
 
   .group {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    margin-bottom: 6px;
+    gap: 1px;
+    margin-bottom: 8px;
   }
 
   .group-title {
-    padding: 2px 4px;
+    min-height: 28px;
+    padding: 2px 8px;
     border: 0;
+    border-radius: var(--radius);
     background: transparent;
-    color: var(--link);
-    font-weight: 600;
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 500;
     text-align: left;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .group-title:hover {
+    background: var(--bg-hover);
   }
 </style>

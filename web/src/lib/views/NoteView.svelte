@@ -91,20 +91,7 @@
 
 <div class="note">
   <ViewHeader>
-    {#snippet title()}
-      {#if renaming}
-        <input
-          class="title-input"
-          aria-label="Note name"
-          bind:value={titleDraft}
-          use:selectAll
-          onkeydown={onTitleKey}
-          onblur={() => void commitRename()}
-        />
-      {:else}
-        <button class="title" title="Rename" onclick={startRename}>{noteTitle(path)}</button>
-      {/if}
-    {/snippet}
+    {#snippet title()}{/snippet}
 
     {#snippet actions()}
       <div class="head-actions">
@@ -153,12 +140,29 @@
       </div>
     {/if}
 
-    <div class="body">
-      {#if ui.mode === 'edit'}
-        <NoteEditor doc={current} />
-      {:else}
-        <NoteReader doc={current} />
-      {/if}
+    <div class="note-scroll">
+      <div class="page">
+        <h1 class="page-title">
+          {#if renaming}
+            <input
+              class="title-input"
+              aria-label="Note name"
+              bind:value={titleDraft}
+              use:selectAll
+              onkeydown={onTitleKey}
+              onblur={() => void commitRename()}
+            />
+          {:else}
+            <button class="title" title="Rename" onclick={startRename}>{noteTitle(path)}</button>
+          {/if}
+        </h1>
+
+        {#if ui.mode === 'edit'}
+          <NoteEditor doc={current} />
+        {:else}
+          <NoteReader doc={current} />
+        {/if}
+      </div>
     </div>
   {:else if error}
     <p class="center danger-text" role="alert">{error}</p>
@@ -175,18 +179,46 @@
     min-height: 0;
   }
 
+  /* The page scrolls as one: title, properties and note text. */
+  .note-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    container-type: inline-size;
+  }
+
+  .page {
+    max-width: calc(var(--page-w) + 2 * var(--page-pad));
+    margin: 0 auto;
+    padding: 80px var(--page-pad) 30vh;
+  }
+
+  @container (max-width: 900px) {
+    .page {
+      padding-inline: 24px;
+    }
+  }
+
+  .page-title {
+    margin: 0 0 16px;
+    font-size: 40px;
+    font-weight: 700;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+  }
+
   .title {
-    min-width: 0;
-    padding: 2px 6px;
-    margin-left: -6px;
+    display: inline-block;
+    max-width: calc(100% + 12px);
+    margin: 0 -6px;
+    padding: 0 6px;
     border: 0;
     border-radius: var(--radius);
     background: transparent;
-    font-size: 16px;
-    font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    overflow-wrap: anywhere;
   }
 
   .title:hover {
@@ -194,16 +226,19 @@
   }
 
   .title-input {
-    min-width: 0;
-    flex: 1;
-    max-width: 420px;
-    height: 30px;
-    padding: 0 8px;
-    border: 1px solid var(--accent);
-    border-radius: var(--radius);
-    background: var(--bg-input);
-    font-size: 15px;
-    font-weight: 600;
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    box-shadow: none;
+  }
+
+  .title-input:focus-visible {
+    box-shadow: none;
   }
 
   .head-actions {
@@ -221,16 +256,6 @@
   .mode-toggle {
     display: inline-flex;
     gap: 2px;
-    padding: 2px;
-    border-radius: var(--radius);
-    background: var(--bg-sidebar);
-  }
-
-  .body {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
   }
 
   .banner {

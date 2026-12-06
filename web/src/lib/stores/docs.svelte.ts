@@ -206,7 +206,7 @@ class DocStore {
     if (doc.refs === 0 && !doc.dirty) this.#docs.delete(path);
   }
 
-  /** Saves every dirty note (before a rename, delete, vault switch or page hide). */
+  /** Saves every dirty note (before a rename, delete, workspace switch or page hide). */
   async flushAll(): Promise<void> {
     await Promise.all([...this.#docs.values()].map((doc) => doc.flush()));
   }

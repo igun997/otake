@@ -1,5 +1,5 @@
-/** A YAML front matter block, read as flat key/value pairs (no nested mappings). */
-export type FrontMatter = { key: string; values: string[] }[];
+/** A YAML front matter block, read as flat key/value pairs (no nested mappings). `list` marks a sequence. */
+export type FrontMatter = { key: string; values: string[]; list: boolean }[];
 
 export type SplitNote = {
   frontMatter: FrontMatter | null;
@@ -25,14 +25,17 @@ function parseSubset(lines: string[]): FrontMatter {
     const item = /^\s*-\s+(.*)$/.exec(raw);
     if (item && current) {
       current.values.push(unquote(item[1] ?? ''));
+      current.list = true;
       continue;
     }
     const kv = /^([^\s#][^:]*):(.*)$/.exec(raw);
     if (!kv) continue;
-    current = { key: (kv[1] ?? '').trim(), values: [] };
+    current = { key: (kv[1] ?? '').trim(), values: [], list: false };
     out.push(current);
     const value = (kv[2] ?? '').trim();
-    if (value.startsWith('[') && value.endsWith(']')) {
+    // `[[target]]` is a wikilink, not a bracket list.
+    if (value.startsWith('[') && value.endsWith(']') && !value.startsWith('[[')) {
+      current.list = true;
       current.values = value
         .slice(1, -1)
         .split(',')

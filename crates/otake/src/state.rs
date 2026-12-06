@@ -1,21 +1,38 @@
-//! What the server holds: its configuration, the open vault (at most one)
-//! and the event channel the UI listens on.
+//! What one running Otake holds: its mode, its instance configuration, the
+//! registered workspaces with the open ones, and the app-level event channel.
 
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use otake_core::adapter::{AdapterContext, AdapterFactory, BuiltinAdapter, KnowledgeAdapter};
-use otake_core::app::AppStore;
-use otake_core::session::{Event, Session};
-use otake_core::settings::{AdapterKind, AdapterSettings};
-use otake_core::vault::Vault;
+use otake_core::app::{AppStore, RegisteredWorkspace};
+use otake_core::remote::{RemoteWorkspace, Server};
+use otake_core::session::{Host, Session};
+use otake_core::settings::{AdapterKind, AdapterSettings, Fixed, FixedEndpoint};
+use otake_core::workspace::Workspace;
+use otake_core::Error;
 use serde::Serialize;
-use tokio::sync::{broadcast, RwLock};
+use serde_json::{json, Value};
+use tokio::sync::broadcast;
 
 use crate::http::ApiError;
+use crate::instance::{hash_secret, Instance, ModelSection, Role};
+use crate::requirements::Installs;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const WELCOME: &str = "This folder is your workspace: every note is a Markdown file in it, and attachments sit next to them.\n\n\
+- Link notes with `[[Note name]]`; a link to a note that does not exist yet creates it when clicked.\n\
+- Embed files with `![[picture.png]]`, `![[recording.mp3]]`, `![[clip.mp4]]` or `![[paper.pdf]]`. \
+Paste or drop a file into a note to add it.\n\
+- Tag with `#tags`, find anything with the search tab, jump with the quick switcher (Ctrl/Cmd+O), \
+run commands with the palette (Ctrl/Cmd+P).\n\
+- The graph view shows how notes connect, and a `mermaid` code block draws a diagram.\n\
+- Drop a meeting recording in: it is transcribed, and its menu writes the minutes.\n\n\
+Settings decide which knowledge engine indexes the workspace and whether images, audio and video are only \
+referenced or also transcribed and described.\n";
 
 /// The adapters this build knows. A new knowledge engine is one more arm here.
 struct Adapters;
@@ -41,36 +58,216 @@ impl AdapterFactory for Adapters {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// The app on someone's own machine: loopback, a token per run.
+    Desktop,
+    /// `otake serve`: configured tokens, workspaces under one root.
+    Server,
+}
+
+/// Who makes a request.
+#[derive(Debug, Clone, Copy)]
+pub struct Caller {
+    pub admin: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppEvent {
+    /// The list of workspaces, or the state of one, changed.
+    Workspaces,
+    /// What is installed, or an install's progress, changed.
+    Requirements,
+}
+
 #[derive(Debug, Clone, Serialize)]
-pub struct VaultInfo {
+pub struct RemoteRef {
+    pub connection: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkspaceInfo {
+    pub id: String,
     pub name: String,
     pub path: String,
+    pub open: bool,
+    pub exists: bool,
+    pub last_opened: i64,
+    pub remote: Option<RemoteRef>,
 }
 
 pub struct AppState {
-    /// The access token; every API call proves knowledge of it.
-    pub token: String,
-    /// The server was started for one vault: no picker, no folder browsing.
-    pub vault_locked: bool,
+    pub mode: Mode,
+    /// Server mode: the folder workspaces are created in.
+    pub root: Option<PathBuf>,
     pub store: AppStore,
-    pub events: broadcast::Sender<Event>,
-    session: RwLock<Option<Arc<Session>>>,
+    pub events: broadcast::Sender<AppEvent>,
+    pub installs: Installs,
+    instance: Arc<Mutex<Instance>>,
+    /// An admin token that lives as long as this process: the desktop app's
+    /// own, or the one given to `otake serve` on the command line.
+    runtime_token: Option<String>,
+    sessions: tokio::sync::Mutex<HashMap<String, Arc<Session>>>,
     /// The unused launch code of the desktop window, if one was issued.
-    launch_code: std::sync::Mutex<Option<String>>,
-    factory: Arc<dyn AdapterFactory>,
+    launch_code: Mutex<Option<String>>,
+    host: Host,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The cookie proves knowledge of a token without containing it, and stops
+/// working when the token is revoked.
+fn cookie_of(token_hash: &str) -> String {
+    otake_core::sha256_hex(format!("otake-session:{token_hash}").as_bytes())
+}
+
+/// Comparison whose duration does not depend on where the inputs differ.
+pub(crate) fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
+}
+
+fn fixed_endpoint(section: &ModelSection) -> FixedEndpoint {
+    FixedEndpoint::of(&section.base_url, &section.api_key, &section.model)
+}
+
+fn info(entry: &RegisteredWorkspace, session: Option<&Arc<Session>>) -> WorkspaceInfo {
+    let remote = session
+        .map(|session| session.remote_status())
+        .filter(|status| status["linked"] == true)
+        .map(|status| RemoteRef {
+            connection: status["connection"]["id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            name: status["workspace"]["name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        });
+    WorkspaceInfo {
+        id: entry.id.clone(),
+        name: entry.name.clone(),
+        path: entry.path.clone(),
+        open: session.is_some(),
+        exists: Path::new(&entry.path).is_dir(),
+        last_opened: entry.last_opened,
+        remote,
+    }
 }
 
 impl AppState {
-    pub fn new(token: String, vault_locked: bool, store: AppStore) -> AppState {
+    pub fn new(
+        mode: Mode,
+        root: Option<PathBuf>,
+        runtime_token: Option<String>,
+        instance: Instance,
+        store: AppStore,
+    ) -> AppState {
+        // What the instance fixes for all workspaces; the environment wins.
+        let file = instance.file();
+        Fixed::set_instance(Fixed {
+            llm: fixed_endpoint(&file.llm),
+            stt: fixed_endpoint(&file.stt),
+        });
+        let defaults = file.defaults.clone();
+        let instance = Arc::new(Mutex::new(instance));
+        let servers = {
+            let instance = instance.clone();
+            Arc::new(move |id: &str| {
+                lock(&instance).connection(id).map(|entry| Server {
+                    url: entry.url.clone(),
+                    token: entry.token.clone(),
+                    name: entry.name.clone(),
+                })
+            })
+        };
         AppState {
-            token,
-            vault_locked,
+            mode,
+            root,
             store,
-            events: broadcast::channel(512).0,
-            session: RwLock::new(None),
-            launch_code: std::sync::Mutex::new(None),
-            factory: Arc::new(Adapters),
+            events: broadcast::channel(256).0,
+            installs: Installs::default(),
+            instance,
+            runtime_token,
+            sessions: tokio::sync::Mutex::new(HashMap::new()),
+            launch_code: Mutex::new(None),
+            host: Host {
+                factory: Arc::new(Adapters),
+                defaults,
+                servers,
+            },
         }
+    }
+
+    pub fn instance(&self) -> MutexGuard<'_, Instance> {
+        lock(&self.instance)
+    }
+
+    pub fn notify(&self, event: AppEvent) {
+        // No listener (no UI connected) is fine.
+        let _ = self.events.send(event);
+    }
+
+    // ----- who is calling ---------------------------------------------
+
+    /// The caller a token secret stands for, and the cookie that stands for
+    /// the same token.
+    pub fn authenticate(&self, secret: &str) -> Option<(Caller, String)> {
+        let secret = secret.trim();
+        if secret.is_empty() {
+            return None;
+        }
+        if self
+            .runtime_token
+            .as_deref()
+            .is_some_and(|token| same(secret, token))
+        {
+            return Some((Caller { admin: true }, cookie_of(&hash_secret(secret))));
+        }
+        let mut instance = self.instance();
+        let (id, role, hash) = instance
+            .verify(secret)
+            .map(|token| (token.id.clone(), token.role, token.hash.clone()))?;
+        if instance.mark_used(&id, otake_core::now_ms()) {
+            if let Err(e) = instance.save() {
+                tracing::warn!("could not record the token's use: {e}");
+            }
+        }
+        Some((
+            Caller {
+                admin: role == Role::Admin,
+            },
+            cookie_of(&hash),
+        ))
+    }
+
+    /// The caller a session cookie stands for.
+    pub fn authenticate_cookie(&self, value: &str) -> Option<Caller> {
+        if self
+            .runtime_token
+            .as_deref()
+            .is_some_and(|token| same(value, &cookie_of(&hash_secret(token))))
+        {
+            return Some(Caller { admin: true });
+        }
+        let instance = self.instance();
+        let mut found = None;
+        for token in &instance.file().tokens {
+            if same(value, &cookie_of(&token.hash)) && found.is_none() {
+                found = Some(Caller {
+                    admin: token.role == Role::Admin,
+                });
+            }
+        }
+        found
     }
 
     /// A code that signs in the window Otake opens, once. The window's URL
@@ -83,73 +280,362 @@ impl AppState {
             uuid::Uuid::new_v4().simple(),
             uuid::Uuid::new_v4().simple()
         );
-        *self
-            .launch_code
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(code.clone());
+        *lock(&self.launch_code) = Some(code.clone());
         code
     }
 
-    /// True for the unused launch code, which this call uses up.
-    pub fn redeem_launch_code(&self, given: &str) -> bool {
-        let mut slot = self
-            .launch_code
+    /// The cookie for the unused launch code, which this call uses up.
+    pub fn redeem_launch_code(&self, given: &str) -> Option<String> {
+        let mut slot = lock(&self.launch_code);
+        let valid = slot.as_deref().is_some_and(|code| same(given, code));
+        if !valid {
+            return None;
+        }
+        *slot = None;
+        let token = self.runtime_token.as_deref()?;
+        Some(cookie_of(&hash_secret(token)))
+    }
+
+    // ----- workspaces -------------------------------------------------
+
+    /// Every registered workspace, most recently opened first.
+    pub async fn workspaces(&self) -> Vec<WorkspaceInfo> {
+        let sessions = self.sessions.lock().await;
+        self.store
+            .list()
+            .iter()
+            .map(|entry| info(entry, sessions.get(&entry.id)))
+            .collect()
+    }
+
+    pub async fn workspace_info(&self, id: &str) -> Result<WorkspaceInfo, ApiError> {
+        let entry = self
+            .store
+            .get(id)
+            .ok_or_else(|| ApiError::from(Error::not_found("no such workspace")))?;
+        let sessions = self.sessions.lock().await;
+        Ok(info(&entry, sessions.get(id)))
+    }
+
+    /// The open sessions, for work that concerns all of them.
+    pub async fn open_sessions(&self) -> Vec<Arc<Session>> {
+        self.sessions.lock().await.values().cloned().collect()
+    }
+
+    /// The session of a registered workspace, opened now when it is not open.
+    pub async fn session(&self, id: &str) -> Result<Arc<Session>, ApiError> {
+        let mut sessions = self.sessions.lock().await;
+        if let Some(session) = sessions.get(id) {
+            return Ok(session.clone());
+        }
+        let entry = self
+            .store
+            .get(id)
+            .ok_or_else(|| Error::not_found("no such workspace"))?;
+        let workspace = Workspace::open(Path::new(&entry.path)).map_err(|e| match e {
+            Error::NotFound(_) | Error::Io(_) => Error::not_found(format!(
+                "the folder of this workspace is gone: {}",
+                entry.path
+            )),
+            other => other,
+        })?;
+        let session = Session::open(workspace, self.host.clone()).await?;
+        let opened = session.id();
+        if opened != id {
+            // The folder is not the workspace that was registered (its
+            // `.otake` was replaced): register what it is now.
+            self.store.register(
+                &opened,
+                session.workspace().name(),
+                session.workspace().root(),
+            )?;
+        }
+        sessions.insert(opened.clone(), session.clone());
+        drop(sessions);
+        if let Err(e) = self.store.set_open(&opened, true) {
+            tracing::warn!("could not record the open workspace: {e}");
+        }
+        self.notify(AppEvent::Workspaces);
+        if opened != id {
+            return Err(Error::not_found(
+                "this workspace's folder was replaced; reload the list of workspaces",
+            )
+            .into());
+        }
+        Ok(session)
+    }
+
+    /// The workspace an agent names by id or by name; without a name, the
+    /// only registered one.
+    pub async fn resolve(&self, workspace: Option<&str>) -> Result<Arc<Session>, ApiError> {
+        let registered = self.store.list();
+        let wanted = workspace.map(str::trim).filter(|name| !name.is_empty());
+        let id =
+            match wanted {
+                Some(wanted) => {
+                    let by_id = registered.iter().find(|w| w.id == wanted);
+                    let mut by_name = registered
+                        .iter()
+                        .filter(|w| w.name.to_lowercase() == wanted.to_lowercase());
+                    match (by_id, by_name.next(), by_name.next()) {
+                        (Some(found), _, _) | (None, Some(found), None) => found.id.clone(),
+                        (None, Some(_), Some(_)) => {
+                            return Err(ApiError::invalid(format!(
+                            "several workspaces are named {wanted}: use the id from list_workspaces"
+                        )))
+                        }
+                        (None, None, _) => {
+                            return Err(Error::not_found(format!(
+                                "no workspace {wanted}: list_workspaces shows the ones there are"
+                            ))
+                            .into())
+                        }
+                    }
+                }
+                None => match registered.as_slice() {
+                    [only] => only.id.clone(),
+                    [] => {
+                        return Err(Error::not_found(
+                            "no workspace is registered: create or open one in Otake first",
+                        )
+                        .into())
+                    }
+                    _ => return Err(ApiError::invalid(
+                        "several workspaces are registered: pass `workspace` (see list_workspaces)",
+                    )),
+                },
+            };
+        self.session(&id).await
+    }
+
+    /// Register the folder `workspace` and open it.
+    async fn adopt(&self, workspace: Workspace) -> Result<WorkspaceInfo, ApiError> {
+        let mut sessions = self.sessions.lock().await;
+        let root = workspace.root().to_path_buf();
+        if let Some(open) = sessions.values().find(|s| s.workspace().root() == root) {
+            let entry = self
+                .store
+                .register(&open.id(), open.workspace().name(), &root)?;
+            return Ok(info(&entry, Some(open)));
+        }
+        let session = Session::open(workspace, self.host.clone()).await?;
+        let id = session.id();
+        if let Some(other) = sessions.get(&id) {
+            let original = other.workspace().root().display().to_string();
+            session.close().await;
+            return Err(ApiError::invalid(format!(
+                "this folder is a copy of the workspace at {original} (it carries the same id). \
+                 Remove its .otake folder to make it a workspace of its own."
+            )));
+        }
+        let entry = self
+            .store
+            .register(&id, session.workspace().name(), &root)?;
+        let workspace_info = info(&entry, Some(&session));
+        sessions.insert(id, session);
+        drop(sessions);
+        self.notify(AppEvent::Workspaces);
+        Ok(workspace_info)
+    }
+
+    /// Register and open an existing folder.
+    pub async fn open_folder(&self, path: &Path) -> Result<WorkspaceInfo, ApiError> {
+        self.adopt(Workspace::open(path)?).await
+    }
+
+    /// Where a new workspace named `name` goes: below the server's root, or
+    /// below the folder the desktop user chose.
+    fn parent_for(&self, parent: Option<&str>) -> Result<PathBuf, ApiError> {
+        match (&self.root, parent) {
+            (Some(root), _) => Ok(root.clone()),
+            (None, Some(parent)) if !parent.trim().is_empty() => Ok(PathBuf::from(parent)),
+            (None, _) => Err(ApiError::invalid(
+                "`parent` (the folder to create the workspace in) is required",
+            )),
+        }
+    }
+
+    /// Create `<parent>/<name>`, register and open it.
+    pub async fn create_workspace(
+        &self,
+        name: &str,
+        parent: Option<&str>,
+        welcome: bool,
+    ) -> Result<WorkspaceInfo, ApiError> {
+        let parent = self.parent_for(parent)?;
+        std::fs::create_dir_all(&parent).map_err(Error::from)?;
+        let workspace = Workspace::create(&parent, name)?;
+        if welcome {
+            workspace.write_text("Welcome.md", WELCOME)?;
+        }
+        self.adopt(workspace).await
+    }
+
+    /// Stop a workspace's engine and watcher; it stays registered.
+    pub async fn close(&self, id: &str) {
+        let closed = self.sessions.lock().await.remove(id);
+        if let Some(session) = closed {
+            session.close().await;
+            if let Err(e) = self.store.set_open(id, false) {
+                tracing::warn!("could not record the closed workspace: {e}");
+            }
+            self.notify(AppEvent::Workspaces);
+        }
+    }
+
+    /// Close a workspace and forget it. Its files stay.
+    pub async fn forget(&self, id: &str) -> Result<(), ApiError> {
+        if self.store.get(id).is_none() {
+            return Err(Error::not_found("no such workspace").into());
+        }
+        self.close(id).await;
+        self.store.forget(id)?;
+        self.notify(AppEvent::Workspaces);
+        Ok(())
+    }
+
+    /// Open the registered workspaces whose folder exists: all of them on a
+    /// server, which serves its workspaces from the start; on the desktop
+    /// the ones that were open when the app last ran, so that linked
+    /// workspaces keep syncing without being visited first.
+    pub async fn open_registered(&self) {
+        let all = self.mode == Mode::Server;
+        for entry in self.store.list().into_iter().filter(|w| all || w.open) {
+            if !Path::new(&entry.path).is_dir() {
+                tracing::warn!(
+                    "workspace {} is missing its folder {}",
+                    entry.name,
+                    entry.path
+                );
+                continue;
+            }
+            if let Err(e) = self.session(&entry.id).await {
+                tracing::warn!("could not open workspace {}: {}", entry.name, e.message());
+            }
+        }
+    }
+
+    pub async fn close_all(&self) {
+        let sessions: Vec<Arc<Session>> = self
+            .sessions
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let valid = slot
-            .as_deref()
-            .is_some_and(|code| crate::http::same(given, code));
-        if valid {
-            *slot = None;
-        }
-        valid
-    }
-
-    /// The open vault, or the `no_vault` error.
-    pub async fn session(&self) -> Result<Arc<Session>, ApiError> {
-        self.session
-            .read()
             .await
-            .clone()
-            .ok_or_else(ApiError::no_vault)
-    }
-
-    pub async fn vault_info(&self) -> Option<VaultInfo> {
-        self.session.read().await.as_ref().map(|s| info(s.vault()))
-    }
-
-    /// Open `vault`, closing the one that was open.
-    pub async fn open_vault(&self, vault: Vault) -> otake_core::Result<VaultInfo> {
-        let mut slot = self.session.write().await;
-        if let Some(old) = slot.take() {
-            old.close().await;
-        }
-        let vault_info = info(&vault);
-        let root = vault.root().to_path_buf();
-        let session = Session::open(vault, self.factory.clone(), self.events.clone()).await?;
-        if let Err(e) = self.store.touch(&vault_info.name, &root) {
-            tracing::warn!("could not record the vault in the recent list: {e}");
-        }
-        *slot = Some(session);
-        let _ = self.events.send(Event::Vault);
-        Ok(vault_info)
-    }
-
-    pub async fn open_path(&self, path: &Path) -> otake_core::Result<VaultInfo> {
-        self.open_vault(Vault::open(path)?).await
-    }
-
-    pub async fn close_vault(&self) {
-        if let Some(old) = self.session.write().await.take() {
-            old.close().await;
-            let _ = self.events.send(Event::Vault);
+            .drain()
+            .map(|(_, session)| session)
+            .collect();
+        for session in sessions {
+            session.close().await;
         }
     }
-}
 
-fn info(vault: &Vault) -> VaultInfo {
-    VaultInfo {
-        name: vault.name().to_string(),
-        path: vault.root().to_string_lossy().into_owned(),
+    // ----- connections to servers -------------------------------------
+
+    pub fn connections(&self) -> Vec<Value> {
+        self.instance()
+            .file()
+            .connections
+            .iter()
+            .map(|c| json!({"id": c.id, "name": c.name, "url": c.url}))
+            .collect()
+    }
+
+    pub fn server(&self, connection: &str) -> Result<Server, ApiError> {
+        (self.host.servers)(connection)
+            .ok_or_else(|| Error::not_found("no such server connection").into())
+    }
+
+    /// Remember a server after it answered with this token.
+    pub async fn add_connection(
+        &self,
+        url: &str,
+        token: &str,
+        name: Option<&str>,
+    ) -> Result<Value, ApiError> {
+        let url = crate::instance::normalize_url(url)?;
+        let host = url
+            .split_once("://")
+            .map_or(url.as_str(), |(_, rest)| rest)
+            .to_owned();
+        let name = name
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map_or(host, str::to_owned);
+        let server = Server {
+            url: url.clone(),
+            token: token.trim().to_owned(),
+            name: name.clone(),
+        };
+        server.workspaces().await.map_err(|e| match e {
+            Error::Invalid(message) if message.contains("refused the token") => {
+                ApiError::unauthorized_with(message)
+            }
+            other => other.into(),
+        })?;
+        let mut instance = self.instance();
+        let entry = instance.add_connection(&name, &url, token)?;
+        instance.save()?;
+        Ok(json!({"id": entry.id, "name": entry.name, "url": entry.url}))
+    }
+
+    pub async fn remove_connection(&self, id: &str) -> Result<(), ApiError> {
+        for session in self.open_sessions().await {
+            if session.remote_status()["connection"]["id"] == id {
+                return Err(Error::conflict(format!(
+                    "the workspace {} is linked through this server: unlink it first",
+                    session.workspace().name()
+                ))
+                .into());
+            }
+        }
+        let mut instance = self.instance();
+        instance.remove_connection(id)?;
+        instance.save()?;
+        Ok(())
+    }
+
+    /// Link a workspace to one on a server; without `remote` a workspace of
+    /// the same name is created there.
+    pub async fn link(
+        &self,
+        session: &Arc<Session>,
+        connection: &str,
+        remote: Option<&str>,
+    ) -> Result<Value, ApiError> {
+        let server = self.server(connection)?;
+        let target = match remote.map(str::trim).filter(|id| !id.is_empty()) {
+            Some(id) => server
+                .workspaces()
+                .await?
+                .into_iter()
+                .find(|w| w.id == id)
+                .ok_or_else(|| Error::not_found("the server has no such workspace"))?,
+            None => server.create_workspace(session.workspace().name()).await?,
+        };
+        let status = session.link_remote(connection, &target).await?;
+        self.notify(AppEvent::Workspaces);
+        Ok(status)
+    }
+
+    /// Create a local workspace for one on a server and start fetching it.
+    pub async fn clone_workspace(
+        &self,
+        connection: &str,
+        remote: &str,
+        parent: &str,
+    ) -> Result<WorkspaceInfo, ApiError> {
+        let server = self.server(connection)?;
+        let target: RemoteWorkspace = server
+            .workspaces()
+            .await?
+            .into_iter()
+            .find(|w| w.id == remote)
+            .ok_or_else(|| Error::not_found("the server has no such workspace"))?;
+        let created = self
+            .create_workspace(&target.name, Some(parent), false)
+            .await?;
+        let session = self.session(&created.id).await?;
+        session.link_remote(connection, &target).await?;
+        self.notify(AppEvent::Workspaces);
+        self.workspace_info(&created.id).await
     }
 }

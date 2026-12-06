@@ -5,9 +5,10 @@
 
 <div class="toasts" aria-live="polite">
   {#each toasts.items as toast (toast.id)}
-    <div class="toast toast-{toast.kind}" role={toast.kind === 'error' ? 'alert' : 'status'}>
+    <div class="toast" role={toast.kind === 'error' ? 'alert' : 'status'}>
+      <span class="dot dot-{toast.kind}" aria-hidden="true"></span>
       <span class="toast-text">{toast.message}</span>
-      <button class="icon-btn" aria-label="Dismiss" onclick={() => toasts.dismiss(toast.id)}>
+      <button class="dismiss" aria-label="Dismiss" onclick={() => toasts.dismiss(toast.id)}>
         <X size={14} aria-hidden="true" />
       </button>
     </div>
@@ -17,40 +18,71 @@
 <style>
   .toasts {
     position: fixed;
-    right: 16px;
-    bottom: 36px;
+    left: 50%;
+    bottom: 16px;
+    transform: translateX(-50%);
     z-index: 1000;
     display: flex;
     flex-direction: column;
+    align-items: center;
     gap: 8px;
-    max-width: min(380px, calc(100vw - 32px));
+    width: max-content;
+    max-width: min(560px, calc(100vw - 32px));
     pointer-events: none;
   }
 
   .toast {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 8px;
-    padding: 8px 8px 8px 12px;
+    max-width: 100%;
+    padding: 8px 6px 8px 12px;
     border-radius: var(--radius);
-    border: 1px solid var(--border-strong);
-    background: var(--bg-elev);
+    background: var(--bg-toast);
+    color: var(--text-toast);
+    font-size: 14px;
     box-shadow: var(--shadow);
     pointer-events: auto;
   }
 
-  .toast-error {
-    border-color: var(--danger);
+  .dot {
+    width: 7px;
+    height: 7px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--text-faint);
   }
 
-  .toast-ok {
-    border-color: var(--ok);
+  .dot-ok {
+    background: var(--ok);
+  }
+
+  .dot-error {
+    background: var(--danger);
   }
 
   .toast-text {
-    flex: 1;
     min-width: 0;
     overflow-wrap: anywhere;
-    padding-top: 2px;
+  }
+
+  .dismiss {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-toast);
+    opacity: 0.7;
+  }
+
+  .dismiss:hover {
+    opacity: 1;
+    background: var(--bg-hover);
   }
 </style>

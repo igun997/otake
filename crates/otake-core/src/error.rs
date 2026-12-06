@@ -26,6 +26,9 @@ impl Error {
     pub fn not_found(msg: impl Into<String>) -> Self {
         Error::NotFound(msg.into())
     }
+    pub fn conflict(msg: impl Into<String>) -> Self {
+        Error::Conflict(msg.into())
+    }
     pub fn unavailable(msg: impl Into<String>) -> Self {
         Error::Unavailable(msg.into())
     }

@@ -1,0 +1,389 @@
+//! What a workspace does with recordings beyond transcribing them: naming
+//! the speakers and writing the minutes of a meeting.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::kind::Kind;
+use crate::llm::LlmClient;
+use crate::media::Derived;
+use crate::minutes;
+use crate::remote::Server;
+use crate::session::{lock, Event, FileMeta, Session};
+use crate::workspace::Entry;
+use crate::{diarize, paths, Error, Result};
+
+/// How often a linked workspace asks its server how the minutes are doing.
+const REMOTE_POLL: Duration = Duration::from_secs(5);
+/// How long a transcript still in the making is waited for.
+const TRANSCRIPT_POLL: Duration = Duration::from_secs(3);
+const REMOTE_PATIENCE: Duration = Duration::from_secs(13 * 3600);
+/// A long recording on a slow machine takes hours to transcribe.
+const TRANSCRIPT_PATIENCE: Duration = Duration::from_secs(12 * 3600);
+
+/// Where the minutes of one recording stand.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MinutesState {
+    /// `none`, `running`, `done` or `failed`.
+    pub status: String,
+    /// What is being done while `running`.
+    #[serde(default)]
+    pub step: String,
+    /// Workspace path of the note once `done`.
+    pub note: Option<String>,
+    pub error: Option<String>,
+}
+
+impl MinutesState {
+    fn of(status: &str) -> MinutesState {
+        MinutesState {
+            status: status.to_owned(),
+            step: String::new(),
+            note: None,
+            error: None,
+        }
+    }
+
+    fn running(step: &str) -> MinutesState {
+        MinutesState {
+            step: step.to_owned(),
+            ..MinutesState::of("running")
+        }
+    }
+}
+
+/// The part of the server's file metadata a linked workspace reads.
+#[derive(Deserialize)]
+struct RemoteMeta {
+    minutes: Option<MinutesState>,
+}
+
+impl Session {
+    fn recording(&self, path: &str) -> Result<Entry> {
+        let path = paths::normalize_entry(path)?;
+        let index = self.index();
+        let entry = index
+            .entry(&path)
+            .ok_or_else(|| Error::not_found(format!("not found: {path}")))?;
+        if !matches!(entry.kind, Kind::Audio | Kind::Video) {
+            return Err(Error::invalid(format!(
+                "{path} is not an audio or video recording"
+            )));
+        }
+        Ok(entry.clone())
+    }
+
+    fn derived_of(&self, entry: &Entry) -> Option<Derived> {
+        self.sync
+            .cached_hash(entry)
+            .and_then(|hash| self.derived.get(&hash))
+    }
+
+    // ----- speakers ---------------------------------------------------
+
+    /// Name the speakers of a recording: `names` maps `S1`, `S2`, … to a
+    /// name, an empty name goes back to `Speaker N`. In a linked workspace
+    /// the server, which made the transcript, is told first.
+    pub async fn set_speakers(
+        &self,
+        path: &str,
+        names: &BTreeMap<String, String>,
+    ) -> Result<FileMeta> {
+        let entry = self.recording(path)?;
+        let mut derived = self
+            .derived_of(&entry)
+            .filter(|derived| !derived.speakers.is_empty())
+            .ok_or_else(|| {
+                Error::invalid(
+                    "this recording has no recognized speakers: turn on speaker recognition and process it again",
+                )
+            })?;
+        derived.names = diarize::updated_names(&derived.speakers, &derived.names, names)?;
+        if let Some((server, workspace)) = self.remote_target() {
+            server.set_speakers(&workspace, &entry.path, names).await?;
+        }
+        self.derived.put(&derived)?;
+        // The names are part of what is searched.
+        self.sync.forget_doc(&entry.path);
+        self.sync.request();
+        self.emit(Event::Meta {
+            path: entry.path.clone(),
+        });
+        self.meta(&entry.path)
+    }
+
+    // ----- minutes ----------------------------------------------------
+
+    /// Where the minutes note of a recording goes.
+    fn minutes_path(&self, recording: &str) -> Result<String> {
+        let folder = self.settings().minutes.folder;
+        let stem = paths::stem(paths::name(recording));
+        paths::normalize_entry(&paths::join(&folder, &format!("{stem} - Minutes.md")))
+    }
+
+    pub(crate) fn minutes_state(&self, entry: &Entry) -> Option<MinutesState> {
+        if !matches!(entry.kind, Kind::Audio | Kind::Video) {
+            return None;
+        }
+        if let Some(state) = lock(&self.minutes).get(&entry.path) {
+            // A note removed since is no longer "done".
+            let gone = state
+                .note
+                .as_ref()
+                .is_some_and(|note| !self.workspace.exists(note));
+            if !gone {
+                return Some(state.clone());
+            }
+        }
+        let note = self
+            .minutes_path(&entry.path)
+            .ok()
+            .filter(|note| self.workspace.exists(note));
+        Some(match note {
+            Some(note) => MinutesState {
+                note: Some(note),
+                ..MinutesState::of("done")
+            },
+            None => MinutesState::of("none"),
+        })
+    }
+
+    fn set_minutes(&self, path: &str, state: MinutesState) {
+        let mut states = lock(&self.minutes);
+        if states.get(path) == Some(&state) {
+            return;
+        }
+        states.insert(path.to_owned(), state);
+        drop(states);
+        self.emit(Event::Meta {
+            path: path.to_owned(),
+        });
+    }
+
+    /// Start writing the minutes in the background; `meta` tells how it goes.
+    pub fn start_minutes(self: &Arc<Self>, path: &str) -> Result<()> {
+        let entry = self.claim_minutes(path)?;
+        let session = self.clone();
+        tokio::spawn(async move {
+            let _ = session.run_minutes(entry).await;
+        });
+        Ok(())
+    }
+
+    /// Write the minutes of a recording and return the note's path.
+    pub async fn minutes(&self, path: &str) -> Result<String> {
+        let entry = self.claim_minutes(path)?;
+        self.run_minutes(entry).await
+    }
+
+    /// Check that minutes can be written for `path` and mark them running,
+    /// so that a second request for the same recording is refused.
+    fn claim_minutes(&self, path: &str) -> Result<Entry> {
+        let entry = self.recording(path)?;
+        if self.remote_target().is_none() && !self.settings().llm.effective().usable() {
+            return Err(Error::unavailable(
+                "writing minutes needs a chat model: set one in Settings, Models",
+            ));
+        }
+        let mut states = lock(&self.minutes);
+        if states
+            .get(&entry.path)
+            .is_some_and(|state| state.status == "running")
+        {
+            return Err(Error::conflict(
+                "the minutes of this recording are already being written",
+            ));
+        }
+        states.insert(entry.path.clone(), MinutesState::running("Starting"));
+        drop(states);
+        self.emit(Event::Meta {
+            path: entry.path.clone(),
+        });
+        Ok(entry)
+    }
+
+    async fn run_minutes(&self, entry: Entry) -> Result<String> {
+        let path = entry.path.clone();
+        let outcome = match self.remote_target() {
+            Some((server, workspace)) => self.minutes_on_server(&server, &workspace, &path).await,
+            None => self.write_minutes(&entry).await,
+        };
+        match &outcome {
+            Ok(note) => self.set_minutes(
+                &path,
+                MinutesState {
+                    note: Some(note.clone()),
+                    ..MinutesState::of("done")
+                },
+            ),
+            Err(e) => self.set_minutes(
+                &path,
+                MinutesState {
+                    error: Some(e.to_string()),
+                    ..MinutesState::of("failed")
+                },
+            ),
+        }
+        outcome
+    }
+
+    /// The transcript of a recording, made now when it does not exist yet.
+    async fn transcript(&self, entry: &Entry) -> Result<Derived> {
+        let step = |text: &str| self.set_minutes(&entry.path, MinutesState::running(text));
+        let started = tokio::time::Instant::now();
+        let mut asked = false;
+        loop {
+            if self.is_closed() {
+                return Err(Error::unavailable("the workspace was closed"));
+            }
+            if self.sync.job_status(&entry.path).is_none() {
+                match self.derived_of(entry) {
+                    Some(derived) if derived.text.is_some() => return Ok(derived),
+                    Some(derived) if asked => {
+                        return Err(Error::unavailable(format!(
+                            "the recording could not be transcribed: {}",
+                            derived.error.unwrap_or_default()
+                        )))
+                    }
+                    _ if started.elapsed() > TRANSCRIPT_PATIENCE => {
+                        return Err(Error::unavailable(
+                            "the recording was not transcribed in time",
+                        ))
+                    }
+                    // Through the queue, so it never runs twice at once.
+                    _ => self.sync.enqueue(&entry.path, true),
+                }
+                asked = true;
+            }
+            step("Transcribing the recording");
+            tokio::time::sleep(TRANSCRIPT_POLL).await;
+        }
+    }
+
+    async fn write_minutes(&self, entry: &Entry) -> Result<String> {
+        let llm = self.settings().llm.effective();
+        let client = LlmClient::new(&llm.base_url, &llm.api_key)?;
+        let derived = self.transcript(entry).await?;
+        let transcript = derived
+            .rendered()
+            .ok_or_else(|| Error::internal("the transcript is empty"))?;
+        let speakers = diarize::views(&derived.speakers, &derived.names);
+        let step = |text: &str| self.set_minutes(&entry.path, MinutesState::running(text));
+        // Without ffprobe the minutes go by the transcript's last timestamp.
+        let length_secs = crate::media::duration_secs(&self.workspace.abs(&entry.path)?)
+            .await
+            .ok()
+            .map(|seconds| seconds.round() as u64);
+        let request = minutes::Request {
+            transcript: &transcript,
+            recording: &entry.path,
+            recorded_ms: entry.mtime,
+            length_secs,
+            speakers: &speakers,
+            language: &llm.language,
+        };
+        let note = minutes::write(&client, &llm.model, &request, &step).await?;
+
+        let note_path = self.minutes_path(&entry.path)?;
+        let folder = paths::parent(&note_path);
+        if !folder.is_empty() {
+            self.workspace.create_dir(folder)?;
+        }
+        self.workspace.write_text(&note_path, &note)?;
+        self.rescan(vec![note_path.clone()]).await?;
+        Ok(note_path)
+    }
+
+    /// A linked workspace has the server write the minutes: it holds the
+    /// transcript and the model. The note arrives through the sync.
+    async fn minutes_on_server(
+        &self,
+        server: &Server,
+        workspace: &str,
+        path: &str,
+    ) -> Result<String> {
+        let step = |text: &str| self.set_minutes(path, MinutesState::running(text));
+        step("Sending the recording to the server");
+        self.remote_sync_now();
+        // The server can only write minutes of a recording it has.
+        let started = tokio::time::Instant::now();
+        loop {
+            match server.request_minutes(workspace, path).await {
+                Ok(()) => break,
+                Err(Error::NotFound(_)) if started.elapsed() < REMOTE_PATIENCE => {
+                    tokio::time::sleep(REMOTE_POLL).await;
+                }
+                // Already being written there: follow that one.
+                Err(Error::Conflict(_)) => break,
+                Err(e) => return Err(e),
+            }
+            if self.is_closed() {
+                return Err(Error::unavailable("the workspace was closed"));
+            }
+        }
+        loop {
+            tokio::time::sleep(REMOTE_POLL).await;
+            if self.is_closed() {
+                return Err(Error::unavailable("the workspace was closed"));
+            }
+            if started.elapsed() > REMOTE_PATIENCE {
+                return Err(Error::unavailable(
+                    "the server did not finish the minutes in time",
+                ));
+            }
+            let state = match remote_minutes(server, workspace, path).await {
+                Ok(state) => state,
+                // A network blip is not the end of the minutes.
+                Err(Error::Unavailable(_)) => continue,
+                Err(e) => return Err(e),
+            };
+            match state.status.as_str() {
+                "done" => {
+                    self.remote_sync_now();
+                    return state
+                        .note
+                        .ok_or_else(|| Error::internal("the server did not name the note"));
+                }
+                "failed" => {
+                    return Err(Error::unavailable(format!(
+                        "the server could not write the minutes: {}",
+                        state.error.unwrap_or_default()
+                    )))
+                }
+                _ if state.step.is_empty() => step("The server is writing the minutes"),
+                _ => step(&format!("On the server: {}", state.step)),
+            }
+        }
+    }
+}
+
+/// `GET meta` of a file on the server, for the state of its minutes.
+async fn remote_minutes(server: &Server, workspace: &str, path: &str) -> Result<MinutesState> {
+    let unreachable =
+        |e: reqwest::Error| Error::unavailable(format!("the server did not answer: {e}"));
+    let url = format!(
+        "{}/api/w/{workspace}/meta",
+        server.url.trim().trim_end_matches('/')
+    );
+    let response = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| Error::internal(e.to_string()))?
+        .get(url)
+        .query(&[("path", path)])
+        .bearer_auth(&server.token)
+        .send()
+        .await
+        .map_err(unreachable)?;
+    if !response.status().is_success() {
+        return Err(Error::unavailable(format!(
+            "the server answered {}",
+            response.status()
+        )));
+    }
+    let meta: RemoteMeta = response.json().await.map_err(unreachable)?;
+    Ok(meta.minutes.unwrap_or_else(|| MinutesState::of("none")))
+}

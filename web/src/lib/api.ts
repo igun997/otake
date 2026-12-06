@@ -1,19 +1,52 @@
 // Typed client for the Otake HTTP API (docs/api.md). The only module that calls fetch.
+// Workspace routes live under /api/w/{id}. The functions without an id use the workspace set
+// with setCurrentWorkspace, the one on screen.
 
-export type VaultInfo = { name: string; path: string };
-export type RecentVault = { name: string; path: string; last_opened: number; exists: boolean };
+export type Mode = 'desktop' | 'server';
+export type TokenRole = 'admin' | 'device';
+
+export type Token = { id: string; name: string; role: TokenRole; created: number; last_used: number | null };
+export type NewToken = Token & { token: string };
+
+export type WorkspaceInfo = {
+  id: string;
+  name: string;
+  path: string;
+  open: boolean;
+  exists: boolean;
+  last_opened: number;
+  remote: { connection: string; name: string } | null;
+};
 export type AppInfo = {
   version: string;
-  vault: VaultInfo | null;
-  recent: RecentVault[];
-  vault_locked: boolean;
-  home: string;
+  mode: Mode;
+  admin: boolean;
+  workspaces: WorkspaceInfo[];
+  home: string | null;
+  root: string | null;
 };
 
-export type FsDir = { name: string; path: string; is_vault: boolean };
+export type FsDir = { name: string; path: string; is_workspace: boolean };
 export type FsListing = { path: string; parent: string | null; dirs: FsDir[] };
 
+export type RequirementId = 'uteke' | 'ffmpeg' | 'whisper' | 'whisper_model' | 'diarization';
+export type RequirementStatus = 'ok' | 'missing' | 'outdated' | 'installing' | 'failed';
+export type WhisperModel = { name: string; size_mb: number; note: string; installed: boolean; selected: boolean };
+export type Requirement = {
+  id: RequirementId;
+  title: string;
+  purpose: string;
+  status: RequirementStatus;
+  detail: string;
+  installable: boolean;
+  hint: string;
+  progress: string | null;
+  models?: WhisperModel[];
+};
+
 export type MediaMode = 'reference' | 'advanced';
+export type SttMode = 'local' | 'remote' | 'chat';
+export type EndpointField = 'base_url' | 'api_key' | 'model';
 export type Settings = {
   setup_done: boolean;
   adapter: {
@@ -32,20 +65,34 @@ export type Settings = {
     video: MediaMode;
     pdf_text: boolean;
   };
+  stt: {
+    mode: SttMode;
+    language: string;
+    speakers: boolean;
+    vad: boolean;
+    local: { model: string };
+    remote: {
+      base_url: string;
+      api_key_set: boolean;
+      api_key?: string | null;
+      model: string;
+    };
+    /** Read only: `remote` fields the server's configuration fixes. */
+    overridden: EndpointField[];
+  };
   llm: {
-    /** Fields the server's environment fixes: read only, shown disabled, and PUT ignores them. */
-    overridden: ('base_url' | 'api_key' | 'model')[];
     base_url: string;
     api_key_set: boolean;
     api_key?: string | null;
     model: string;
-    audio_strategy: 'chat' | 'transcription';
-    transcription_model: string;
     video_strategy: 'frames' | 'video_url';
     video_frames: number;
     max_file_mb: number;
     language: string;
+    /** Read only: fields the server's configuration fixes. */
+    overridden: EndpointField[];
   };
+  minutes: { folder: string };
   daily: { folder: string; format: string };
   attachments: { folder: string };
 };
@@ -61,19 +108,8 @@ export type Status = {
     similar: boolean;
   };
   index: { total: number; indexed: number; pending: number; failed: number; running: boolean };
-  media: { queued: number; processing: string | null; failed: number };
+  media: { queued: number; processing: string | null; progress: number | null; failed: number };
   ffmpeg: boolean;
-};
-
-export type UtekeProbe = {
-  found: boolean;
-  path: string | null;
-  version: string | null;
-  ok: boolean;
-  min_version: string;
-  source: 'settings' | 'otake' | 'path' | null;
-  installable: boolean;
-  pinned_version: string;
 };
 
 export type Kind = 'folder' | 'note' | 'image' | 'pdf' | 'audio' | 'video' | 'other';
@@ -95,6 +131,15 @@ export type MediaState = {
   error: string | null;
   model: string | null;
   processed_at: number | null;
+  speakers: Speaker[] | null;
+};
+export type Speaker = { id: string; name: string; seconds: number };
+
+export type MinutesState = {
+  status: 'none' | 'running' | 'done' | 'failed';
+  step: string;
+  note: string | null;
+  error: string | null;
 };
 export type FileMeta = {
   path: string;
@@ -107,6 +152,7 @@ export type FileMeta = {
   links: Link[];
   backlinks: Backlink[];
   media: MediaState | null;
+  minutes: MinutesState | null;
 };
 
 export type NoteResponse = { path: string; content: string; mtime: number; meta: FileMeta };
@@ -125,7 +171,26 @@ export type GraphResponse = { nodes: GraphNode[]; edges: GraphEdge[] };
 export type LlmTest = { ok: boolean; model: string; message: string };
 export type DailyResponse = { path: string; created: boolean };
 
-export type SessionInfo = { authenticated: boolean; version: string };
+export type Connection = { id: string; name: string; url: string };
+export type RemoteWorkspace = { id: string; name: string };
+export type RemoteStatus = {
+  linked: boolean;
+  connection: Connection | null;
+  workspace: RemoteWorkspace | null;
+  state: 'idle' | 'syncing' | 'offline' | 'error';
+  message: string;
+  last_sync: number | null;
+  pending: number;
+  conflicts: string[];
+};
+
+export type McpInfo = {
+  http_url: string;
+  stdio: { command: string; args: string[] };
+  tools: { name: string; description: string }[];
+};
+
+export type SessionInfo = { authenticated: boolean; admin: boolean; mode: Mode; version: string };
 
 export class ApiError extends Error {
   readonly status: number;
@@ -144,6 +209,18 @@ let unauthorizedHandler: (() => void) | null = null;
 /** Called once when any authenticated route answers 401. */
 export function onUnauthorized(handler: () => void): void {
   unauthorizedHandler = handler;
+}
+
+let currentWorkspace: string | null = null;
+
+/** Sets the workspace that the id-less calls below address. */
+export function setCurrentWorkspace(id: string | null): void {
+  currentWorkspace = id;
+}
+
+function wsUrl(suffix: string, id: string | null = currentWorkspace): string {
+  if (id === null) throw new Error('No workspace is open.');
+  return `/api/w/${id}${suffix}`;
 }
 
 type RequestOptions = {
@@ -202,62 +279,88 @@ function qs(params: Record<string, string | number | boolean | undefined | null>
 }
 
 export const api = {
-  eventsUrl: '/api/events',
-
   // Session and app
   session: () => request<SessionInfo>('/api/session'),
   login: (token: string) => request<void>('/api/login', { json: { token }, expectAuth: true }),
   logout: () => request<void>('/api/logout', { method: 'POST' }),
   app: () => request<AppInfo>('/api/app'),
   fs: (path?: string) => request<FsListing>(`/api/fs${qs({ path })}`),
-  createVault: (parent: string, name: string) =>
-    request<VaultInfo>('/api/vault/create', { json: { parent, name } }),
-  openVault: (path: string) => request<VaultInfo>('/api/vault/open', { json: { path } }),
-  closeVault: () => request<void>('/api/vault/close', { method: 'POST' }),
-  removeRecent: (path: string) => request<void>(`/api/recent${qs({ path })}`, { method: 'DELETE' }),
+  mcpInfo: () => request<McpInfo>('/api/mcp'),
+
+  // Workspaces (the registry)
+  createWorkspace: (name: string, parent?: string) =>
+    request<WorkspaceInfo>('/api/workspaces', { json: { name, parent } }),
+  openWorkspacePath: (path: string) => request<WorkspaceInfo>('/api/workspaces/open', { json: { path } }),
+  closeWorkspace: (id: string) => request<void>(wsUrl('/close', id), { method: 'POST' }),
+  forgetWorkspace: (id: string) => request<void>(`/api/workspaces/${id}`, { method: 'DELETE' }),
+
+  // Requirements
+  requirements: () => request<Requirement[]>('/api/requirements'),
+  installRequirement: (id: RequirementId, model?: string) =>
+    request<void>(`/api/requirements/${id}/install`, { json: model === undefined ? {} : { model } }),
+
+  // Access tokens (server mode)
+  tokens: () => request<Token[]>('/api/tokens'),
+  createToken: (name: string, role: TokenRole) => request<NewToken>('/api/tokens', { json: { name, role } }),
+  deleteToken: (id: string) => request<void>(`/api/tokens/${id}`, { method: 'DELETE' }),
+
+  // Servers this instance can sync with
+  connections: () => request<Connection[]>('/api/connections'),
+  addConnection: (url: string, token: string, name?: string) =>
+    request<Connection>('/api/connections', { json: { url, token, name } }),
+  removeConnection: (id: string) => request<void>(`/api/connections/${id}`, { method: 'DELETE' }),
+  remoteWorkspaces: (connection: string) => request<RemoteWorkspace[]>(`/api/connections/${connection}/workspaces`),
+  cloneWorkspace: (connection: string, workspace: string, parent: string) =>
+    request<WorkspaceInfo>(`/api/connections/${connection}/clone`, { json: { workspace, parent } }),
 
   // Settings
-  settings: () => request<Settings>('/api/settings'),
-  saveSettings: (settings: Settings) => request<Settings>('/api/settings', { method: 'PUT', json: settings }),
+  settings: () => request<Settings>(wsUrl('/settings')),
+  saveSettings: (settings: Settings) => request<Settings>(wsUrl('/settings'), { method: 'PUT', json: settings }),
   testLlm: (body?: { base_url?: string; api_key?: string; model?: string }) =>
-    request<LlmTest>('/api/llm/test', { json: body ?? {} }),
+    request<LlmTest>(wsUrl('/llm/test'), { json: body ?? {} }),
 
-  // Status and adapter
-  status: () => request<Status>('/api/status'),
-  utekeProbe: () => request<UtekeProbe>('/api/adapter/uteke/probe'),
-  utekeInstall: () => request<UtekeProbe>('/api/adapter/uteke/install', { method: 'POST' }),
-  reindex: (full: boolean) => request<void>('/api/reindex', { json: { full } }),
+  // Status and link to a server
+  status: () => request<Status>(wsUrl('/status')),
+  reindex: (full: boolean) => request<void>(wsUrl('/reindex'), { json: { full } }),
+  remote: () => request<RemoteStatus>(wsUrl('/remote')),
+  linkRemote: (connection: string, workspace?: string) =>
+    request<RemoteStatus>(wsUrl('/remote'), { method: 'PUT', json: { connection, workspace } }),
+  unlinkRemote: () => request<void>(wsUrl('/remote'), { method: 'DELETE' }),
+  syncRemote: () => request<void>(wsUrl('/remote/sync'), { method: 'POST' }),
 
   // Files
-  tree: () => request<{ name: string; entries: Entry[] }>('/api/tree'),
-  note: (path: string) => request<NoteResponse>(`/api/note${qs({ path })}`),
+  tree: () => request<{ name: string; entries: Entry[] }>(wsUrl('/tree')),
+  note: (path: string) => request<NoteResponse>(wsUrl(`/note${qs({ path })}`)),
   saveNote: (path: string, content: string, baseMtime?: number) =>
-    request<SavedNote>(`/api/note${qs({ path })}`, {
+    request<SavedNote>(wsUrl(`/note${qs({ path })}`), {
       method: 'PUT',
       json: baseMtime === undefined ? { content } : { content, base_mtime: baseMtime },
     }),
   createNote: (path: string, content?: string) =>
-    request<Entry>('/api/note', { json: content === undefined ? { path } : { path, content } }),
-  createFolder: (path: string) => request<Entry>('/api/folder', { json: { path } }),
-  move: (from: string, to: string) => request<MoveResult>('/api/move', { json: { from, to } }),
-  deleteEntry: (path: string) => request<void>(`/api/entry${qs({ path })}`, { method: 'DELETE' }),
+    request<Entry>(wsUrl('/note'), { json: content === undefined ? { path } : { path, content } }),
+  createFolder: (path: string) => request<Entry>(wsUrl('/folder'), { json: { path } }),
+  move: (from: string, to: string) => request<MoveResult>(wsUrl('/move'), { json: { from, to } }),
+  deleteEntry: (path: string) => request<void>(wsUrl(`/entry${qs({ path })}`), { method: 'DELETE' }),
   upload: (file: File, opts: { dir?: string; name?: string } = {}) =>
-    request<Entry>(`/api/upload${qs({ dir: opts.dir, name: opts.name ?? file.name })}`, {
+    request<Entry>(wsUrl(`/upload${qs({ dir: opts.dir, name: opts.name ?? file.name })}`), {
       raw: file,
       rawType: file.type || 'application/octet-stream',
     }),
-  rawUrl: (path: string) => `/api/raw${qs({ path })}`,
-  meta: (path: string) => request<FileMeta>(`/api/meta${qs({ path })}`),
+  rawUrl: (path: string): string => wsUrl(`/raw${qs({ path })}`),
+  meta: (path: string) => request<FileMeta>(wsUrl(`/meta${qs({ path })}`)),
   resolve: (from: string, links: string[]) =>
-    request<ResolveResponse>('/api/resolve', { json: { from, links } }),
-  processMedia: (path: string) => request<void>('/api/media/process', { json: { path } }),
-  daily: () => request<DailyResponse>('/api/daily', { method: 'POST' }),
+    request<ResolveResponse>(wsUrl('/resolve'), { json: { from, links } }),
+  processMedia: (path: string) => request<void>(wsUrl('/media/process'), { json: { path } }),
+  setSpeakers: (path: string, names: Record<string, string>) =>
+    request<FileMeta>(wsUrl(`/speakers${qs({ path })}`), { method: 'PUT', json: { names } }),
+  minutes: (path: string) => request<void>(wsUrl('/minutes'), { json: { path } }),
+  daily: () => request<DailyResponse>(wsUrl('/daily'), { method: 'POST' }),
 
   // Knowledge
   search: (q: string, mode: SearchMode, limit = 20) =>
-    request<SearchResponse>(`/api/search${qs({ q, mode, limit })}`),
-  similar: (path: string, limit = 8) => request<{ hits: Hit[] }>(`/api/similar${qs({ path, limit })}`),
-  tags: () => request<TagCount[]>('/api/tags'),
-  tag: (name: string) => request<TagNote[]>(`/api/tag${qs({ name })}`),
-  graph: () => request<GraphResponse>('/api/graph'),
+    request<SearchResponse>(wsUrl(`/search${qs({ q, mode, limit })}`)),
+  similar: (path: string, limit = 8) => request<{ hits: Hit[] }>(wsUrl(`/similar${qs({ path, limit })}`)),
+  tags: () => request<TagCount[]>(wsUrl('/tags')),
+  tag: (name: string) => request<TagNote[]>(wsUrl(`/tag${qs({ name })}`)),
+  graph: () => request<GraphResponse>(wsUrl('/graph')),
 };

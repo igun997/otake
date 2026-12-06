@@ -2,18 +2,26 @@
 
 # Otake
 
-An Obsidian-like knowledge base in one Rust binary. Your vault is a folder of Markdown notes
-and attachments; Otake gives it an editor, links, a graph and search, and hands the
-"understanding" (indexing, search by meaning, similar notes) to a pluggable knowledge engine.
-The default engine is [uteke](https://github.com/codecoradev/uteke).
+A knowledge base in one Rust binary: plain Markdown files underneath, the calm look of Notion on
+top. Your workspace is a folder of Markdown notes and attachments; Otake gives it an editor,
+links, a graph and search, and hands the "understanding" (indexing, search by meaning, similar
+notes) to a pluggable knowledge engine. The default engine is
+[uteke](https://github.com/codecoradev/uteke).
 
 - **Notes**: Markdown, `[[wikilinks]]`, embeds, backlinks, tags, outline, graph, daily notes,
-  quick switcher, command palette.
+  quick switcher, command palette, Mermaid diagrams.
+- **Several workspaces at once**: each folder is a workspace with its own engine; switch
+  between them without closing any.
 - **Every file is indexed**: notes, PDF text, and images, audio and video either by reference
   (name and the notes that embed them) or, per kind, through a multimodal model
   (OpenAI-compatible API) whose description or transcript becomes searchable.
-- **Headless**: the same binary serves one vault over HTTP for remote use; the web UI and the
-  [API](docs/api.md) are the same in both modes.
+- **Meetings**: recordings are transcribed on your own machine (whisper.cpp, Silero VAD), the
+  voices are told apart (sherpa-onnx), and one click writes structured minutes with decisions,
+  action items and process diagrams, in the language of the meeting.
+- **Server and sync**: `otake serve` is the same app headless, behind access tokens; a desktop
+  workspace links to a server workspace and files flow both ways, live.
+- **Agents**: an [MCP](docs/api.md#mcp) server over HTTP and stdio, and the same
+  [HTTP API](docs/api.md) the UI uses.
 
 ![Otake: a note in reading view with outline, links, backlinks and similar notes](docs/screenshots/03-reading-view.png)
 
@@ -21,7 +29,7 @@ The default engine is [uteke](https://github.com/codecoradev/uteke).
 
 Linux desktop: download `Otake-<version>-x86_64.AppImage`, make it executable and run it. It
 opens the app in a window of its own and stops when that window is closed. The same file is
-the command line: `./Otake-*.AppImage serve --vault ~/Notes`. The published build needs glibc
+the command line: `./Otake-*.AppImage serve`. The published build needs glibc
 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40).
 
 Anywhere else, or on a server: the `otake` binary from the tarball, or build it (below).
@@ -29,44 +37,91 @@ Anywhere else, or on a server: the `otake` binary from the tarball, or build it 
 ## Run
 
 ```bash
-otake                                   # desktop: the vault picker in an app window
-otake --vault ~/Notes                   # desktop, straight into a vault
+otake                                   # desktop: the app window, with the workspaces last open
+otake --workspace ~/Notes               # desktop, with this folder registered and open
 otake --browser                         # desktop, in a tab of the default browser instead
-otake serve --vault ~/Notes --host 0.0.0.0 --port 7878 --token "$OTAKE_TOKEN"   # headless
-otake uteke status                      # which uteke-serve would be used
-otake uteke install                     # download the pinned uteke release
+otake doctor                            # what this machine has of what Otake needs
 ```
 
 The desktop window is the app mode of an installed Chrome, Chromium, Brave, Edge or Vivaldi
 (`OTAKE_BROWSER` picks another one), with a browser profile of its own in Otake's data
 directory. Without such a browser, or with `--browser`, the UI opens in the default browser
-and the server runs until it is stopped (Ctrl+C).
+and the server runs until it is stopped (Ctrl+C). One Otake runs per user: a second start
+opens another window on the first.
 
-The first run of a vault asks which engine to use and how media is indexed. With managed
-uteke, Otake starts its own `uteke-serve` for the vault; if none is installed (or it is older
-than 0.24.0) the setup offers to download it. The first start of uteke downloads its embedding
-model (about 200 MB, once).
+The first run of a workspace shows what is installed and what is missing (the knowledge
+engine, ffmpeg, whisper.cpp and its model, speaker recognition), installs what it can at a
+click, and asks which engine to use and how media is indexed. With managed uteke, Otake starts
+its own `uteke-serve` per workspace. The first start of uteke downloads its embedding model
+(about 200 MB, once).
 
-Headless: `GET /api/search?q=...` with `Authorization: Bearer <token>`, or open the address in
-a browser and enter the token. Without `--token` one is generated and printed.
+### Server
 
-`OTAKE_LLM_BASE_URL`, `OTAKE_LLM_API_KEY`, `OTAKE_LLM_MODEL` configure the model without
-writing a key to disk; set the URL together with the key, because a key is only ever sent to
-the endpoint it was configured with. ffmpeg and ffprobe on `PATH` are needed for video frames
-and for converting audio and image formats.
+```bash
+otake server init                       # asks: workspace root, address, admin token,
+                                        # requirements to install, speech to text, chat model
+otake serve                             # refuses to start without an admin token
+otake server token add laptop           # a device token: UI, MCP and sync, no administration
+otake server token list | revoke <name>
+```
+
+`otake server init --yes` takes every default without asking (`--root`, `--host`, `--port`,
+`--token`, `--whisper-model`, `--no-whisper` choose). Only hashes of tokens are stored. There
+is no TLS built in: put a reverse proxy in front on a network you do not trust.
+
+To work on a server's workspace from the desktop: Settings, Connect, add the server with a
+device token, then link a workspace to it or clone one from it. Both sides keep working
+offline; a file changed on both sides is kept twice, the server's version as
+`Name (conflict <server> <date> <time>).md`. While linked, recordings are transcribed and
+minutes are written by the server.
+
+### Speech to text and minutes
+
+```bash
+otake whisper install --model large-v3-turbo   # build whisper.cpp, fetch the model and Silero VAD
+otake speakers install                         # sherpa-onnx and its models (about 460 MB to fetch)
+```
+
+Speech to text is local (whisper.cpp), a remote OpenAI-compatible `/audio/transcriptions`
+endpoint of its own, or the multimodal chat model. Local speech to text is slow without a
+GPU: budget one to two times the length of the recording for `large-v3-turbo` on a server CPU,
+and less for `small`. `OTAKE_WHISPER_THREADS` overrides the number of threads.
+
+Speakers are told apart by voice and numbered (`Speaker 1`, …); name them in the file's side
+panel and the transcript, search and later minutes use the names. A voice is recognized within
+one recording, not across recordings.
+
+### Agents (MCP)
+
+```bash
+otake mcp                                        # stdio, the Otake on this machine
+otake mcp --url https://otake.example --token …  # stdio, bridged to a server
+```
+
+or point an MCP client at `POST <address>/mcp` with `Authorization: Bearer <token>`. Settings,
+Connect shows the exact configuration. Tools: `list_workspaces`, `search`, `read`, `list`,
+`write_note`, `append_note`, `move`, `delete`, `tags`, `similar`, `daily_note`,
+`create_minutes`.
+
+### Models
+
+`OTAKE_LLM_BASE_URL`, `OTAKE_LLM_API_KEY`, `OTAKE_LLM_MODEL` (and `OTAKE_STT_*` for a remote
+speech-to-text endpoint) configure the models for every workspace without writing a key to
+disk; set the URL together with the key, because a key is only ever sent to the endpoint it
+was configured with. ffmpeg and ffprobe on `PATH` are needed for audio, video frames and for
+converting image formats.
 
 ## Screenshots
 
 | | |
 |---|---|
-| ![Vault picker](docs/screenshots/01-vault-picker.png) Vault picker | ![First-run setup](docs/screenshots/02-setup-engine.png) First-run setup: engine |
-| ![Editor](docs/screenshots/04-editor-autocomplete.png) Editing with `[[` completion | ![Graph](docs/screenshots/08-graph.png) Graph of notes and attachments |
-| ![Image](docs/screenshots/05-image-ai.png) An image, described and read by the model | ![Video](docs/screenshots/06-video-ai.png) A video: key frames and transcript |
-| ![PDF](docs/screenshots/07-pdf.png) PDF with its extracted text | ![Search](docs/screenshots/09-search-semantic.png) Search by meaning, across languages and media |
-| ![Quick switcher](docs/screenshots/10-quick-switcher.png) Quick switcher | ![Command palette](docs/screenshots/11-command-palette.png) Command palette |
-| ![Settings](docs/screenshots/12-settings.png) Settings | ![Light theme](docs/screenshots/13-light-theme.png) Light theme |
-
-The start-up splash: ![Splash](docs/screenshots/00-splash.gif)
+| ![Workspace picker](docs/screenshots/01-workspace-picker.png) First start: create, open or clone a workspace | ![First-run setup](docs/screenshots/02-setup-requirements.png) First-run setup: what is installed, what is missing |
+| ![Editor](docs/screenshots/04-editor-autocomplete.png) Editing with `[[` completion | ![Diagrams](docs/screenshots/05-diagrams.png) Tables and Mermaid diagrams |
+| ![Graph](docs/screenshots/06-graph.png) Graph of notes | ![Search](docs/screenshots/07-search.png) Search by meaning |
+| ![Command palette](docs/screenshots/08-command-palette.png) Command palette | ![Workspaces](docs/screenshots/09-workspaces.png) Several workspaces open at once |
+| ![Recording](docs/screenshots/14-recording.png) A recording: transcript, summary, minutes at a click | ![Minutes](docs/screenshots/15-minutes.png) Meeting minutes: decisions, action items, risks |
+| ![Speech settings](docs/screenshots/10-settings-speech.png) Speech to text on this computer | ![MCP](docs/screenshots/11-settings-mcp.png) Connecting AI agents (MCP) |
+| ![Sync](docs/screenshots/13-settings-sync.png) A workspace linked to a server | ![Dark](docs/screenshots/12-dark.png) Dark appearance |
 
 ## Build
 
@@ -91,9 +146,9 @@ running `otake` on :7878).
 
 | Path | What |
 |---|---|
-| `crates/otake-core` | Vault, link index, adapter contract, media pipeline, session |
+| `crates/otake-core` | Workspace, link index, adapter contract, media pipeline, whisper and speaker recognition, minutes, sync, session |
 | `crates/otake-uteke` | uteke adapter (managed process or external server) |
-| `crates/otake` | CLI, HTTP API, embedded UI |
+| `crates/otake` | CLI, HTTP API, MCP server, tokens and instance configuration, embedded UI |
 | `web` | The UI (Svelte 5, CodeMirror 6) |
 | `docs` | [API](docs/api.md), [architecture](docs/architecture.md), [research](docs/research.md) |
 | `assets/brand` | The mark, the app icon and its PNG sizes; `logo-variants.png` shows the six candidates the mark was picked from |

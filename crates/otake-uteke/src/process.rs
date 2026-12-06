@@ -1,5 +1,5 @@
-//! A `uteke-serve` child process that belongs to one vault: its own store
-//! (`<vault>/.otake/uteke`), a loopback port and a token nobody else knows.
+//! A `uteke-serve` child process that belongs to one workspace: its own store
+//! (`<workspace>/.otake/uteke`), a loopback port and a token nobody else knows.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -24,7 +24,7 @@ fn free_port() -> Result<u16> {
 }
 
 /// uteke keeps its embedding model (about 200 MB) under `$UTEKE_HOME/models`.
-/// Point every vault's store at one shared folder so it is downloaded once.
+/// Point every workspace's store at one shared folder so it is downloaded once.
 #[cfg(unix)]
 fn share_models(home: &Path) {
     let Some(shared) = dirs::data_dir().map(|d| d.join("otake").join("uteke-models")) else {

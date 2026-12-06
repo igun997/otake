@@ -2,7 +2,7 @@
   import { api, type Kind } from '../api';
   import AiPanel from '../panels/AiPanel.svelte';
   import { meta } from '../stores/meta.svelte';
-  import { vault } from '../stores/vault.svelte';
+  import { workspace } from '../stores/workspace.svelte';
   import ViewHeader from './ViewHeader.svelte';
   import { basename, formatBytes } from '../util';
 
@@ -21,7 +21,7 @@
     video: 'Video',
     other: 'File',
   };
-  const size = $derived(vault.entry(path)?.size);
+  const size = $derived(workspace.entry(path)?.size);
 </script>
 
 <div class="media">
@@ -58,7 +58,7 @@
     </div>
 
     <aside class="side" aria-label="File details">
-      <AiPanel {path} {kind} media={data?.media ?? null} />
+      <AiPanel {path} {kind} media={data?.media ?? null} minutes={data?.minutes ?? null} />
     </aside>
   </div>
 </div>
@@ -96,7 +96,7 @@
 
   .image-stage img {
     display: block;
-    border-radius: var(--radius);
+    border-radius: 2px;
   }
 
   .image-stage img.fit {
@@ -136,10 +136,10 @@
   }
 
   .side {
-    width: 320px;
+    width: var(--right-w);
     flex: none;
     overflow: auto;
     border-left: 1px solid var(--border);
-    background: var(--bg-sidebar);
+    background: var(--bg);
   }
 </style>

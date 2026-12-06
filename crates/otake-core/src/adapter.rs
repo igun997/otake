@@ -1,6 +1,6 @@
 //! The knowledge adapter contract.
 //!
-//! Otake sends every file of the vault to the adapter as one text document
+//! Otake sends every file of the workspace to the adapter as one text document
 //! and asks it to search. How documents are stored, chunked, embedded or
 //! ranked is the adapter's business; Otake only needs ids back.
 
@@ -15,10 +15,10 @@ use crate::kind::Kind;
 use crate::settings::AdapterSettings;
 use crate::{search, Error, Result};
 
-/// One vault file as the adapter sees it.
+/// One workspace file as the adapter sees it.
 #[derive(Debug, Clone)]
 pub struct IndexDocument {
-    /// The vault path; stable until the file is moved.
+    /// The workspace path; stable until the file is moved.
     pub id: String,
     pub title: String,
     pub kind: Kind,
@@ -105,7 +105,7 @@ pub trait KnowledgeAdapter: Send + Sync {
     async fn upsert(&self, doc: &IndexDocument) -> Result<()>;
     /// Remove a document; removing one that is not there is not an error.
     async fn remove(&self, id: &str) -> Result<()>;
-    /// Remove every document of this vault.
+    /// Remove every document of this workspace.
     async fn clear(&self) -> Result<()>;
     async fn search(&self, query: &str, mode: SearchMode, limit: usize) -> Result<Vec<SearchHit>>;
     /// Documents close to a stored one, best first, without the document itself.
@@ -114,11 +114,11 @@ pub trait KnowledgeAdapter: Send + Sync {
     async fn shutdown(&self) {}
 }
 
-/// What an adapter may need from the vault it serves.
+/// What an adapter may need from the workspace it serves.
 #[derive(Debug, Clone)]
 pub struct AdapterContext {
-    pub vault_id: String,
-    /// `<vault>/.otake`: an adapter keeps its own files in a subfolder.
+    pub workspace_id: String,
+    /// `<workspace>/.otake`: an adapter keeps its own files in a subfolder.
     pub data_dir: PathBuf,
 }
 

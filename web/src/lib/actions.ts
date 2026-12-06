@@ -1,5 +1,5 @@
 // Workspace operations shared by the tree, the palette, the ribbon, the editor and the views.
-import { api } from './api';
+import { api, type WorkspaceInfo } from './api';
 import { docs } from './stores/docs.svelte';
 import { meta } from './stores/meta.svelte';
 import { prompts } from './stores/prompts.svelte';
@@ -7,7 +7,7 @@ import { session } from './stores/session.svelte';
 import { tabs } from './stores/tabs.svelte';
 import { toasts } from './stores/toasts.svelte';
 import { ui } from './stores/ui.svelte';
-import { vault } from './stores/vault.svelte';
+import { workspace } from './stores/workspace.svelte';
 import { basename, dirname, errorMessage, isWithin, joinPath, nextUntitled } from './util';
 
 /** Returns a message when `name` cannot be a single file or folder name, else null. */
@@ -20,12 +20,12 @@ export function invalidName(name: string): string | null {
 
 /** Opens a file in a tab (folders are only revealed in the tree). */
 export function openPath(path: string): void {
-  const entry = vault.entry(path);
+  const entry = workspace.entry(path);
   if (!entry) {
     toasts.show('That file no longer exists.', 'error');
     return;
   }
-  vault.revealPath(path);
+  workspace.revealPath(path);
   tabs.openFile(path, entry.kind);
 }
 
@@ -37,8 +37,8 @@ export function openGraph(): void {
 export async function createNoteAt(path: string, rename: boolean): Promise<void> {
   try {
     await api.createNote(path, '');
-    await vault.loadTree();
-    vault.revealPath(path);
+    await workspace.loadTree();
+    workspace.revealPath(path);
     ui.setMode('edit');
     tabs.openFile(path, 'note');
     if (rename) ui.pendingRename = path;
@@ -50,7 +50,7 @@ export async function createNoteAt(path: string, rename: boolean): Promise<void>
 
 /** "New note" in a folder: Untitled.md, Untitled 1.md, ... opened with the title in rename mode. */
 export function createNote(dir: string): Promise<void> {
-  const name = nextUntitled(vault.entries, dir, 'Untitled', '.md');
+  const name = nextUntitled(workspace.entries, dir, 'Untitled', '.md');
   return createNoteAt(joinPath(dir, name), true);
 }
 
@@ -66,9 +66,9 @@ export async function createFolder(dir: string): Promise<void> {
   const path = joinPath(dir, trimmed);
   try {
     await api.createFolder(path);
-    await vault.loadTree();
-    vault.expanded.add(path);
-    vault.revealPath(path);
+    await workspace.loadTree();
+    workspace.expanded.add(path);
+    workspace.revealPath(path);
   } catch (err) {
     toasts.error(err);
   }
@@ -76,7 +76,7 @@ export async function createFolder(dir: string): Promise<void> {
 
 /** Renames a file or folder in place. A note keeps its ".md" extension when the user omits it. */
 export function renameEntry(path: string, newName: string): Promise<boolean> {
-  const entry = vault.entry(path);
+  const entry = workspace.entry(path);
   if (!entry) return Promise.resolve(false);
   let name = newName.trim();
   if (entry.kind === 'note' && name && !name.toLowerCase().endsWith('.md')) name += '.md';
@@ -107,7 +107,7 @@ export async function moveTo(from: string, to: string): Promise<boolean> {
     const result = await api.move(from, to);
     docs.discardUnder(from);
     tabs.renamePath(from, to);
-    await vault.loadTree();
+    await workspace.loadTree();
     if (ui.pendingRename === from) ui.pendingRename = null;
     if (result.updated_notes > 0) {
       toasts.show(`Updated links in ${result.updated_notes} note${result.updated_notes === 1 ? '' : 's'}.`, 'ok');
@@ -121,12 +121,12 @@ export async function moveTo(from: string, to: string): Promise<boolean> {
 }
 
 export async function deleteEntry(path: string): Promise<void> {
-  const entry = vault.entry(path);
+  const entry = workspace.entry(path);
   if (!entry) return;
   const isFolder = entry.kind === 'folder';
   const ok = await prompts.confirm({
     title: isFolder ? 'Delete folder?' : 'Delete file?',
-    message: `"${entry.name}"${isFolder ? ' and everything in it' : ''} will be moved to the vault's trash.`,
+    message: `"${entry.name}"${isFolder ? ' and everything in it' : ''} will be moved to the workspace trash.`,
     okLabel: 'Delete',
     danger: true,
   });
@@ -136,19 +136,24 @@ export async function deleteEntry(path: string): Promise<void> {
     await api.deleteEntry(path);
     docs.discardUnder(path);
     tabs.removePath(path);
-    await vault.loadTree();
+    await workspace.loadTree();
   } catch (err) {
     toasts.error(err);
   }
 }
 
-export async function copyPath(path: string): Promise<void> {
+/** Copies `text` to the clipboard and confirms with `done`. */
+export async function copyText(text: string, done: string): Promise<void> {
   try {
-    await navigator.clipboard.writeText(path);
-    toasts.show('Path copied.', 'ok');
+    await navigator.clipboard.writeText(text);
+    toasts.show(done, 'ok');
   } catch (err) {
     toasts.show(errorMessage(err), 'error');
   }
+}
+
+export function copyPath(path: string): Promise<void> {
+  return copyText(path, 'Path copied.');
 }
 
 /** Uploads files into `dir` (the attachments folder when omitted). Returns the stored entries' names. */
@@ -162,14 +167,14 @@ export async function uploadFiles(files: File[], dir?: string): Promise<string[]
       toasts.error(err);
     }
   }
-  if (names.length > 0) await vault.loadTree();
+  if (names.length > 0) await workspace.loadTree();
   return names;
 }
 
 export async function openDaily(): Promise<void> {
   try {
     const daily = await api.daily();
-    await vault.loadTree();
+    await workspace.loadTree();
     if (daily.created) {
       ui.setMode('edit');
       ui.editorFocusPath = daily.path;
@@ -223,23 +228,75 @@ async function scrollToHeading(path: string, heading: string): Promise<void> {
   else toasts.show(`No heading “${heading}” in this note.`);
 }
 
-/** Creates the note for an unresolved link target at the vault root (or opens it if it now exists). */
+/** Creates the note for an unresolved link target at the workspace root (or opens it if it now exists). */
 export async function createLinkedNote(target: string): Promise<void> {
   const base = target.split('#')[0]?.trim() ?? '';
   if (!base) return;
   const path = base.toLowerCase().endsWith('.md') ? base : `${base}.md`;
-  if (vault.entry(path)) {
+  if (workspace.entry(path)) {
     openPath(path);
     return;
   }
   await createNoteAt(path, false);
 }
 
-export async function switchVault(): Promise<void> {
+/** Registers a folder the desktop app's browser picked and shows it. */
+export async function openFolderAsWorkspace(path: string): Promise<boolean> {
+  try {
+    const info = await api.openWorkspacePath(path);
+    await session.openWorkspace(info.id);
+    return true;
+  } catch (err) {
+    toasts.error(err);
+    return false;
+  }
+}
+
+/** Creates a workspace (under `parent` on the desktop, under the server's root otherwise) and shows it. */
+export async function createWorkspace(name: string, parent?: string): Promise<boolean> {
+  try {
+    const info = await api.createWorkspace(name, parent);
+    await session.openWorkspace(info.id);
+    return true;
+  } catch (err) {
+    toasts.error(err);
+    return false;
+  }
+}
+
+/** Stops a workspace's engine and watcher. It stays registered and opens again on its next request. */
+export async function closeWorkspace(id: string): Promise<void> {
+  try {
+    await api.closeWorkspace(id);
+    await session.loadApp();
+  } catch (err) {
+    toasts.error(err);
+  }
+}
+
+/** Removes a workspace from this Otake. Its files stay where they are. */
+export async function forgetWorkspace(info: WorkspaceInfo): Promise<void> {
+  const ok = await prompts.confirm({
+    title: 'Forget workspace?',
+    message: `"${info.name}" is removed from this Otake. Its files stay where they are.`,
+    okLabel: 'Forget',
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await docs.flushAll();
-    await api.closeVault();
+    await api.forgetWorkspace(info.id);
     await session.loadApp();
+  } catch (err) {
+    toasts.error(err);
+  }
+}
+
+/** Asks the server to write the meeting minutes of a recording; the note appears in the tree when done. */
+export async function createMinutes(path: string): Promise<void> {
+  try {
+    await api.minutes(path);
+    toasts.show('Writing the meeting minutes…', 'ok');
   } catch (err) {
     toasts.error(err);
   }

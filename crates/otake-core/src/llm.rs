@@ -83,9 +83,11 @@ impl LlmClient {
                 "the model base URL must start with http:// or https://",
             ));
         }
+        // No total limit: an answer is read as it is generated, and a long
+        // one may take minutes. The limit is on silence.
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(600))
+            .read_timeout(Duration::from_secs(300))
             .build()
             .map_err(|e| Error::internal(e.to_string()))?;
         Ok(LlmClient {
@@ -104,7 +106,8 @@ impl LlmClient {
         }
     }
 
-    async fn send(request: reqwest::RequestBuilder) -> Result<Value, Failure> {
+    /// Send, and hand back the response once its status says success.
+    async fn open(request: reqwest::RequestBuilder) -> Result<reqwest::Response, Failure> {
         // A request that never connected can be sent again; one that timed
         // out already cost its full wait.
         let response = request.send().await.map_err(|e| Failure {
@@ -112,28 +115,78 @@ impl LlmClient {
             error: Error::unavailable(format!("model request failed: {e}")),
         })?;
         let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        let text = response.text().await.unwrap_or_default();
+        Err(Failure {
+            // Overload and gateway errors (Cloudflare's 52x included) pass.
+            transient: matches!(
+                status.as_u16(),
+                429 | 500 | 502 | 503 | 504 | 520..=524 | 529
+            ),
+            error: Error::unavailable(format!("model answered {status}: {}", api_error(&text))),
+        })
+    }
+
+    async fn body(response: reqwest::Response) -> Result<Value, Failure> {
         let text = response.text().await.map_err(|e| Failure {
             transient: false,
             error: Error::unavailable(format!("model answer could not be read: {e}")),
         })?;
-        if !status.is_success() {
-            return Err(Failure {
-                // Overload and gateway errors (Cloudflare's 52x included) pass.
-                transient: matches!(
-                    status.as_u16(),
-                    429 | 500 | 502 | 503 | 504 | 520..=524 | 529
-                ),
-                error: Error::unavailable(format!("model answered {status}: {}", api_error(&text))),
-            });
-        }
         serde_json::from_str(&text).map_err(|_| Failure {
             transient: false,
             error: Error::unavailable(format!("model answer is not JSON: {}", excerpt(&text))),
         })
     }
 
+    /// The text of a chat completion. It was asked for as a stream, because
+    /// a gateway in front of the model gives up on a connection that stays
+    /// silent while a long answer is written; a server that answers in one
+    /// piece anyway is read as before.
+    async fn chat_text(mut response: reqwest::Response) -> Result<String, Failure> {
+        let streamed = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("text/event-stream"));
+        if !streamed {
+            let answer = Self::body(response).await?;
+            return Ok(message_text(&answer["choices"][0]["message"]["content"]));
+        }
+        let mut text = String::new();
+        let mut pending: Vec<u8> = Vec::new();
+        loop {
+            let chunk = response.chunk().await.map_err(|e| Failure {
+                transient: true,
+                error: Error::unavailable(format!("the model's answer broke off: {e}")),
+            })?;
+            let Some(chunk) = chunk else {
+                return Ok(text);
+            };
+            pending.extend_from_slice(&chunk);
+            while let Some(end) = pending.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = pending.drain(..=end).collect();
+                match stream_line(&String::from_utf8_lossy(&line)) {
+                    StreamLine::Text(piece) => text.push_str(&piece),
+                    StreamLine::Done => return Ok(text),
+                    StreamLine::Error(message) => {
+                        return Err(Failure {
+                            transient: true,
+                            error: Error::unavailable(format!(
+                                "model answered an error: {message}"
+                            )),
+                        })
+                    }
+                    StreamLine::Other => {}
+                }
+            }
+        }
+    }
+
     /// One chat completion; returns the assistant's text. Transient failures
-    /// (gateway errors, an answer without text) are tried again.
+    /// (gateway errors, an answer that breaks off or has no text) are tried
+    /// again.
     pub async fn chat(&self, model: &str, system: &str, parts: &[Part]) -> Result<String> {
         if model.trim().is_empty() {
             return Err(Error::invalid("no model is configured"));
@@ -141,6 +194,7 @@ impl LlmClient {
         let content: Vec<Value> = parts.iter().map(Part::to_json).collect();
         let body = json!({
             "model": model,
+            "stream": true,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": content},
@@ -148,19 +202,18 @@ impl LlmClient {
         });
         let mut attempt = 1;
         loop {
-            let failure = match Self::send(self.request("/chat/completions").json(&body)).await {
-                Ok(answer) => {
-                    let text = message_text(&answer["choices"][0]["message"]["content"]);
-                    if !text.trim().is_empty() {
-                        return Ok(text.trim().to_string());
-                    }
-                    // Seen with routed models: a turn that ends in a tool call
-                    // or in nothing. The next attempt usually answers.
-                    Failure {
-                        transient: true,
-                        error: Error::unavailable("the model returned no text"),
-                    }
-                }
+            let answer = match Self::open(self.request("/chat/completions").json(&body)).await {
+                Ok(response) => Self::chat_text(response).await,
+                Err(failure) => Err(failure),
+            };
+            let failure = match answer {
+                Ok(text) if !text.trim().is_empty() => return Ok(text.trim().to_string()),
+                // Seen with routed models: a turn that ends in a tool call
+                // or in nothing. The next attempt usually answers.
+                Ok(_) => Failure {
+                    transient: true,
+                    error: Error::unavailable("the model returned no text"),
+                },
                 Err(failure) => failure,
             };
             if !failure.transient || attempt == CHAT_ATTEMPTS {
@@ -199,7 +252,8 @@ impl LlmClient {
         if language.len() == 2 {
             form = form.text("language", language.to_ascii_lowercase());
         }
-        let answer = Self::send(self.request("/audio/transcriptions").multipart(form)).await?;
+        let request = self.request("/audio/transcriptions").multipart(form);
+        let answer = Self::body(Self::open(request).await?).await?;
         let text = answer["text"]
             .as_str()
             .unwrap_or_default()
@@ -209,6 +263,35 @@ impl LlmClient {
             return Err(Error::unavailable("the transcription is empty"));
         }
         Ok(text)
+    }
+}
+
+/// One line of a streamed chat completion.
+#[derive(Debug, PartialEq)]
+enum StreamLine {
+    Text(String),
+    Done,
+    Error(String),
+    /// A comment, an event name, a keep-alive, a chunk without text.
+    Other,
+}
+
+fn stream_line(line: &str) -> StreamLine {
+    let Some(data) = line.trim().strip_prefix("data:").map(str::trim) else {
+        return StreamLine::Other;
+    };
+    if data == "[DONE]" {
+        return StreamLine::Done;
+    }
+    let Ok(chunk) = serde_json::from_str::<Value>(data) else {
+        return StreamLine::Other;
+    };
+    if !chunk["error"].is_null() {
+        return StreamLine::Error(api_error(data));
+    }
+    match message_text(&chunk["choices"][0]["delta"]["content"]) {
+        text if text.is_empty() => StreamLine::Other,
+        text => StreamLine::Text(text),
     }
 }
 
@@ -280,5 +363,23 @@ mod tests {
         );
         assert_eq!(api_error(r#"{"error":{"message":"bad key"}}"#), "bad key");
         assert_eq!(api_error("plain"), "plain");
+    }
+
+    #[test]
+    fn reads_the_lines_of_a_streamed_answer() {
+        let text = r#"data: {"choices":[{"delta":{"content":"Hal"}}]}"#;
+        assert_eq!(stream_line(text), StreamLine::Text("Hal".into()));
+        assert_eq!(stream_line("data: [DONE]\r\n"), StreamLine::Done);
+        // Role-only first chunk, keep-alive comment, blank separator.
+        assert_eq!(
+            stream_line(r#"data: {"choices":[{"delta":{"role":"assistant"}}]}"#),
+            StreamLine::Other
+        );
+        assert_eq!(stream_line(": keep-alive"), StreamLine::Other);
+        assert_eq!(stream_line(""), StreamLine::Other);
+        assert_eq!(
+            stream_line(r#"data: {"error":{"message":"overloaded"}}"#),
+            StreamLine::Error("overloaded".into())
+        );
     }
 }

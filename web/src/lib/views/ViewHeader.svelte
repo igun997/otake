@@ -1,32 +1,174 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { Ellipsis, PanelLeft, PanelRight } from '@lucide/svelte';
+  import { docs } from '../stores/docs.svelte';
+  import { menu } from '../stores/menu.svelte';
+  import { tabs } from '../stores/tabs.svelte';
+  import { ui } from '../stores/ui.svelte';
+  import { basename, countWords, noteTitle } from '../util';
+  import { fileMenu } from './fileMenu';
 
-  let { title, actions }: { title: Snippet; actions?: Snippet } = $props();
+  // The top bar of the editor column. A file shows its path as breadcrumbs; the graph view passes its title.
+  // Views pass their own controls as `actions`. Without a file open it shows only the sidebar and right panel toggles.
+  let { title, actions }: { title?: Snippet; actions?: Snippet } = $props();
+
+  const active = $derived(tabs.active);
+  const path = $derived(active && active.kind !== 'graph' ? active.path : null);
+
+  /** The folders above the open file, outermost first: "a/b/note.md" gives "a" and "a/b". */
+  const folders = $derived.by(() => {
+    if (path === null) return [];
+    const parts = path.split('/');
+    return parts.slice(0, -1).map((name, i) => ({ name, path: parts.slice(0, i + 1).join('/') }));
+  });
+
+  const current = $derived(
+    path === null ? '' : active?.kind === 'note' ? noteTitle(path) : basename(path),
+  );
+
+  const note = $derived(active?.kind === 'note' ? docs.get(active.path) : undefined);
+  const text = $derived(note?.text ?? '');
 </script>
 
-<header class="view-head">
-  <div class="view-title">{@render title()}</div>
-  {@render actions?.()}
+<header class="top">
+  {#if !ui.leftOpen}
+    <button class="icon-btn open-side" aria-label="Open sidebar" title="Open sidebar" onclick={() => ui.toggleLeft()}>
+      <PanelLeft size={18} aria-hidden="true" />
+    </button>
+  {/if}
+
+  <nav class="crumbs" aria-label="Location">
+    {#each folders as folder (folder.path)}
+      <button class="crumb" title={folder.path} onclick={() => ui.revealInTree(folder.path, { expand: true })}>
+        {folder.name}
+      </button>
+      <span class="sep" aria-hidden="true">/</span>
+    {/each}
+    {#if path !== null}
+      <span class="current" title={path}>{current}</span>
+    {:else if title}
+      <span class="current">{@render title()}</span>
+    {/if}
+  </nav>
+
+  <div class="actions">
+    {#if note}
+      <span class="count">{countWords(text)} words · {text.length} characters</span>
+    {/if}
+    {@render actions?.()}
+    {#if path !== null}
+      {@const file = path}
+      <button
+        class="icon-btn"
+        aria-label="More"
+        title="More"
+        aria-haspopup="menu"
+        onclick={(e) => menu.openAt(e.currentTarget, fileMenu(file, () => ui.revealInTree(file, { rename: true })))}
+      >
+        <Ellipsis size={18} aria-hidden="true" />
+      </button>
+    {/if}
+    <button
+      class="icon-btn"
+      aria-label="Toggle right sidebar"
+      aria-pressed={ui.rightOpen}
+      title="Toggle right sidebar"
+      onclick={() => ui.toggleRight()}
+    >
+      <PanelRight size={18} aria-hidden="true" />
+    </button>
+  </div>
 </header>
 
 <style>
-  .view-head {
+  .top {
+    container-type: inline-size;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 8px 16px;
-    min-height: 44px;
-    border-bottom: 1px solid var(--border);
+    gap: 8px;
+    height: var(--topbar-h);
+    min-width: 0;
+    padding: 0 10px 0 12px;
+    background: var(--bg);
     flex: none;
   }
 
-  .view-title {
+  .open-side {
+    width: 28px;
+    height: 28px;
+  }
+
+  .crumbs {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 2px;
     min-width: 0;
-    font-size: 16px;
-    font-weight: 600;
+    overflow: hidden;
+    font-size: 14px;
+    white-space: nowrap;
+  }
+
+  .crumb {
+    flex: 0 0 auto;
+    min-width: 0;
+    max-width: 160px;
+    padding: 2px 6px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .crumb:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+
+  .sep {
+    flex: none;
+    color: var(--text-faint);
+  }
+
+  .current {
+    flex: 0 1 auto;
+    min-width: 4em;
+    padding: 2px 6px;
+    overflow: hidden;
+    color: var(--text);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+  }
+
+  .count {
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+
+  .actions > .icon-btn {
+    color: var(--icon);
+  }
+
+  .actions > .icon-btn:hover:not(:disabled) {
+    color: var(--text);
+  }
+
+  @container (max-width: 640px) {
+    .count {
+      display: none;
+    }
   }
 </style>

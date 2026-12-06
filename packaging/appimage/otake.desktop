@@ -7,5 +7,5 @@ Exec=otake
 Icon=otake
 Terminal=false
 Categories=Office;
-Keywords=notes;markdown;knowledge;wiki;vault;
+Keywords=notes;markdown;knowledge;wiki;workspace;
 StartupWMClass=otake

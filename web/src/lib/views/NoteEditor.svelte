@@ -4,7 +4,7 @@
   import { createEditor, type EditorHandle } from '../editor/create-editor';
   import type { NoteDoc } from '../stores/docs.svelte';
   import { ui } from '../stores/ui.svelte';
-  import { vault } from '../stores/vault.svelte';
+  import { workspace } from '../stores/workspace.svelte';
 
   let { doc }: { doc: NoteDoc } = $props();
 
@@ -18,7 +18,7 @@
       onChange: (text) => doc.edit(text),
       onBlur: () => void doc.flush(),
       onOpenLink: (target) => void openLink(target, doc.path),
-      linkNames: () => vault.linkNames,
+      linkNames: () => workspace.linkNames,
       upload: (files) => uploadFiles(files),
     });
     editor = handle;
@@ -53,15 +53,8 @@
 <div class="editor" bind:this={host}></div>
 
 <style>
-  .editor {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-  }
-
+  /* The editor is as tall as its text: the note page scrolls. */
   .editor :global(.cm-editor) {
-    flex: 1;
-    min-height: 0;
+    min-height: 60vh;
   }
 </style>

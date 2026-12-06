@@ -56,7 +56,7 @@ export function wikilinkClick(open: (target: string) => void): Extension {
 }
 
 /**
- * Completes [[ with note and file names from the vault index. Applying a name adds the closing ]]
+ * Completes [[ with note and file names from the workspace index. Applying a name adds the closing ]]
  * unless it is already there.
  */
 export function wikilinkCompletion(names: () => Map<string, string>): Extension {

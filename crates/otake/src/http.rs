@@ -1,22 +1,24 @@
 //! The HTTP API (see `docs/api.md`) and the routes that serve the web UI.
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::path::{Path, PathBuf};
+use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, Query, Request, State};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
+use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::sse::{self, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use futures_util::{Stream, StreamExt};
+use futures_util::StreamExt;
 use otake_core::adapter::SearchMode;
 use otake_core::kind::Kind;
-use otake_core::session::Event;
-use otake_core::vault::Vault;
+use otake_core::session::{Event, Session};
 use otake_core::Error;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -25,20 +27,11 @@ use tokio_stream::wrappers::BroadcastStream;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
-use crate::state::{AppState, VERSION};
+use crate::instance::Role;
+use crate::state::{AppEvent, AppState, Caller, Mode, VERSION};
 
 const COOKIE: &str = "otake_session";
 const JSON_BODY_LIMIT: usize = 64 * 1024 * 1024;
-const WELCOME: &str = "# Welcome to Otake\n\n\
-This folder is your vault: every note is a Markdown file in it, and attachments sit next to them.\n\n\
-- Link notes with `[[Note name]]`; a link to a note that does not exist yet creates it when clicked.\n\
-- Embed files with `![[picture.png]]`, `![[recording.mp3]]`, `![[clip.mp4]]` or `![[paper.pdf]]`. \
-Paste or drop a file into a note to add it.\n\
-- Tag with `#tags`, find anything with the search tab, jump with the quick switcher (Ctrl/Cmd+O), \
-run commands with the palette (Ctrl/Cmd+P).\n\
-- The graph view shows how notes connect.\n\n\
-Settings decide which knowledge engine indexes the vault and whether images, audio and video are only \
-referenced or also described by a multimodal model.\n";
 
 pub struct ApiError {
     status: StatusCode,
@@ -55,27 +48,23 @@ impl ApiError {
         }
     }
 
-    pub fn no_vault() -> ApiError {
-        ApiError::new(StatusCode::CONFLICT, "no_vault", "no vault is open")
-    }
-
-    fn locked() -> ApiError {
-        ApiError::new(
-            StatusCode::FORBIDDEN,
-            "locked",
-            "this server is bound to one vault",
-        )
+    pub fn message(&self) -> &str {
+        &self.message
     }
 
     fn unauthorized() -> ApiError {
-        ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "a valid access token is required",
-        )
+        ApiError::unauthorized_with("a valid access token is required")
     }
 
-    fn invalid(message: impl Into<String>) -> ApiError {
+    pub fn unauthorized_with(message: impl Into<String>) -> ApiError {
+        ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized", message)
+    }
+
+    fn forbidden(message: impl Into<String>) -> ApiError {
+        ApiError::new(StatusCode::FORBIDDEN, "forbidden", message)
+    }
+
+    pub fn invalid(message: impl Into<String>) -> ApiError {
         ApiError::new(StatusCode::BAD_REQUEST, "invalid", message)
     }
 }
@@ -116,56 +105,83 @@ type App = State<Arc<AppState>>;
 
 // ----- authentication ---------------------------------------------------
 
-/// The cookie proves knowledge of the token without containing it.
-fn session_value(token: &str) -> String {
-    otake_core::sha256_hex(format!("otake-session:{token}").as_bytes())
-}
-
-/// Comparison whose duration does not depend on where the inputs differ.
-pub(crate) fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len()
-        && a.bytes()
-            .zip(b.bytes())
-            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-            == 0
-}
-
-fn authorized(headers: &HeaderMap, token: &str) -> bool {
+fn caller(headers: &HeaderMap, state: &AppState) -> Option<Caller> {
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "));
-    if bearer.is_some_and(|given| same(given.trim(), token)) {
-        return true;
+    if let Some((caller, _)) = bearer.and_then(|given| state.authenticate(given)) {
+        return Some(caller);
     }
-    let expected = session_value(token);
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .filter_map(|pair| pair.trim().strip_prefix(COOKIE)?.strip_prefix('='))
-        .any(|given| same(given, &expected))
+        .find_map(|given| state.authenticate_cookie(given))
 }
 
-fn session_cookie(token: &str) -> HeaderValue {
-    let cookie = format!(
-        "{COOKIE}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000",
-        session_value(token)
-    );
+fn session_cookie(value: &str) -> HeaderValue {
+    let cookie = format!("{COOKIE}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000");
     HeaderValue::from_str(&cookie).unwrap_or_else(|_| HeaderValue::from_static(""))
 }
 
-async fn require_auth(State(state): App, request: Request, next: Next) -> Response {
-    if authorized(request.headers(), &state.token) {
-        next.run(request).await
-    } else {
-        ApiError::unauthorized().into_response()
+async fn require_auth(State(state): App, mut request: Request, next: Next) -> Response {
+    match caller(request.headers(), &state) {
+        Some(caller) => {
+            request.extensions_mut().insert(caller);
+            next.run(request).await
+        }
+        None => ApiError::unauthorized().into_response(),
+    }
+}
+
+/// Proof that the request carries an admin token.
+struct Admin;
+
+impl<S: Send + Sync> FromRequestParts<S> for Admin {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Admin, ApiError> {
+        match parts.extensions.get::<Caller>() {
+            Some(Caller { admin: true }) => Ok(Admin),
+            _ => Err(ApiError::forbidden("this needs an admin token")),
+        }
+    }
+}
+
+/// The session of the workspace a `/api/w/{id}/…` request names.
+struct Ws(Arc<Session>);
+
+impl FromRequestParts<Arc<AppState>> for Ws {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &Arc<AppState>) -> Result<Ws, ApiError> {
+        let Path(id) = Path::<String>::from_request_parts(parts, state)
+            .await
+            .map_err(|_| ApiError::from(Error::not_found("no such workspace")))?;
+        Ok(Ws(state.session(&id).await?))
+    }
+}
+
+fn desktop_only(state: &AppState) -> Result<(), ApiError> {
+    match state.mode {
+        Mode::Desktop => Ok(()),
+        Mode::Server => Err(ApiError::forbidden(
+            "a server does not offer this: its workspaces live in its root folder",
+        )),
     }
 }
 
 async fn session_info(State(state): App, headers: HeaderMap) -> Json<Value> {
-    Json(json!({"authenticated": authorized(&headers, &state.token), "version": VERSION}))
+    let caller = caller(&headers, &state);
+    Json(json!({
+        "authenticated": caller.is_some(),
+        "admin": caller.is_some_and(|caller| caller.admin),
+        "mode": state.mode,
+        "version": VERSION,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -174,12 +190,12 @@ struct Login {
 }
 
 async fn login(State(state): App, Json(body): Json<Login>) -> Api<Response> {
-    if !same(body.token.trim(), &state.token) {
-        return Err(ApiError::unauthorized());
-    }
+    let (_, cookie) = state
+        .authenticate(&body.token)
+        .ok_or_else(ApiError::unauthorized)?;
     Ok((
         StatusCode::NO_CONTENT,
-        [(header::SET_COOKIE, session_cookie(&state.token))],
+        [(header::SET_COOKIE, session_cookie(&cookie))],
     )
         .into_response())
 }
@@ -200,13 +216,18 @@ struct LaunchQuery {
 /// session cookie; `/?launch=...` does the same for the one-time code of the
 /// window Otake opened itself.
 async fn ui(State(state): App, Query(query): Query<LaunchQuery>, uri: Uri) -> Response {
-    let by_token = query.token.is_some_and(|t| same(&t, &state.token));
-    let by_code = query
-        .launch
-        .is_some_and(|code| state.redeem_launch_code(&code));
-    if by_token || by_code {
+    let cookie = query
+        .token
+        .and_then(|token| state.authenticate(&token))
+        .map(|(_, cookie)| cookie)
+        .or_else(|| {
+            query
+                .launch
+                .and_then(|code| state.redeem_launch_code(&code))
+        });
+    if let Some(cookie) = cookie {
         return (
-            [(header::SET_COOKIE, session_cookie(&state.token))],
+            [(header::SET_COOKIE, session_cookie(&cookie))],
             Redirect::to("/"),
         )
             .into_response();
@@ -214,33 +235,70 @@ async fn ui(State(state): App, Query(query): Query<LaunchQuery>, uri: Uri) -> Re
     crate::assets::serve(&uri)
 }
 
-// ----- app and vaults -----------------------------------------------------
-
-async fn app_info(State(state): App) -> Json<Value> {
-    let recent: Vec<Value> = state
-        .store
-        .recent()
-        .into_iter()
-        .map(|r| {
-            let exists = Path::new(&r.path).is_dir();
-            json!({"name": r.name, "path": r.path, "last_opened": r.last_opened, "exists": exists})
-        })
-        .collect();
-    Json(json!({
-        "version": VERSION,
-        "vault": state.vault_info().await,
-        "recent": recent,
-        "vault_locked": state.vault_locked,
-        "home": dirs::home_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into()),
-    }))
+/// A one-time code for one more window of the running desktop app.
+async fn launch(State(state): App, _: Admin) -> Api {
+    desktop_only(&state)?;
+    Ok(Json(json!({"code": state.issue_launch_code()})))
 }
 
-fn unlocked(state: &AppState) -> Result<(), ApiError> {
-    if state.vault_locked {
-        Err(ApiError::locked())
-    } else {
-        Ok(())
+// ----- tokens -------------------------------------------------------------
+
+fn token_json(token: &crate::instance::TokenEntry) -> Value {
+    json!({
+        "id": token.id,
+        "name": token.name,
+        "role": token.role,
+        "created": token.created,
+        "last_used": token.last_used,
+    })
+}
+
+async fn tokens_list(State(state): App, _: Admin) -> Json<Value> {
+    let instance = state.instance();
+    Json(instance.file().tokens.iter().map(token_json).collect())
+}
+
+#[derive(Deserialize)]
+struct TokenCreate {
+    name: String,
+    role: Role,
+}
+
+async fn tokens_create(State(state): App, _: Admin, Json(body): Json<TokenCreate>) -> Api {
+    let mut instance = state.instance();
+    let (entry, secret) = instance.add_token(&body.name, body.role, None)?;
+    instance.save()?;
+    let mut value = token_json(&entry);
+    value["token"] = json!(secret);
+    Ok(Json(value))
+}
+
+async fn tokens_delete(State(state): App, _: Admin, Path(id): Path<String>) -> Api<StatusCode> {
+    let mut instance = state.instance();
+    if !instance.file().tokens.iter().any(|token| token.id == id) {
+        return Err(Error::not_found("no such token").into());
     }
+    instance.revoke_token(&id)?;
+    instance.save()?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ----- app and workspaces -------------------------------------------------
+
+fn home() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
+}
+
+async fn app_info(State(state): App, headers: HeaderMap) -> Json<Value> {
+    let desktop = state.mode == Mode::Desktop;
+    Json(json!({
+        "version": VERSION,
+        "mode": state.mode,
+        "admin": caller(&headers, &state).is_some_and(|caller| caller.admin),
+        "workspaces": state.workspaces().await,
+        "home": desktop.then(|| home().to_string_lossy().into_owned()),
+        "root": state.root.as_ref().map(|root| root.to_string_lossy().into_owned()),
+    }))
 }
 
 #[derive(Deserialize)]
@@ -249,10 +307,10 @@ struct FsQuery {
 }
 
 async fn fs_list(State(state): App, Query(query): Query<FsQuery>) -> Api {
-    unlocked(&state)?;
+    desktop_only(&state)?;
     let start = match query.path.filter(|p| !p.trim().is_empty()) {
         Some(path) => PathBuf::from(path),
-        None => dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")),
+        None => home(),
     };
     let dir = start
         .canonicalize()
@@ -270,7 +328,7 @@ async fn fs_list(State(state): App, Query(query): Query<FsQuery>) -> Api {
         .map(|(name, path)| {
             json!({
                 "name": name,
-                "is_vault": path.join(otake_core::vault::DATA_DIR).is_dir(),
+                "is_workspace": path.join(otake_core::workspace::DATA_DIR).is_dir(),
                 "path": path.to_string_lossy(),
             })
         })
@@ -283,47 +341,116 @@ async fn fs_list(State(state): App, Query(query): Query<FsQuery>) -> Api {
 }
 
 #[derive(Deserialize)]
-struct VaultCreate {
-    parent: String,
+struct WorkspaceCreate {
     name: String,
+    parent: Option<String>,
 }
 
-async fn vault_create(State(state): App, Json(body): Json<VaultCreate>) -> Api {
-    unlocked(&state)?;
-    let vault = Vault::create(Path::new(&body.parent), &body.name)?;
-    vault.write_text("Welcome.md", WELCOME)?;
-    Ok(Json(json!(state.open_vault(vault).await?)))
-}
-
-#[derive(Deserialize)]
-struct VaultOpen {
-    path: String,
-}
-
-async fn vault_open(State(state): App, Json(body): Json<VaultOpen>) -> Api {
-    unlocked(&state)?;
-    Ok(Json(json!(state.open_path(Path::new(&body.path)).await?)))
-}
-
-async fn vault_close(State(state): App) -> Api<StatusCode> {
-    unlocked(&state)?;
-    state.close_vault().await;
-    Ok(StatusCode::NO_CONTENT)
+async fn workspace_create(State(state): App, Json(body): Json<WorkspaceCreate>) -> Api {
+    let created = state
+        .create_workspace(&body.name, body.parent.as_deref(), true)
+        .await?;
+    Ok(Json(json!(created)))
 }
 
 #[derive(Deserialize)]
-struct PathQuery {
-    #[serde(default)]
+struct WorkspaceOpen {
     path: String,
 }
 
-async fn recent_forget(State(state): App, Query(query): Query<PathQuery>) -> Api<StatusCode> {
-    unlocked(&state)?;
-    state.store.forget(&query.path)?;
+async fn workspace_open(State(state): App, Json(body): Json<WorkspaceOpen>) -> Api {
+    desktop_only(&state)?;
+    Ok(Json(json!(
+        state.open_folder(FsPath::new(&body.path)).await?
+    )))
+}
+
+async fn workspace_forget(State(state): App, _: Admin, Path(id): Path<String>) -> Api<StatusCode> {
+    state.forget(&id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-// ----- settings, status, adapter ------------------------------------------
+async fn workspace_close(State(state): App, Path(id): Path<String>) -> Api<StatusCode> {
+    state.workspace_info(&id).await?;
+    state.close(&id).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ----- requirements -------------------------------------------------------
+
+async fn requirements_list(State(state): App) -> Json<Value> {
+    Json(Value::Array(crate::requirements::list(&state).await))
+}
+
+async fn requirement_install(
+    State(state): App,
+    _: Admin,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Api<StatusCode> {
+    let model = optional_json(&body)?["model"].as_str().map(str::to_owned);
+    crate::requirements::start(&state, &id, model).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+// ----- connections --------------------------------------------------------
+
+async fn connections_list(State(state): App) -> Json<Value> {
+    Json(Value::Array(state.connections()))
+}
+
+#[derive(Deserialize)]
+struct ConnectionCreate {
+    url: String,
+    token: String,
+    name: Option<String>,
+}
+
+async fn connections_create(
+    State(state): App,
+    _: Admin,
+    Json(body): Json<ConnectionCreate>,
+) -> Api {
+    Ok(Json(
+        state
+            .add_connection(&body.url, &body.token, body.name.as_deref())
+            .await?,
+    ))
+}
+
+async fn connections_delete(
+    State(state): App,
+    _: Admin,
+    Path(id): Path<String>,
+) -> Api<StatusCode> {
+    state.remove_connection(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn connection_workspaces(State(state): App, Path(id): Path<String>) -> Api {
+    Ok(Json(json!(state.server(&id)?.workspaces().await?)))
+}
+
+#[derive(Deserialize)]
+struct CloneBody {
+    workspace: String,
+    parent: String,
+}
+
+async fn connection_clone(
+    State(state): App,
+    Path(id): Path<String>,
+    Json(body): Json<CloneBody>,
+) -> Api {
+    desktop_only(&state)?;
+    Ok(Json(json!(
+        state
+            .clone_workspace(&id, &body.workspace, &body.parent)
+            .await?
+    )))
+}
+
+// ----- settings, status ---------------------------------------------------
 
 /// A JSON body that may be absent.
 fn optional_json(body: &Bytes) -> Result<Value, ApiError> {
@@ -333,57 +460,43 @@ fn optional_json(body: &Bytes) -> Result<Value, ApiError> {
     serde_json::from_slice(body).map_err(|e| ApiError::invalid(format!("invalid JSON body: {e}")))
 }
 
-async fn settings_get(State(state): App) -> Api {
-    Ok(Json(state.session().await?.settings_view()))
+async fn settings_get(Ws(session): Ws) -> Json<Value> {
+    Json(session.settings_view())
 }
 
-async fn settings_put(State(state): App, Json(body): Json<Value>) -> Api {
-    Ok(Json(state.session().await?.update_settings(body).await?))
+async fn settings_put(Ws(session): Ws, _: Admin, Json(body): Json<Value>) -> Api {
+    Ok(Json(session.update_settings(body).await?))
 }
 
-async fn llm_test(State(state): App, body: Bytes) -> Api {
+async fn llm_test(Ws(session): Ws, body: Bytes) -> Api {
     let overrides = optional_json(&body)?;
-    Ok(Json(state.session().await?.llm_test(&overrides).await))
+    Ok(Json(session.llm_test(&overrides).await))
 }
 
-async fn status(State(state): App) -> Api {
-    Ok(Json(state.session().await?.status().await))
+async fn status(Ws(session): Ws) -> Json<Value> {
+    Json(session.status().await)
 }
 
-async fn uteke_probe(State(state): App) -> Api {
-    let session = state.session().await?;
-    let binary = session.settings_view()["adapter"]["uteke"]["binary"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    Ok(Json(json!(otake_uteke::install::probe(&binary).await)))
-}
-
-async fn uteke_install(State(state): App) -> Api {
-    let session = state.session().await?;
-    let probe = otake_uteke::install::install().await?;
-    // The adapter that could not find uteke can start now.
-    session.reload_adapter().await;
-    Ok(Json(json!(probe)))
-}
-
-async fn reindex(State(state): App, body: Bytes) -> Api<StatusCode> {
+async fn reindex(Ws(session): Ws, body: Bytes) -> Api<StatusCode> {
     let full = optional_json(&body)?["full"].as_bool().unwrap_or(false);
-    state.session().await?.reindex(full).await?;
+    session.reindex(full).await?;
     Ok(StatusCode::ACCEPTED)
 }
 
-// ----- files ----------------------------------------------------------------
+// ----- files --------------------------------------------------------------
 
-async fn tree(State(state): App) -> Api {
-    Ok(Json(state.session().await?.tree()))
+#[derive(Deserialize)]
+struct PathQuery {
+    #[serde(default)]
+    path: String,
 }
 
-async fn note_get(State(state): App, Query(query): Query<PathQuery>) -> Api {
-    Ok(Json(json!(state
-        .session()
-        .await?
-        .read_note(&query.path)?)))
+async fn tree(Ws(session): Ws) -> Json<Value> {
+    Json(session.tree())
+}
+
+async fn note_get(Ws(session): Ws, Query(query): Query<PathQuery>) -> Api {
+    Ok(Json(json!(session.read_note(&query.path)?)))
 }
 
 #[derive(Deserialize)]
@@ -393,11 +506,10 @@ struct NoteWrite {
 }
 
 async fn note_put(
-    State(state): App,
+    Ws(session): Ws,
     Query(query): Query<PathQuery>,
     Json(body): Json<NoteWrite>,
 ) -> Api {
-    let session = state.session().await?;
     let (mtime, meta) = session
         .write_note(&query.path, &body.content, body.base_mtime)
         .await?;
@@ -411,13 +523,9 @@ struct NoteCreate {
     content: String,
 }
 
-async fn note_post(State(state): App, Json(body): Json<NoteCreate>) -> Api {
+async fn note_post(Ws(session): Ws, Json(body): Json<NoteCreate>) -> Api {
     Ok(Json(json!(
-        state
-            .session()
-            .await?
-            .create_note(&body.path, &body.content)
-            .await?
+        session.create_note(&body.path, &body.content).await?
     )))
 }
 
@@ -426,10 +534,8 @@ struct PathBody {
     path: String,
 }
 
-async fn folder_post(State(state): App, Json(body): Json<PathBody>) -> Api {
-    Ok(Json(json!(
-        state.session().await?.create_folder(&body.path).await?
-    )))
+async fn folder_post(Ws(session): Ws, Json(body): Json<PathBody>) -> Api {
+    Ok(Json(json!(session.create_folder(&body.path).await?)))
 }
 
 #[derive(Deserialize)]
@@ -438,18 +544,37 @@ struct Move {
     to: String,
 }
 
-async fn move_post(State(state): App, Json(body): Json<Move>) -> Api {
-    let (entry, updated) = state
-        .session()
-        .await?
-        .move_entry(&body.from, &body.to)
-        .await?;
+async fn move_post(Ws(session): Ws, Json(body): Json<Move>) -> Api {
+    let (entry, updated) = session.move_entry(&body.from, &body.to).await?;
     Ok(Json(json!({"entry": entry, "updated_notes": updated})))
 }
 
-async fn entry_delete(State(state): App, Query(query): Query<PathQuery>) -> Api<StatusCode> {
-    state.session().await?.trash(&query.path).await?;
+async fn entry_delete(Ws(session): Ws, Query(query): Query<PathQuery>) -> Api<StatusCode> {
+    session.trash(&query.path).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Write a request body to a new temporary file of the workspace.
+async fn receive(session: &Session, body: Body) -> Result<PathBuf, Error> {
+    let tmp = session.workspace().temp_path()?;
+    let written = async {
+        let mut file = tokio::fs::File::create(&tmp).await?;
+        let mut chunks = body.into_data_stream();
+        while let Some(chunk) = chunks.next().await {
+            let chunk = chunk.map_err(|e| Error::invalid(format!("upload interrupted: {e}")))?;
+            file.write_all(&chunk).await?;
+        }
+        file.flush().await?;
+        Ok::<_, Error>(())
+    }
+    .await;
+    match written {
+        Ok(()) => Ok(tmp),
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            Err(e)
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -458,23 +583,11 @@ struct UploadQuery {
     name: String,
 }
 
-async fn upload(State(state): App, Query(query): Query<UploadQuery>, body: Body) -> Api {
-    let session = state.session().await?;
-    let tmp = session.vault().temp_path()?;
-    let stored = async {
-        let mut file = tokio::fs::File::create(&tmp).await?;
-        let mut chunks = body.into_data_stream();
-        while let Some(chunk) = chunks.next().await {
-            let chunk = chunk.map_err(|e| Error::invalid(format!("upload interrupted: {e}")))?;
-            file.write_all(&chunk).await?;
-        }
-        file.flush().await?;
-        drop(file);
-        session
-            .import_file(&tmp, query.dir.as_deref(), &query.name)
-            .await
-    }
-    .await;
+async fn upload(Ws(session): Ws, Query(query): Query<UploadQuery>, body: Body) -> Api {
+    let tmp = receive(&session, body).await?;
+    let stored = session
+        .import_file(&tmp, query.dir.as_deref(), &query.name)
+        .await;
     if stored.is_err() {
         let _ = tokio::fs::remove_file(&tmp).await;
     }
@@ -482,8 +595,7 @@ async fn upload(State(state): App, Query(query): Query<UploadQuery>, body: Body)
 }
 
 /// A file's bytes, with `Range` support so audio and video can seek.
-async fn raw(State(state): App, Query(query): Query<PathQuery>, request: Request) -> Api<Response> {
-    let session = state.session().await?;
+async fn raw(Ws(session): Ws, Query(query): Query<PathQuery>, request: Request) -> Api<Response> {
     let abs = session.raw_path(&query.path)?;
     let kind = Kind::of(&query.path);
     // Serving a file cannot fail as a service: a missing file is a 404 response.
@@ -501,7 +613,7 @@ async fn raw(State(state): App, Query(query): Query<PathQuery>, request: Request
     match kind {
         // The browser's PDF viewer needs to run in the frame.
         Kind::Pdf => {}
-        // A vault file must never run script in the UI's origin (an SVG opened directly could).
+        // A workspace file must never run script in the UI's origin (an SVG opened directly could).
         Kind::Image | Kind::Audio | Kind::Video => {
             headers.insert(
                 header::CONTENT_SECURITY_POLICY,
@@ -522,8 +634,8 @@ async fn raw(State(state): App, Query(query): Query<PathQuery>, request: Request
     Ok(response)
 }
 
-async fn meta(State(state): App, Query(query): Query<PathQuery>) -> Api {
-    Ok(Json(json!(state.session().await?.meta(&query.path)?)))
+async fn meta(Ws(session): Ws, Query(query): Query<PathQuery>) -> Api {
+    Ok(Json(json!(session.meta(&query.path)?)))
 }
 
 #[derive(Deserialize)]
@@ -533,23 +645,41 @@ struct Resolve {
     links: Vec<String>,
 }
 
-async fn resolve(State(state): App, Json(body): Json<Resolve>) -> Api {
-    Ok(Json(
-        state.session().await?.resolve(&body.from, &body.links),
-    ))
+async fn resolve(Ws(session): Ws, Json(body): Json<Resolve>) -> Json<Value> {
+    Json(session.resolve(&body.from, &body.links))
 }
 
-async fn media_process(State(state): App, Json(body): Json<PathBody>) -> Api<StatusCode> {
-    state.session().await?.process_media(&body.path)?;
+async fn media_process(Ws(session): Ws, Json(body): Json<PathBody>) -> Api<StatusCode> {
+    session.process_media(&body.path)?;
     Ok(StatusCode::ACCEPTED)
 }
 
-async fn daily(State(state): App) -> Api {
-    let (path, created) = state.session().await?.daily().await?;
+#[derive(Deserialize)]
+struct SpeakerNames {
+    names: BTreeMap<String, String>,
+}
+
+async fn speakers_put(
+    Ws(session): Ws,
+    Query(query): Query<PathQuery>,
+    Json(body): Json<SpeakerNames>,
+) -> Api {
+    Ok(Json(json!(
+        session.set_speakers(&query.path, &body.names).await?
+    )))
+}
+
+async fn minutes_post(Ws(session): Ws, Json(body): Json<PathBody>) -> Api<StatusCode> {
+    session.start_minutes(&body.path)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn daily(Ws(session): Ws) -> Api {
+    let (path, created) = session.daily().await?;
     Ok(Json(json!({"path": path, "created": created})))
 }
 
-// ----- knowledge ------------------------------------------------------------
+// ----- knowledge ----------------------------------------------------------
 
 #[derive(Deserialize)]
 struct SearchQuery {
@@ -559,8 +689,7 @@ struct SearchQuery {
     limit: Option<usize>,
 }
 
-async fn search(State(state): App, Query(query): Query<SearchQuery>) -> Api {
-    let session = state.session().await?;
+async fn search(Ws(session): Ws, Query(query): Query<SearchQuery>) -> Api {
     let mode = query.mode.unwrap_or(SearchMode::Hybrid);
     Ok(Json(json!(
         session
@@ -575,17 +704,15 @@ struct SimilarQuery {
     limit: Option<usize>,
 }
 
-async fn similar(State(state): App, Query(query): Query<SimilarQuery>) -> Api {
-    let hits = state
-        .session()
-        .await?
+async fn similar(Ws(session): Ws, Query(query): Query<SimilarQuery>) -> Api {
+    let hits = session
         .similar(&query.path, query.limit.unwrap_or(8))
         .await?;
     Ok(Json(json!({"hits": hits})))
 }
 
-async fn tags(State(state): App) -> Api {
-    Ok(Json(state.session().await?.tags()))
+async fn tags(Ws(session): Ws) -> Json<Value> {
+    Json(session.tags())
 }
 
 #[derive(Deserialize)]
@@ -593,15 +720,119 @@ struct TagQuery {
     name: String,
 }
 
-async fn tag(State(state): App, Query(query): Query<TagQuery>) -> Api {
-    Ok(Json(state.session().await?.tag_notes(&query.name)))
+async fn tag(Ws(session): Ws, Query(query): Query<TagQuery>) -> Json<Value> {
+    Json(session.tag_notes(&query.name))
 }
 
-async fn graph(State(state): App) -> Api {
-    Ok(Json(json!(state.session().await?.graph())))
+async fn graph(Ws(session): Ws) -> Json<Value> {
+    Json(json!(session.graph()))
 }
 
-// ----- events ---------------------------------------------------------------
+// ----- sync ---------------------------------------------------------------
+
+async fn remote_get(Ws(session): Ws) -> Json<Value> {
+    Json(session.remote_status())
+}
+
+#[derive(Deserialize)]
+struct RemoteLinkBody {
+    connection: String,
+    workspace: Option<String>,
+}
+
+async fn remote_put(
+    State(state): App,
+    Ws(session): Ws,
+    _: Admin,
+    Json(body): Json<RemoteLinkBody>,
+) -> Api {
+    Ok(Json(
+        state
+            .link(&session, &body.connection, body.workspace.as_deref())
+            .await?,
+    ))
+}
+
+async fn remote_delete(State(state): App, Ws(session): Ws, _: Admin) -> Api<StatusCode> {
+    session.unlink_remote().await?;
+    state.notify(AppEvent::Workspaces);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remote_sync(Ws(session): Ws) -> Api<StatusCode> {
+    session.sync_now()?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn sync_manifest(Ws(session): Ws) -> Api {
+    let files = session.sync_manifest().await?;
+    Ok(Json(
+        json!({"name": session.workspace().name(), "files": files}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct SyncFileQuery {
+    path: String,
+    #[serde(default)]
+    base: String,
+}
+
+async fn sync_file_put(Ws(session): Ws, Query(query): Query<SyncFileQuery>, body: Body) -> Api {
+    let tmp = receive(&session, body).await?;
+    let stored = session.sync_store(&query.path, &query.base, &tmp).await?;
+    Ok(Json(json!({"hash": stored.hash, "mtime": stored.mtime})))
+}
+
+async fn sync_file_delete(Ws(session): Ws, Query(query): Query<SyncFileQuery>) -> Api<StatusCode> {
+    session.sync_remove(&query.path, &query.base).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct HashQuery {
+    hash: String,
+}
+
+async fn sync_derived(Ws(session): Ws, Query(query): Query<HashQuery>) -> Json<Value> {
+    Json(session.sync_derived(&query.hash))
+}
+
+// ----- MCP ----------------------------------------------------------------
+
+/// The address this server was reached at, as the caller wrote it.
+fn origin(headers: &HeaderMap) -> String {
+    let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let scheme = text("x-forwarded-proto").unwrap_or("http");
+    let host = text("x-forwarded-host")
+        .or_else(|| text("host"))
+        .unwrap_or("127.0.0.1:7878");
+    format!("{scheme}://{host}")
+}
+
+async fn mcp_info(State(state): App, headers: HeaderMap) -> Json<Value> {
+    let origin = origin(&headers);
+    let command = std::env::current_exe()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "otake".into());
+    let (command, args) = match state.mode {
+        // The process on the user's machine finds this app by itself.
+        Mode::Desktop => (command, vec!["mcp".to_owned()]),
+        Mode::Server => (
+            "otake".to_owned(),
+            ["mcp", "--url", &origin, "--token", "<token>"]
+                .map(str::to_owned)
+                .to_vec(),
+        ),
+    };
+    Json(json!({
+        "http_url": format!("{origin}/mcp"),
+        "stdio": {"command": command, "args": args},
+        "tools": crate::mcp::tool_summaries(),
+    }))
+}
+
+// ----- events -------------------------------------------------------------
 
 fn sse_event(name: &'static str, data: Value) -> sse::Event {
     sse::Event::default().event(name).data(data.to_string())
@@ -613,57 +844,238 @@ fn to_sse(event: Event) -> sse::Event {
         Event::File { path, mtime } => sse_event("file", json!({"path": path, "mtime": mtime})),
         Event::Meta { path } => sse_event("meta", json!({"path": path})),
         Event::Status => sse_event("status", json!({})),
-        Event::Vault => sse_event("vault", json!({})),
+        Event::Remote => sse_event("remote", json!({})),
     }
 }
 
-async fn events(State(state): App) -> Sse<impl Stream<Item = Result<sse::Event, Infallible>>> {
-    let stream = BroadcastStream::new(state.events.subscribe()).flat_map(|item| {
+async fn events(Ws(session): Ws) -> Response {
+    let stream = BroadcastStream::new(session.subscribe()).flat_map(|item| {
         let out = match item {
             Ok(event) => vec![to_sse(event)],
             // The client fell behind and missed events: have it reload the lists.
-            Err(_) => vec![sse_event("tree", json!({})), sse_event("status", json!({}))],
+            Err(_) => vec![
+                sse_event("tree", json!({})),
+                sse_event("status", json!({})),
+                sse_event("remote", json!({})),
+            ],
         };
-        futures_util::stream::iter(out.into_iter().map(Ok))
+        futures_util::stream::iter(out.into_iter().map(Ok::<_, Infallible>))
     });
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+async fn app_events(State(state): App) -> Response {
+    let stream = BroadcastStream::new(state.events.subscribe()).flat_map(|item| {
+        let out = match item {
+            Ok(AppEvent::Workspaces) => vec![sse_event("workspaces", json!({}))],
+            Ok(AppEvent::Requirements) => vec![sse_event("requirements", json!({}))],
+            Err(_) => vec![
+                sse_event("workspaces", json!({})),
+                sse_event("requirements", json!({})),
+            ],
+        };
+        futures_util::stream::iter(out.into_iter().map(Ok::<_, Infallible>))
+    });
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+// ----- live (the UI's one connection) ---------------------------------------
+
+/// How often the server pings a live connection, so that a vanished browser
+/// is noticed and its subscription dropped.
+const LIVE_PING: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A request without `Origin` comes from a program; a browser's must name
+/// this server as its `Host` header does. The session cookie is
+/// `SameSite=Strict` already; this is the second lock on the same door.
+fn same_origin(headers: &HeaderMap) -> bool {
+    let text = |name: header::HeaderName| headers.get(name).and_then(|v| v.to_str().ok());
+    let Some(origin) = text(header::ORIGIN) else {
+        return true;
+    };
+    let Some(host) = text(header::HOST) else {
+        return false;
+    };
+    ["http", "https"]
+        .iter()
+        .any(|scheme| origin.eq_ignore_ascii_case(&format!("{scheme}://{host}")))
+}
+
+/// `GET /api/live`: the app's events and those of one workspace over a single
+/// WebSocket. A browser allows a page six HTTP connections to a server, and
+/// every event stream holds one for good: with two streams per window, the
+/// third window of the app could no longer load. WebSockets do not count.
+///
+/// The client sends `{"workspace": "<id>" | null}` to choose the workspace it
+/// follows; the server sends `{"scope": "app" | "workspace", "event", "data"}`.
+async fn live(State(state): App, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+    if !same_origin(&headers) {
+        return ApiError::forbidden("this connection is for the app's own pages").into_response();
+    }
+    upgrade.on_upgrade(move |socket| live_socket(state, socket))
+}
+
+fn live_message(scope: &str, event: &str, data: Value) -> Message {
+    Message::Text(
+        json!({"scope": scope, "event": event, "data": data})
+            .to_string()
+            .into(),
+    )
+}
+
+fn workspace_messages(event: Result<Event, impl Sized>) -> Vec<Message> {
+    let named = |name: &str, data: Value| live_message("workspace", name, data);
+    match event {
+        Ok(Event::Tree) => vec![named("tree", json!({}))],
+        Ok(Event::File { path, mtime }) => {
+            vec![named("file", json!({"path": path, "mtime": mtime}))]
+        }
+        Ok(Event::Meta { path }) => vec![named("meta", json!({"path": path}))],
+        Ok(Event::Status) => vec![named("status", json!({}))],
+        Ok(Event::Remote) => vec![named("remote", json!({}))],
+        // The client fell behind and missed events: have it reload everything.
+        Err(_) => vec![named("reload", json!({}))],
+    }
+}
+
+async fn live_socket(state: Arc<AppState>, mut socket: WebSocket) {
+    let mut app_events = BroadcastStream::new(state.events.subscribe());
+    let mut workspace_events: Option<BroadcastStream<Event>> = None;
+    let mut ping = tokio::time::interval(LIVE_PING);
+    loop {
+        let out: Vec<Message> = tokio::select! {
+            incoming = socket.recv() => match incoming {
+                Some(Ok(Message::Text(text))) => {
+                    let Ok(request) = serde_json::from_str::<Value>(&text) else {
+                        continue;
+                    };
+                    workspace_events = None;
+                    match request["workspace"].as_str() {
+                        Some(id) => match state.session(id).await {
+                            Ok(session) => {
+                                workspace_events = Some(BroadcastStream::new(session.subscribe()));
+                                vec![live_message("workspace", "following", json!({"id": id}))]
+                            }
+                            Err(e) => vec![live_message(
+                                "workspace",
+                                "unavailable",
+                                json!({"id": id, "message": e.message()}),
+                            )],
+                        },
+                        None => Vec::new(),
+                    }
+                }
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
+                Some(Ok(_)) => continue,
+            },
+            event = app_events.next() => match event {
+                Some(Ok(AppEvent::Workspaces)) => vec![live_message("app", "workspaces", json!({}))],
+                Some(Ok(AppEvent::Requirements)) => vec![live_message("app", "requirements", json!({}))],
+                Some(Err(_)) => vec![
+                    live_message("app", "workspaces", json!({})),
+                    live_message("app", "requirements", json!({})),
+                ],
+                None => return,
+            },
+            event = async {
+                match workspace_events.as_mut() {
+                    Some(events) => events.next().await,
+                    None => std::future::pending().await,
+                }
+            } => match event {
+                Some(event) => workspace_messages(event),
+                // The workspace was closed.
+                None => {
+                    workspace_events = None;
+                    vec![live_message("workspace", "closed", json!({}))]
+                }
+            },
+            _ = ping.tick() => vec![Message::Ping(Vec::new().into())],
+        };
+        for message in out {
+            if socket.send(message).await.is_err() {
+                return;
+            }
+        }
+    }
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
+    let workspace = Router::new()
+        .route("/close", post(workspace_close))
+        .route("/settings", get(settings_get).put(settings_put))
+        .route("/llm/test", post(llm_test))
+        .route("/status", get(status))
+        .route("/reindex", post(reindex))
+        .route("/tree", get(tree))
+        .route("/note", get(note_get).put(note_put).post(note_post))
+        .route("/folder", post(folder_post))
+        .route("/move", post(move_post))
+        .route("/entry", delete(entry_delete))
+        .route("/upload", post(upload).layer(DefaultBodyLimit::disable()))
+        .route("/raw", get(raw))
+        .route("/meta", get(meta))
+        .route("/resolve", post(resolve))
+        .route("/media/process", post(media_process))
+        .route("/speakers", put(speakers_put))
+        .route("/minutes", post(minutes_post))
+        .route("/daily", post(daily))
+        .route("/search", get(search))
+        .route("/similar", get(similar))
+        .route("/tags", get(tags))
+        .route("/tag", get(tag))
+        .route("/graph", get(graph))
+        .route("/events", get(events))
+        .route(
+            "/remote",
+            get(remote_get).put(remote_put).delete(remote_delete),
+        )
+        .route("/remote/sync", post(remote_sync))
+        .route("/sync/manifest", get(sync_manifest))
+        .route(
+            "/sync/file",
+            put(sync_file_put)
+                .delete(sync_file_delete)
+                .layer(DefaultBodyLimit::disable()),
+        )
+        .route("/sync/derived", get(sync_derived));
+
     let protected = Router::new()
         .route("/api/logout", post(logout))
+        .route("/api/launch", post(launch))
         .route("/api/app", get(app_info))
         .route("/api/fs", get(fs_list))
-        .route("/api/vault/create", post(vault_create))
-        .route("/api/vault/open", post(vault_open))
-        .route("/api/vault/close", post(vault_close))
-        .route("/api/recent", delete(recent_forget))
-        .route("/api/settings", get(settings_get).put(settings_put))
-        .route("/api/llm/test", post(llm_test))
-        .route("/api/status", get(status))
-        .route("/api/adapter/uteke/probe", get(uteke_probe))
-        .route("/api/adapter/uteke/install", post(uteke_install))
-        .route("/api/reindex", post(reindex))
-        .route("/api/tree", get(tree))
-        .route("/api/note", get(note_get).put(note_put).post(note_post))
-        .route("/api/folder", post(folder_post))
-        .route("/api/move", post(move_post))
-        .route("/api/entry", delete(entry_delete))
+        .route("/api/events", get(app_events))
+        .route("/api/live", get(live))
+        .route("/api/tokens", get(tokens_list).post(tokens_create))
+        .route("/api/tokens/{id}", delete(tokens_delete))
+        .route("/api/workspaces", post(workspace_create))
+        .route("/api/workspaces/open", post(workspace_open))
+        .route("/api/workspaces/{id}", delete(workspace_forget))
+        .route("/api/requirements", get(requirements_list))
+        .route("/api/requirements/{id}/install", post(requirement_install))
         .route(
-            "/api/upload",
-            post(upload).layer(DefaultBodyLimit::disable()),
+            "/api/connections",
+            get(connections_list).post(connections_create),
         )
-        .route("/api/raw", get(raw))
-        .route("/api/meta", get(meta))
-        .route("/api/resolve", post(resolve))
-        .route("/api/media/process", post(media_process))
-        .route("/api/daily", post(daily))
-        .route("/api/search", get(search))
-        .route("/api/similar", get(similar))
-        .route("/api/tags", get(tags))
-        .route("/api/tag", get(tag))
-        .route("/api/graph", get(graph))
-        .route("/api/events", get(events))
+        .route("/api/connections/{id}", delete(connections_delete))
+        .route(
+            "/api/connections/{id}/workspaces",
+            get(connection_workspaces),
+        )
+        .route("/api/connections/{id}/clone", post(connection_clone))
+        .route("/api/mcp", get(mcp_info))
+        .route(
+            "/mcp",
+            post(crate::mcp::http)
+                .get(crate::mcp::method_not_allowed)
+                .delete(crate::mcp::method_not_allowed),
+        )
+        .nest("/api/w/{id}", workspace)
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     Router::new()
@@ -678,46 +1090,80 @@ pub fn router(state: Arc<AppState>) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::instance::testing::empty_instance;
+    use otake_core::app::AppStore;
+
+    fn state(runtime_token: Option<&str>) -> (AppState, String) {
+        let mut instance = empty_instance();
+        let (_, device) = instance
+            .add_token("laptop", Role::Device, None)
+            .expect("a device token");
+        let store = AppStore::at(&std::env::temp_dir().join("otake-no-such-dir/app.json"));
+        (
+            AppState::new(
+                Mode::Server,
+                None,
+                runtime_token.map(str::to_owned),
+                instance,
+                store,
+            ),
+            device,
+        )
+    }
+
+    fn bearer(token: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+        );
+        headers
+    }
+
+    fn cookie(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        let cookie = format!("theme=dark; {COOKIE}={value}");
+        headers.insert(header::COOKIE, HeaderValue::from_str(&cookie).unwrap());
+        headers
+    }
 
     #[test]
-    fn auth_accepts_bearer_or_session_cookie_only() {
-        let token = "s3cret";
-        let mut headers = HeaderMap::new();
-        assert!(!authorized(&headers, token));
-
-        headers.insert(
-            header::AUTHORIZATION,
-            HeaderValue::from_static("Bearer s3cret"),
-        );
-        assert!(authorized(&headers, token));
-        headers.insert(
-            header::AUTHORIZATION,
-            HeaderValue::from_static("Bearer s3cres"),
-        );
-        assert!(!authorized(&headers, token));
+    fn a_token_decides_who_calls_and_the_cookie_stands_for_it() {
+        let (state, device) = state(Some("the-runtime-admin-token"));
+        assert!(caller(&HeaderMap::new(), &state).is_none());
+        assert!(caller(&bearer("the-runtime-admin-tokeN"), &state).is_none());
+        assert!(caller(&bearer("the-runtime-admin-token"), &state).is_some_and(|c| c.admin));
+        assert!(caller(&bearer(&device), &state).is_some_and(|c| !c.admin));
 
         // The cookie holds a digest, never the token itself.
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            header::COOKIE,
-            HeaderValue::from_static("otake_session=s3cret"),
-        );
-        assert!(!authorized(&headers, token));
-        let cookie = format!("theme=dark; {COOKIE}={}", session_value(token));
-        headers.insert(header::COOKIE, HeaderValue::from_str(&cookie).unwrap());
-        assert!(authorized(&headers, token));
-        assert!(!session_cookie(token).to_str().unwrap().contains(token));
+        assert!(caller(&cookie(&device), &state).is_none());
+        let (_, value) = state.authenticate(&device).unwrap();
+        assert!(!value.contains(&device));
+        assert!(caller(&cookie(&value), &state).is_some_and(|c| !c.admin));
+        let (_, admin_value) = state.authenticate("the-runtime-admin-token").unwrap();
+        assert!(caller(&cookie(&admin_value), &state).is_some_and(|c| c.admin));
+    }
+
+    #[test]
+    fn a_revoked_token_and_its_cookie_stop_working() {
+        let (state, device) = state(None);
+        let (_, value) = state.authenticate(&device).unwrap();
+        state.instance().revoke_token("laptop").unwrap();
+        assert!(state.authenticate(&device).is_none());
+        assert!(caller(&cookie(&value), &state).is_none());
     }
 
     #[test]
     fn launch_code_signs_in_once() {
-        let store = otake_core::app::AppStore::at(&std::env::temp_dir().join("otake-no-such-dir"));
-        let state = AppState::new("s3cret".into(), false, store);
+        let (state, _) = state(Some("the-runtime-admin-token"));
         // Nothing issued: nothing is accepted, the empty string included.
-        assert!(!state.redeem_launch_code(""));
+        assert!(state.redeem_launch_code("").is_none());
         let code = state.issue_launch_code();
-        assert!(!state.redeem_launch_code("wrong"));
-        assert!(state.redeem_launch_code(&code));
-        assert!(!state.redeem_launch_code(&code));
+        assert!(state.redeem_launch_code("wrong").is_none());
+        let value = state
+            .redeem_launch_code(&code)
+            .expect("the code works once");
+        assert!(caller(&cookie(&value), &state).is_some_and(|c| c.admin));
+        assert!(state.redeem_launch_code(&code).is_none());
     }
 }

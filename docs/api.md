@@ -1,71 +1,141 @@
 # Otake HTTP API
 
 Everything the web UI does goes through this API, so a headless Otake is a complete
-knowledge base for scripts and agents too.
+knowledge base for scripts and agents too. Agents can also use the [MCP endpoint](#mcp).
 
 - Base URL: `http://<host>:<port>` (default `http://127.0.0.1:7878`).
-- All routes live under `/api`. Bodies and answers are JSON unless stated.
-- Paths are vault-relative, `/`-separated, never start with `/`, never contain `..`.
-  `""` is the vault root.
-- Times (`mtime`, `processed_at`, `last_opened`) are Unix milliseconds.
+- All routes live under `/api` (and `/mcp`). Bodies and answers are JSON unless stated.
+- A **workspace** is a folder of notes and attachments registered with this Otake instance.
+  Several can be open at once; everything about one workspace lives under `/api/w/{id}`.
+- Paths are workspace-relative, `/`-separated, never start with `/`, never contain `..`.
+  `""` is the workspace root.
+- Times (`mtime`, `processed_at`, `last_opened`, `created`) are Unix milliseconds.
 - Errors: non-2xx with `{"error": "<code>", "message": "<human text>"}`.
-  Codes: `unauthorized` (401), `invalid` (400), `not_found` (404), `conflict` (409),
-  `no_vault` (409, no vault is open), `locked` (403, vault switching is disabled),
-  `unavailable` (503, adapter or LLM not ready), `internal` (500).
+  Codes: `unauthorized` (401), `forbidden` (403: needs an admin token, or not offered in this
+  mode), `invalid` (400), `not_found` (404), `conflict` (409), `unavailable` (503, adapter,
+  model or remote server not ready), `internal` (500).
+
+## Modes
+
+- `desktop`: `otake`. Loopback, one random token per run, the folder browser is available.
+- `server`: `otake serve`. Needs configured credentials (see [Tokens](#tokens)); workspaces
+  live under one root folder; the folder browser is off.
 
 ## Authentication
 
-Every route except `GET /api/session` and `POST /api/login` needs the server token.
+Every route except `GET /api/session` and `POST /api/login` needs a token.
 
 - `Authorization: Bearer <token>`, or
 - the `otake_session` cookie that `POST /api/login` sets (HttpOnly, SameSite=Strict).
-  The page uses the cookie, so `<img>`, `<video>` and `<iframe>` can load `/api/raw`.
+  The page uses the cookie, so `<img>`, `<video>` and `<iframe>` can load `/api/w/{id}/raw`.
 - Opening `/?token=<token>` in a browser sets the cookie and redirects to `/`. The window the
   desktop app opens itself uses `/?launch=<code>` instead: a code that works once, so the token
   never appears in a process list.
 
+A token is `admin` or `device`. A device token reads and writes workspaces (UI, MCP, sync); it
+cannot manage tokens, install requirements, change settings, or remove workspaces: those
+answer 403 `forbidden`. The desktop app's own token is an admin token.
+
 | Route | Body | Answer |
 |---|---|---|
-| `GET /api/session` | | `{"authenticated": bool, "version": "0.1.0"}` |
+| `GET /api/session` | | `{"authenticated": bool, "admin": bool, "mode": "desktop" \| "server", "version": "0.2.0"}` |
 | `POST /api/login` | `{"token": "..."}` | 204 and the cookie; 401 `unauthorized` |
 | `POST /api/logout` | | 204, cookie cleared |
 
-## App and vaults
+### Tokens
 
 ```ts
-type VaultInfo = { name: string; path: string /* absolute, on the server */ };
-type RecentVault = { name: string; path: string; last_opened: number; exists: boolean };
+type Token = { id: string; name: string; role: "admin" | "device"; created: number; last_used: number | null };
+```
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /api/tokens` | | `Token[]` (admin) |
+| `POST /api/tokens` | `{"name": "laptop", "role": "device"}` | `Token & {"token": string}`: the secret is shown this once (admin). 409 when the name is taken |
+| `DELETE /api/tokens/{id}` | | 204 (admin). The last admin token cannot be removed: 409 |
+
+Only hashes are stored (`instance.toml`). `otake serve` does not start without at least one
+admin token, from `otake server init`, `otake server token add`, `--token` or `OTAKE_TOKEN`.
+
+## App and workspaces
+
+```ts
+type WorkspaceInfo = {
+  id: string;                   // 32 hex digits, stable for the folder
+  name: string;
+  path: string;                 // absolute, on the machine Otake runs on
+  open: boolean;                // its engine and watcher are running
+  exists: boolean;              // the folder is still there
+  last_opened: number;
+  remote: { connection: string; name: string } | null;   // linked to a server (see Sync)
+};
 type AppInfo = {
   version: string;
-  vault: VaultInfo | null;      // null: show the vault picker
-  recent: RecentVault[];        // newest first
-  vault_locked: boolean;        // true: the server was started for one vault; no picker
-  home: string;                 // the server user's home directory (start of the folder browser)
+  mode: "desktop" | "server";
+  admin: boolean;               // the caller's token is an admin token
+  workspaces: WorkspaceInfo[];  // most recently opened first
+  home: string | null;          // desktop: start of the folder browser
+  root: string | null;          // server: the folder workspaces are created in
 };
 ```
 
 | Route | Body / query | Answer |
 |---|---|---|
 | `GET /api/app` | | `AppInfo` |
-| `GET /api/fs?path=<abs>` | `path` optional (default: `home`) | `{"path": abs, "parent": abs \| null, "dirs": [{"name", "path", "is_vault": bool}]}`; directories only, hidden ones left out. 403 `locked` when `vault_locked` |
-| `POST /api/vault/create` | `{"parent": abs, "name": "My Vault"}` | `VaultInfo`; creates `<parent>/<name>`, opens it. 409 when the folder exists and is not empty |
-| `POST /api/vault/open` | `{"path": abs}` | `VaultInfo`; any existing folder can be a vault |
-| `POST /api/vault/close` | | 204 |
-| `DELETE /api/recent?path=<abs>` | | 204; forgets a recent vault (files untouched) |
+| `GET /api/fs?path=<abs>` | `path` optional (default: `home`) | `{"path": abs, "parent": abs \| null, "dirs": [{"name", "path", "is_workspace": bool}]}`; directories only, hidden ones left out. Desktop only |
+| `POST /api/workspaces` | `{"name": "Notes", "parent"?: abs}` | `WorkspaceInfo`; creates `<parent>/<name>` (desktop, `parent` required) or `<root>/<name>` (server), registers and opens it. 409 when the folder exists and is not empty |
+| `POST /api/workspaces/open` | `{"path": abs}` | `WorkspaceInfo`; registers and opens an existing folder. Desktop only |
+| `DELETE /api/workspaces/{id}` | | 204; closes and forgets the workspace, files untouched (admin) |
+| `POST /api/w/{id}/close` | | 204; stops its engine and watcher, it stays registered |
+| `GET /api/events` | | SSE, app level: `workspaces {}` (reload `/api/app`), `requirements {}` (reload `/api/requirements`) |
 
-All three vault routes answer 403 `locked` when `vault_locked`.
-Every route below answers 409 `no_vault` while no vault is open.
+Any `/api/w/{id}/…` request opens a registered workspace that is not open yet (the first
+request waits for it). An unknown `id` is 404 `not_found`.
+
+## Requirements
+
+What this instance needs installed, and what Otake can install itself.
+
+```ts
+type Requirement = {
+  id: "uteke" | "ffmpeg" | "whisper" | "whisper_model" | "diarization";
+  title: string;
+  purpose: string;             // one sentence: what stops working without it
+  status: "ok" | "missing" | "outdated" | "installing" | "failed";
+  detail: string;              // version and path, or what is wrong, or the install error
+  installable: boolean;        // Otake can install it itself on this machine
+  hint: string;                // how to install it by hand
+  progress: string | null;     // while installing: the latest step
+  models?: { name: string; size_mb: number; note: string; installed: boolean; selected: boolean }[];   // whisper_model only
+};
+```
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /api/requirements` | | `Requirement[]` |
+| `POST /api/requirements/{id}/install` | `{"model"?: "small"}` (`whisper_model` only) | 202; runs in the background, follow it through `GET` and the `requirements` event (admin). 409 while that install is running; 400 when not `installable` |
+
+- `uteke`: the knowledge engine (search by meaning). Installed by downloading the pinned release.
+- `ffmpeg`: video frames, audio conversion. Never installed by Otake (`hint` says how).
+- `whisper`: whisper.cpp's `whisper-cli` for local speech to text. Installed by building the
+  pinned release from source; needs `cmake` and a C++ compiler (`detail` says which is missing).
+- `whisper_model`: the model local speech to text uses; `selected` is the instance default.
+- `diarization`: sherpa-onnx's speaker diarization and its two models: tells the speakers of a
+  recording apart. Installed by downloading the pinned release (about 480 MB to fetch).
 
 ## Settings
+
+Per workspace. A new workspace starts from the instance defaults (`[defaults]` in
+`instance.toml`).
 
 ```ts
 type MediaMode = "reference" | "advanced";
 type Settings = {
-  setup_done: boolean;                 // false: show the first-run setup after the picker
+  setup_done: boolean;                 // false: show the first-run setup
   adapter: {
     kind: "uteke" | "builtin";
     uteke: {
-      mode: "managed" | "external";    // managed: Otake runs uteke-serve for this vault
+      mode: "managed" | "external";    // managed: Otake runs uteke-serve for this workspace
       url: string;                     // external only, e.g. "http://127.0.0.1:8767"
       token_set: boolean;              // read only
       token?: string | null;           // write only: omitted/null keeps, "" clears
@@ -74,23 +144,39 @@ type Settings = {
   };
   media: {
     image: MediaMode;                  // reference: indexed by name and by the notes that embed it
-    audio: MediaMode;                  // advanced: sent to the multimodal model; the answer is indexed
-    video: MediaMode;
+    audio: MediaMode;                  // advanced: transcribed (see stt) and, with a model, summarised
+    video: MediaMode;                  // advanced: key frames to the model, audio track transcribed
     pdf_text: boolean;                 // extract and index the text of PDFs
+  };
+  stt: {                               // speech to text for audio and for the audio track of video
+    mode: "local" | "remote" | "chat"; // local: whisper.cpp on this machine; remote: an
+                                       // OpenAI-compatible /audio/transcriptions endpoint of its
+                                       // own; chat: the audio goes to the multimodal chat model
+    language: string;                  // ISO 639-1 code, "" = detect
+    vad: boolean;                      // local mode: Silero VAD skips silence before transcribing
+                                       // (faster, fewer invented words); installed with the model
+    speakers: boolean;                 // tell the speakers apart (local mode, needs `diarization`)
+    local: { model: string };          // a whisper model name, e.g. "small"
+    remote: {
+      base_url: string;
+      api_key_set: boolean;            // read only
+      api_key?: string | null;         // write only: omitted/null keeps, "" clears
+      model: string;                   // e.g. "whisper-1"
+    };
+    overridden: ("base_url" | "api_key" | "model")[];   // read only: `remote` fields fixed by the instance
   };
   llm: {
     base_url: string;                  // OpenAI-compatible, e.g. "https://api.openai.com/v1"
     api_key_set: boolean;              // read only
     api_key?: string | null;           // write only: omitted/null keeps, "" clears
     model: string;                     // multimodal chat model
-    audio_strategy: "chat" | "transcription";   // chat: input_audio part; transcription: /audio/transcriptions
-    transcription_model: string;
-    video_strategy: "frames" | "video_url";     // frames: ffmpeg key frames + audio track; video_url: whole file
+    video_strategy: "frames" | "video_url";     // frames: ffmpeg key frames + transcript; video_url: whole file
     video_frames: number;              // 1..32
     max_file_mb: number;               // larger payloads are downscaled or refused
     language: string;                  // language of the generated text, "" = the model decides
-    overridden: ("base_url" | "api_key" | "model")[];   // read only: fixed by the server's environment
+    overridden: ("base_url" | "api_key" | "model")[];   // read only: fixed by the instance
   };
+  minutes: { folder: string };         // where meeting minutes are created, default "Meetings"
   daily: { folder: string; format: string /* strftime, default "%Y-%m-%d" */ };
   attachments: { folder: string };     // where uploads from the editor go
 };
@@ -98,20 +184,21 @@ type Settings = {
 
 | Route | Body | Answer |
 |---|---|---|
-| `GET /api/settings` | | `Settings` |
-| `PUT /api/settings` | whole `Settings` | `Settings`; a changed `adapter` restarts the adapter and re-indexes, a changed `media` or `llm` re-queues media |
-| `POST /api/llm/test` | optional `{"base_url", "api_key", "model"}` (unsaved values to try) | `{"ok": bool, "model": string, "message": string}` (always 200) |
+| `GET /api/w/{id}/settings` | | `Settings` |
+| `PUT /api/w/{id}/settings` | whole `Settings` | `Settings` (admin); a changed `adapter` restarts the adapter and re-indexes; a changed `media`, `stt` or `llm` queues the media files that have no result yet. A file that was already processed keeps its result until `POST /media/process` |
+| `POST /api/w/{id}/llm/test` | optional `{"base_url", "api_key", "model"}` (unsaved values to try) | `{"ok": bool, "model": string, "message": string}` (always 200) |
 
-`OTAKE_LLM_BASE_URL`, `OTAKE_LLM_API_KEY` and `OTAKE_LLM_MODEL` in the server's environment win
-over the stored settings. `GET` shows the effective `base_url` and `model` and lists the fixed
-fields in `overridden`; `PUT` ignores what is sent for them.
+The instance can fix the model endpoints for all its workspaces: `OTAKE_LLM_BASE_URL`,
+`OTAKE_LLM_API_KEY`, `OTAKE_LLM_MODEL` and `OTAKE_STT_BASE_URL`, `OTAKE_STT_API_KEY`,
+`OTAKE_STT_MODEL` in the environment, or `[llm]` and `[stt]` in `instance.toml` (the
+environment wins). `GET` shows the effective values and lists the fixed fields in
+`overridden`; `PUT` ignores what is sent for them.
 
 An API key belongs to the endpoint it was entered for. Saving another `base_url` without a new
 `api_key` clears the stored key, and a test of another `base_url` needs its key in the request:
-neither a saved key nor the environment's key is sent to an endpoint it was not configured with.
-When the key comes from the environment, set `OTAKE_LLM_BASE_URL` too.
+neither a saved key nor the instance's key is sent to an endpoint it was not configured with.
 
-## Status and adapter
+## Status
 
 ```ts
 type Status = {
@@ -125,27 +212,20 @@ type Status = {
     similar: boolean;                  // "similar notes" available
   };
   index: { total: number; indexed: number; pending: number; failed: number; running: boolean };
-  media: { queued: number; processing: string | null /* path */; failed: number };
-  ffmpeg: boolean;                     // needed for video frames and for converting audio/images
-};
-type UtekeProbe = {
-  found: boolean;
-  path: string | null;
-  version: string | null;
-  ok: boolean;                         // found and version >= min_version
-  min_version: string;
-  source: "settings" | "otake" | "path" | null;
-  installable: boolean;                // a release exists for this OS/CPU
-  pinned_version: string;              // the version "install" downloads
+  media: {
+    queued: number;
+    processing: string | null;         // path
+    progress: number | null;           // 0..100 while a transcription reports it
+    failed: number;
+  };
+  ffmpeg: boolean;
 };
 ```
 
 | Route | Body | Answer |
 |---|---|---|
-| `GET /api/status` | | `Status` |
-| `GET /api/adapter/uteke/probe` | | `UtekeProbe` |
-| `POST /api/adapter/uteke/install` | | `UtekeProbe` after downloading the pinned release into Otake's data directory (checksum verified). Can take a minute |
-| `POST /api/reindex` | `{"full": bool}` | 202; `full` forgets what was sent and sends everything again |
+| `GET /api/w/{id}/status` | | `Status` |
+| `POST /api/w/{id}/reindex` | `{"full": bool}` | 202; `full` forgets what was sent and sends everything again |
 
 ## Files
 
@@ -157,17 +237,29 @@ type Link = {
   display: string | null;    // alias after "|"
   embed: boolean;            // ![[...]] or ![](...)
   line: number;              // 1-based
-  resolved: string | null;   // vault path, null when nothing matches
+  resolved: string | null;   // workspace path, null when nothing matches
   kind: Kind | null;         // kind of the resolved file
 };
-type Backlink = { path: string; title: string; line: number; context: string /* the line */; embed: boolean };
+type Backlink = { path: string; title: string; line: number; context: string /* the line, as text */; embed: boolean };
 type MediaState = {
   mode: "reference" | "advanced" | "text";   // text: PDF text extraction
   status: "reference" | "queued" | "processing" | "done" | "failed";
   text: string | null;       // generated description / transcript / extracted text (Markdown)
   error: string | null;
-  model: string | null;
+  model: string | null;      // what produced it, e.g. "whisper small" or the chat model
   processed_at: number | null;
+  speakers: Speaker[] | null;  // audio and video transcribed with `stt.speakers`
+};
+type Speaker = {
+  id: string;                // "S1", "S2", …: stable for this file's content
+  name: string;              // "" until someone names the voice
+  seconds: number;           // how long this voice speaks
+};
+type MinutesState = {
+  status: "none" | "running" | "done" | "failed";
+  step: string;              // while running: what it is doing
+  note: string | null;       // done: path of the minutes note
+  error: string | null;
 };
 type FileMeta = {
   path: string; kind: Kind; title: string; size: number; mtime: number;
@@ -176,30 +268,38 @@ type FileMeta = {
   links: Link[];                                    // outgoing, notes only
   backlinks: Backlink[];
   media: MediaState | null;                         // image, pdf, audio, video only
+  minutes: MinutesState | null;                     // audio and video only
 };
 ```
 
 | Route | Body / query | Answer |
 |---|---|---|
-| `GET /api/tree` | | `{"name": vault name, "entries": Entry[]}`; flat, every folder and file, sorted by path. Hidden entries and `.otake` are left out |
-| `GET /api/note?path=` | | `{"path", "content", "mtime", "meta": FileMeta}`; notes only |
-| `PUT /api/note?path=` | `{"content": string, "base_mtime"?: number}` | `{"mtime", "meta": FileMeta}`; 409 `conflict` when `base_mtime` is given and the file changed on disk since |
-| `POST /api/note` | `{"path": "folder/Name.md", "content"?: string}` | `Entry`; parent folders are created; 409 when it exists |
-| `POST /api/folder` | `{"path": "a/b"}` | `Entry` |
-| `POST /api/move` | `{"from": path, "to": path}` | `{"entry": Entry, "updated_notes": number}`; file or folder, rename or move; links in other notes are rewritten; 409 when `to` exists |
-| `DELETE /api/entry?path=` | | 204; moved to `.otake/trash/` |
-| `POST /api/upload?dir=&name=` | raw file bytes (any content type) | `Entry`; without `dir` the file goes to the attachments folder, an empty `dir` is the vault root; an existing name gets a ` 1`, ` 2` suffix |
-| `GET /api/raw?path=` | | the file's bytes with its content type; `Range` supported |
-| `GET /api/meta?path=` | | `FileMeta`; any file |
-| `POST /api/resolve` | `{"from": path, "links": string[]}` | `{"resolved": {"<link>": {"path": string, "kind": Kind} \| null}}`; the same resolver as `Link.resolved` |
-| `POST /api/media/process` | `{"path": path}` | 202; sends one image, audio or video file to the model now, whatever its mode |
-| `POST /api/daily` | | `{"path": string, "created": bool}`; today's daily note, created when missing |
+| `GET /api/w/{id}/tree` | | `{"name": workspace name, "entries": Entry[]}`; flat, every folder and file, sorted by path. Hidden entries and `.otake` are left out |
+| `GET /api/w/{id}/note?path=` | | `{"path", "content", "mtime", "meta": FileMeta}`; notes only |
+| `PUT /api/w/{id}/note?path=` | `{"content": string, "base_mtime"?: number}` | `{"mtime", "meta": FileMeta}`; 409 `conflict` when `base_mtime` is given and the file changed on disk since |
+| `POST /api/w/{id}/note` | `{"path": "folder/Name.md", "content"?: string}` | `Entry`; parent folders are created; 409 when it exists |
+| `POST /api/w/{id}/folder` | `{"path": "a/b"}` | `Entry` |
+| `POST /api/w/{id}/move` | `{"from": path, "to": path}` | `{"entry": Entry, "updated_notes": number}`; file or folder, rename or move; links in other notes are rewritten; 409 when `to` exists |
+| `DELETE /api/w/{id}/entry?path=` | | 204; moved to `.otake/trash/` |
+| `POST /api/w/{id}/upload?dir=&name=` | raw file bytes (any content type) | `Entry`; without `dir` the file goes to the attachments folder, an empty `dir` is the workspace root; an existing name gets a ` 1`, ` 2` suffix |
+| `GET /api/w/{id}/raw?path=` | | the file's bytes with its content type; `Range` supported |
+| `GET /api/w/{id}/meta?path=` | | `FileMeta`; any file |
+| `POST /api/w/{id}/resolve` | `{"from": path, "links": string[]}` | `{"resolved": {"<link>": {"path": string, "kind": Kind} \| null}}`; the same resolver as `Link.resolved` |
+| `POST /api/w/{id}/media/process` | `{"path": path}` | 202; processes one image, audio or video file now, whatever its mode |
+| `PUT /api/w/{id}/speakers?path=` | `{"names": {"S1": "Budi", "S2": ""}}` | `FileMeta`; names the voices of one recording (`""` removes a name). The transcript, search and minutes written afterwards use the names; unnamed voices read `Speaker 1`, `Speaker 2`, … |
+| `POST /api/w/{id}/minutes` | `{"path": path}` | 202; writes meeting minutes of an audio or video file as a note in `minutes.folder`. Transcribes the file first when that has not happened. Follow `FileMeta.minutes` through the `meta` event. 409 while it is running for that file; 503 when no chat model is configured |
+| `POST /api/w/{id}/daily` | | `{"path": string, "created": bool}`; today's daily note, created when missing |
 
 Link resolution (wikilinks `[[Target]]`, `[[Target|alias]]`, `[[Target#Heading]]`, embeds
-`![[file]]`, and relative Markdown links): the part before `#` is tried as (1) an exact vault
+`![[file]]`, and relative Markdown links): the part before `#` is tried as (1) an exact workspace
 path, (2) that path plus `.md`, (3) the same two relative to the linking note's folder,
 (4) a file whose name, or name without `.md`, equals it ignoring case; with several
 candidates the one in the linking note's folder wins, then the shortest path.
+
+Minutes are a Markdown note: front matter (`type: minutes`, `source`, `date`), a header table,
+agenda, summary, discussion per topic, numbered decisions, an action-item table, risks, open
+points, and Mermaid diagrams where the meeting described a flow or a schedule. They are written
+in the language of the transcript and never state what the recording does not.
 
 ## Knowledge
 
@@ -209,20 +309,110 @@ type Hit = { path: string; title: string; kind: Kind; snippet: string; heading: 
 
 | Route | Query | Answer |
 |---|---|---|
-| `GET /api/search?q=&mode=&limit=` | `mode`: `hybrid` (default), `semantic`, `fts`; `limit` 1..50, default 20 | `{"hits": Hit[], "mode": string, "adapter": string, "degraded": bool}`; `degraded`: the adapter was not ready and a plain text scan of the notes answered |
-| `GET /api/similar?path=&limit=` | | `{"hits": Hit[]}`; empty when the adapter cannot do it |
-| `GET /api/tags` | | `[{"tag": string, "count": number}]`, most used first |
-| `GET /api/tag?name=` | | `[{"path", "title"}]`: notes with that tag or a nested tag below it |
-| `GET /api/graph` | | `{"nodes": [{"id": string, "title": string, "kind": Kind, "exists": bool}], "edges": [{"source": id, "target": id, "embed": bool}]}`; `id` is the vault path, or `?<target>` for a link to a note that does not exist. Attachments appear only when something links to them |
+| `GET /api/w/{id}/search?q=&mode=&limit=` | `mode`: `hybrid` (default), `semantic`, `fts`; `limit` 1..50, default 20 | `{"hits": Hit[], "mode": string, "adapter": string, "degraded": bool}`; `degraded`: the adapter was not ready and a plain text scan of the notes answered |
+| `GET /api/w/{id}/similar?path=&limit=` | | `{"hits": Hit[]}`; empty when the adapter cannot do it |
+| `GET /api/w/{id}/tags` | | `[{"tag": string, "count": number}]`, most used first |
+| `GET /api/w/{id}/tag?name=` | | `[{"path", "title"}]`: notes with that tag or a nested tag below it |
+| `GET /api/w/{id}/graph` | | `{"nodes": [{"id": string, "title": string, "kind": Kind, "exists": bool}], "edges": [{"source": id, "target": id, "embed": bool}]}`; `id` is the workspace path, or `?<target>` for a link to a note that does not exist. Attachments appear only when something links to them |
 
 ## Events
 
-`GET /api/events` is a Server-Sent Events stream. Each event has a name and JSON data.
+`GET /api/w/{id}/events` is a Server-Sent Events stream. Each event has a name and JSON data.
 
 | Event | Data | Meaning |
 |---|---|---|
-| `tree` | `{}` | files were added, removed or renamed: reload `/api/tree` |
+| `tree` | `{}` | files were added, removed or renamed: reload `tree` |
 | `file` | `{"path", "mtime"}` | a file's content changed (also after the UI's own save: compare `mtime`) |
-| `meta` | `{"path"}` | derived data changed (media processed, backlinks of that file changed) |
-| `status` | `{}` | reload `/api/status` |
-| `vault` | `{}` | a vault was opened or closed: reload `/api/app` |
+| `meta` | `{"path"}` | derived data changed (media processed, minutes, backlinks of that file) |
+| `status` | `{}` | reload `status` |
+| `remote` | `{}` | reload `remote` |
+
+`GET /api/live` is the same over one WebSocket, for pages: a browser allows a page six HTTP
+connections to a server and every event stream holds one, so the web UI uses this instead.
+The client sends `{"workspace": "<id>" | null}` to choose the workspace it follows; the
+server sends `{"scope": "app" | "workspace", "event": string, "data": object}` with the events
+of both tables (`/api/events` and the one above), plus `following`, `unavailable`, `closed`
+and `reload` (events were dropped: reload everything) for the workspace. Authenticated by the
+session cookie; a request with a foreign `Origin` is refused.
+
+## Sync
+
+An instance can link a workspace to the same workspace on another Otake (a server): files then
+flow both ways, live. The linking side does the work; the other side only answers the
+`sync` routes below.
+
+```ts
+type Connection = { id: string; name: string; url: string };       // the token is never returned
+type RemoteWorkspace = { id: string; name: string };
+type RemoteStatus = {
+  linked: boolean;
+  connection: Connection | null;
+  workspace: RemoteWorkspace | null;     // the workspace on the server
+  state: "idle" | "syncing" | "offline" | "error";
+  message: string;                       // what it is doing, or why it cannot
+  last_sync: number | null;
+  pending: number;                       // files still to send or fetch
+  conflicts: string[];                   // conflict copies written since the link was made, newest first (max 20)
+};
+```
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /api/connections` | | `Connection[]` |
+| `POST /api/connections` | `{"url": "https://otake.example", "token": "...", "name"?: string}` | `Connection`; the server is contacted first: 400 when the URL does not answer as Otake, 401 when it refuses the token (admin) |
+| `DELETE /api/connections/{id}` | | 204; 409 while a workspace is linked through it (admin) |
+| `GET /api/connections/{id}/workspaces` | | `RemoteWorkspace[]`: what the server has |
+| `POST /api/connections/{id}/clone` | `{"workspace": remote id, "parent": abs}` | `WorkspaceInfo`; creates `<parent>/<name>` here, linked, and starts fetching. Desktop only |
+| `GET /api/w/{id}/remote` | | `RemoteStatus` |
+| `PUT /api/w/{id}/remote` | `{"connection": id, "workspace"?: remote id}` | `RemoteStatus`; without `workspace` a workspace of the same name is created on the server (admin) |
+| `DELETE /api/w/{id}/remote` | | 204; unlinks, files stay on both sides (admin) |
+| `POST /api/w/{id}/remote/sync` | | 202; syncs now |
+
+How a pass decides, per file, from three hashes (here, there, and at the last sync):
+changed on one side only: that change wins (a deletion is a change); changed on both sides to
+the same content: nothing to do; changed on both sides differently: this side's version stays,
+the server's is kept next to it as `Name (conflict <server> <date> <time>).ext`, and both go to
+the server; deleted on one side and changed on the other: the change wins. Deletions go to the
+other side's `.otake/trash/`. Hidden files and `.otake` do not sync. Empty folders do not sync.
+
+While a workspace is linked, this side does not process media itself: it takes the server's
+transcript or description of a file (same content, same answer) with its speakers, tells the
+server when a speaker is named here, and asks the server to write minutes. Names given on the
+server afterwards arrive when the file is processed again here.
+
+Routes the other side answers:
+
+| Route | Body / query | Answer |
+|---|---|---|
+| `GET /api/w/{id}/sync/manifest` | | `{"name": string, "files": [{"path", "size", "mtime", "hash"}]}`; `hash` is the SHA-256 of the content |
+| `PUT /api/w/{id}/sync/file?path=&base=` | raw bytes | `{"hash", "mtime"}`; `base` is the hash the sender believes is there (`""`: no file). 409 `conflict` when it is something else |
+| `DELETE /api/w/{id}/sync/file?path=&base=` | | 204; 409 `conflict` when the content is not `base` |
+| `GET /api/w/{id}/sync/derived?hash=` | | the stored transcript or description of the file with that content: `{"status": "done" \| "failed" \| "pending" \| "none", "text": string \| null, "model": string \| null, "error": string \| null, "processed_at": number \| null, "template": string \| null, "speakers": [{"id", "seconds"}], "names": {"S1": "Budi"}}`; `none`: nothing is stored and this side is not going to produce it. `template` is `text` with `{{S1}}` in place of the speakers' names |
+
+## MCP
+
+`POST /mcp` speaks the Model Context Protocol (Streamable HTTP, JSON answers) with the same
+tokens as the API. `otake mcp` is the same server over stdio: without options it uses the
+Otake running on this machine (starting one when none runs); with `--url` and `--token` it
+bridges to a server.
+
+`GET /api/mcp` answers what a settings page needs to show:
+`{"http_url": string, "stdio": {"command": string, "args": string[]}, "tools": [{"name", "description"}]}`.
+
+Tools (every tool but `list_workspaces` takes `workspace`: an id or a name; it may be left
+out while exactly one workspace is registered):
+
+| Tool | Arguments | Does |
+|---|---|---|
+| `list_workspaces` | | names, ids, and whether each is open |
+| `search` | `query`, `mode`?, `limit`? | hits with path, title, snippet |
+| `read` | `path` | a note's Markdown, or the transcript/description/text of an attachment, plus tags, links and backlinks |
+| `list` | `folder`? | entries below a folder |
+| `write_note` | `path`, `content`, `overwrite`? | creates a note; replaces one only with `overwrite` |
+| `append_note` | `path`, `content` | appends to a note, creating it when missing |
+| `move` | `from`, `to` | renames or moves, links are rewritten |
+| `delete` | `path` | moves to the workspace trash |
+| `tags` | `tag`? | all tags with counts, or the notes of one tag |
+| `similar` | `path`, `limit`? | notes close in meaning |
+| `daily_note` | | today's daily note, created when missing |
+| `create_minutes` | `path` | meeting minutes of a recording; answers when the note exists |

@@ -21,43 +21,40 @@
 <Modal bind:open title={prompts.current?.title ?? ''} width="sm" onclose={() => prompts.cancel()}>
   {#if prompts.current?.kind === 'text'}
     {@const req = prompts.current}
-    <form class="prompt" onsubmit={submit}>
+    <form class="stack" onsubmit={submit}>
       <label class="field">
         <span>{req.label}</span>
         <!-- svelte-ignore a11y_autofocus: a prompt exists to take one answer -->
         <input class="input" bind:value autofocus autocomplete="off" />
       </label>
-      <div class="actions">
+      <div class="dialog-actions">
         <button type="button" class="btn" onclick={() => prompts.cancel()}>Cancel</button>
         <button type="submit" class="btn btn-primary">{req.okLabel}</button>
       </div>
     </form>
   {:else if prompts.current?.kind === 'confirm'}
     {@const req = prompts.current}
-    <p>{req.message}</p>
-    <div class="actions">
-      <button type="button" class="btn" onclick={() => prompts.answerConfirm(false)}>Cancel</button>
-      <button
-        type="button"
-        class="btn {req.danger ? 'btn-danger' : 'btn-primary'}"
-        onclick={() => prompts.answerConfirm(true)}
-      >
-        {req.okLabel}
-      </button>
+    <div class="stack">
+      <p class="message">{req.message}</p>
+      <div class="dialog-actions">
+        <button type="button" class="btn" onclick={() => prompts.answerConfirm(false)}>Cancel</button>
+        <button
+          type="button"
+          class="btn {req.danger ? 'btn-danger' : 'btn-primary'}"
+          onclick={() => prompts.answerConfirm(true)}
+        >
+          {req.okLabel}
+        </button>
+      </div>
     </div>
   {/if}
 </Modal>
 
 <style>
-  .prompt {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-
-  .actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
+  .message {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
   }
 </style>

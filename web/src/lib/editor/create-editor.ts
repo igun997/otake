@@ -1,4 +1,4 @@
-import { markdown } from '@codemirror/lang-markdown';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { Annotation, EditorState, type Extension } from '@codemirror/state';
 import { EditorView, keymap, placeholder } from '@codemirror/view';
 import { indentWithTab } from '@codemirror/commands';
@@ -31,7 +31,8 @@ export type EditorHandle = {
 export function createEditor(parent: HTMLElement, initial: string, hooks: EditorHooks): EditorHandle {
   const extensions: Extension[] = [
     minimalSetup,
-    markdown({ extensions: frontMatter }),
+    // GitHub-flavoured Markdown: without it a task's `[x]` parses as a link, and tables as text.
+    markdown({ base: markdownLanguage, extensions: frontMatter }),
     markdownLook,
     linkHighlight,
     search({ top: true }),

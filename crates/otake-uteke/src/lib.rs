@@ -1,8 +1,8 @@
 //! The uteke knowledge adapter.
 //!
-//! Every vault file becomes one uteke document (`/doc/*`): uteke chunks it,
+//! Every workspace file becomes one uteke document (`/doc/*`): uteke chunks it,
 //! embeds it and answers hybrid, semantic and full-text searches. The server
-//! is either a `uteke-serve` Otake runs for the vault, or one that already
+//! is either a `uteke-serve` Otake runs for the workspace, or one that already
 //! runs somewhere (another machine, Uteke Cloud) and is shared.
 
 pub mod install;
@@ -50,7 +50,7 @@ enum Target {
 
 pub struct UtekeAdapter {
     http: reqwest::Client,
-    /// Start of every slug of this vault; other documents in a shared store are left alone.
+    /// Start of every slug of this workspace; other documents in a shared store are left alone.
     prefix: String,
     target: Target,
     health: tokio::sync::Mutex<Option<(Instant, AdapterHealth)>>,
@@ -99,7 +99,7 @@ pub async fn create(settings: &UtekeSettings, ctx: &AdapterContext) -> Arc<dyn K
     {
         Ok(http) => Arc::new(UtekeAdapter {
             http,
-            prefix: format!("ot-{}-", &ctx.vault_id[..ctx.vault_id.len().min(8)]),
+            prefix: format!("ot-{}-", &ctx.workspace_id[..ctx.workspace_id.len().min(8)]),
             target,
             health: tokio::sync::Mutex::new(None),
         }),
@@ -110,8 +110,8 @@ pub async fn create(settings: &UtekeSettings, ctx: &AdapterContext) -> Arc<dyn K
 /// Identity of the store these settings point at.
 pub fn store_id(settings: &UtekeSettings, ctx: &AdapterContext) -> String {
     match settings.mode {
-        UtekeMode::Managed => format!("uteke:managed:{}", ctx.vault_id),
-        UtekeMode::External => format!("uteke:external:{}:{}", settings.url, ctx.vault_id),
+        UtekeMode::Managed => format!("uteke:managed:{}", ctx.workspace_id),
+        UtekeMode::External => format!("uteke:external:{}:{}", settings.url, ctx.workspace_id),
     }
 }
 
@@ -154,7 +154,7 @@ impl UtekeAdapter {
         }
     }
 
-    /// The slug of a vault path: this vault's prefix, a readable tail and a
+    /// The slug of a workspace path: this workspace's prefix, a readable tail and a
     /// hash of the whole path that keeps it unique.
     fn slug(&self, id: &str) -> String {
         let mut tail = String::new();
@@ -309,7 +309,7 @@ impl UtekeAdapter {
         AdapterHealth::ready(Some(version.to_string()))
     }
 
-    /// Search or similarity rows into hits of this vault, best first, one per document.
+    /// Search or similarity rows into hits of this workspace, best first, one per document.
     fn hits(&self, rows: &[Value], limit: usize) -> Vec<SearchHit> {
         let mut best: HashMap<&str, SearchHit> = HashMap::new();
         for row in rows {
@@ -382,7 +382,7 @@ impl KnowledgeAdapter for UtekeAdapter {
     }
 
     async fn upsert(&self, doc: &IndexDocument) -> Result<()> {
-        // The title carries the vault path: search results come back with
+        // The title carries the workspace path: search results come back with
         // slug and title, and the path is what Otake needs.
         let content = if doc.content.trim().is_empty() {
             doc.title.as_str()

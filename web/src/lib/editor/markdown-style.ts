@@ -3,47 +3,54 @@ import { EditorView } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
 import { frontMatterTag } from './front-matter';
 
-/** Source-mode look: bigger headings, emphasis, dimmed markup, coloured links. */
+/** Source-mode Markdown: the reader's heading sizes and weights, faint marks, underlined links. */
 const markdownHighlight = HighlightStyle.define([
-  { tag: tags.heading1, fontSize: '1.75em', fontWeight: '700', lineHeight: '1.3' },
-  { tag: tags.heading2, fontSize: '1.5em', fontWeight: '700', lineHeight: '1.3' },
-  { tag: tags.heading3, fontSize: '1.3em', fontWeight: '650' },
-  { tag: [tags.heading4, tags.heading5, tags.heading6], fontSize: '1.15em', fontWeight: '650' },
+  { tag: tags.heading1, fontSize: '1.875em', fontWeight: '600', lineHeight: '1.3' },
+  { tag: tags.heading2, fontSize: '1.5em', fontWeight: '600', lineHeight: '1.3' },
+  { tag: tags.heading3, fontSize: '1.25em', fontWeight: '600', lineHeight: '1.3' },
+  { tag: [tags.heading4, tags.heading5, tags.heading6], fontWeight: '600' },
   { tag: tags.heading, color: 'var(--text)' },
   { tag: tags.emphasis, fontStyle: 'italic' },
-  { tag: tags.strong, fontWeight: '700' },
+  { tag: tags.strong, fontWeight: '600' },
   { tag: tags.strikethrough, textDecoration: 'line-through' },
-  { tag: tags.link, color: 'var(--link)' },
-  { tag: tags.url, color: 'var(--link)' },
-  { tag: tags.monospace, fontFamily: 'var(--font-mono)', color: 'var(--accent-strong)' },
-  { tag: tags.quote, color: 'var(--text-muted)', fontStyle: 'italic' },
-  { tag: tags.list, color: 'var(--text-muted)' },
+  { tag: tags.link, color: 'var(--text)', textDecoration: 'underline', textDecorationColor: 'var(--link-underline)' },
+  { tag: tags.url, color: 'var(--text-faint)' },
+  { tag: tags.monospace, fontFamily: 'var(--font-mono)', fontSize: '0.85em', color: 'var(--text)' },
+  { tag: tags.quote, color: 'var(--text)' },
   { tag: tags.processingInstruction, color: 'var(--text-faint)' },
   { tag: tags.meta, color: 'var(--text-faint)' },
-  { tag: frontMatterTag, color: 'var(--text-faint)', fontFamily: 'var(--font-mono)', fontSize: '0.92em', fontWeight: 'normal' },
+  {
+    tag: frontMatterTag,
+    color: 'var(--text-muted)',
+    fontFamily: 'var(--font-mono)',
+    fontSize: '0.875em',
+    fontWeight: 'normal',
+  },
 ]);
 
 /** Layout and colours of the editor surface, all from the theme tokens. */
 const editorTheme = EditorView.theme({
+  // The page scrolls, not the editor: the title and the note share one column.
   '&': {
-    height: '100%',
-    backgroundColor: 'var(--bg)',
+    height: 'auto',
+    backgroundColor: 'transparent',
     color: 'var(--text)',
   },
   '.cm-scroller': {
+    overflow: 'visible',
     fontFamily: 'var(--font-text)',
     fontSize: 'var(--font-size-text)',
-    lineHeight: '1.65',
-    overflow: 'auto',
+    lineHeight: '1.5',
   },
   '.cm-content': {
-    maxWidth: '760px',
-    margin: '0 auto',
-    padding: '28px 48px 48vh',
+    padding: '0',
     caretColor: 'var(--text)',
   },
   '.cm-line': {
     padding: '0',
+  },
+  '.cm-activeLine, .cm-activeLineGutter': {
+    backgroundColor: 'transparent',
   },
   '&.cm-focused': {
     outline: 'none',
@@ -59,60 +66,97 @@ const editorTheme = EditorView.theme({
     borderLeftColor: 'var(--text)',
   },
   '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection': {
-    backgroundColor: 'var(--accent-soft)',
+    backgroundColor: 'var(--selection)',
   },
   '.cm-wikilink': {
-    color: 'var(--link)',
+    color: 'var(--text)',
+    textDecoration: 'underline',
+    textDecorationColor: 'var(--link-underline)',
   },
   '.cm-tag': {
-    color: 'var(--accent-strong)',
+    color: 'var(--text)',
+    backgroundColor: 'var(--bg-tag)',
+    borderRadius: 'var(--radius-sm)',
   },
   '.cm-panels': {
     backgroundColor: 'var(--bg-elev)',
     color: 'var(--text)',
     borderColor: 'var(--border)',
   },
-  '.cm-search input, .cm-panel input, .cm-panel button': {
-    font: 'inherit',
-    color: 'var(--text)',
+  '.cm-panels.cm-panels-top': {
+    borderBottom: '1px solid var(--border)',
   },
+  // Search inputs and buttons match the shared `.input` and `.btn` controls.
   '.cm-search input, .cm-panel input': {
+    height: '32px',
+    padding: '0 10px',
+    font: 'inherit',
+    fontSize: 'var(--font-size-ui)',
+    color: 'var(--text)',
     backgroundColor: 'var(--bg-input)',
     border: '1px solid var(--border-strong)',
     borderRadius: 'var(--radius)',
+    minWidth: '0',
+  },
+  '.cm-search input:focus-visible, .cm-panel input:focus-visible': {
+    boxShadow: 'var(--focus-ring)',
   },
   '.cm-panel button': {
-    backgroundColor: 'var(--bg-elev)',
+    height: '32px',
+    padding: '0 12px',
+    font: 'inherit',
+    fontSize: 'var(--font-size-ui)',
+    fontWeight: '500',
+    color: 'var(--text)',
+    backgroundColor: 'transparent',
     border: '1px solid var(--border-strong)',
     borderRadius: 'var(--radius)',
+  },
+  '.cm-panel button:hover': {
+    backgroundColor: 'var(--bg-hover)',
   },
   '.cm-tooltip': {
     backgroundColor: 'var(--bg-elev)',
     color: 'var(--text)',
-    border: '1px solid var(--border-strong)',
+    border: '0',
     borderRadius: 'var(--radius-lg)',
     boxShadow: 'var(--shadow)',
   },
+  // A Notion menu: 28px rows, 6px radius, the hover tone for the selected row.
   // CodeMirror's own rules are `.cm-tooltip.cm-tooltip-autocomplete > ul`;
   // anything less specific loses to them.
+  '.cm-tooltip.cm-tooltip-autocomplete': {
+    minWidth: '220px',
+  },
   '.cm-tooltip.cm-tooltip-autocomplete > ul': {
     fontFamily: 'var(--font-ui)',
     fontSize: 'var(--font-size-ui)',
     padding: '4px',
   },
   '.cm-tooltip.cm-tooltip-autocomplete > ul > li': {
-    padding: '4px 10px',
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    height: '28px',
+    padding: '0 8px',
+    lineHeight: '28px',
     borderRadius: 'var(--radius)',
-  },
-  '.cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]': {
-    backgroundColor: 'var(--accent-soft)',
     color: 'var(--text)',
   },
+  '.cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]': {
+    backgroundColor: 'var(--bg-hover)',
+    color: 'var(--text)',
+  },
+  '.cm-completionIcon': {
+    color: 'var(--icon)',
+    opacity: '1',
+  },
   '.cm-completionDetail': {
-    color: 'var(--text-faint)',
-    marginLeft: '0.6em',
+    marginLeft: 'auto',
+    paddingLeft: '12px',
+    color: 'var(--text-muted)',
     fontStyle: 'normal',
-    fontSize: '0.9em',
+    fontSize: '12px',
   },
 });
 

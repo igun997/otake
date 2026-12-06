@@ -1,4 +1,4 @@
-//! The in-memory picture of a vault: its entries, every note's parsed links
+//! The in-memory picture of a workspace: its entries, every note's parsed links
 //! and tags, and the link resolver. Rebuilt on every change (cheap: only
 //! changed notes are re-read), so readers always see one consistent snapshot.
 
@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::kind::Kind;
 use crate::markdown::{ParsedNote, RawLink};
 use crate::paths;
-use crate::vault::Entry;
+use crate::workspace::Entry;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Link {
@@ -123,7 +123,7 @@ impl LinkIndex {
     }
 
     /// Whether a file with this name (or, for a note, this name without
-    /// `.md`) exists anywhere in the vault.
+    /// `.md`) exists anywhere in the workspace.
     pub fn name_taken(&self, name: &str) -> bool {
         let name = name.to_lowercase();
         self.by_name.contains_key(paths::strip_md(&name)) || self.by_name.contains_key(&name)
@@ -343,7 +343,7 @@ impl Kind {
 }
 
 /// `dir` + a relative `target` that may climb with `..`; `None` when it
-/// would leave the vault.
+/// would leave the workspace.
 fn join_relative(dir: &str, target: &str) -> Option<String> {
     let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
     for part in target.split('/') {

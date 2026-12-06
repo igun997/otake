@@ -1,4 +1,4 @@
-//! A vault session end to end, with the built-in adapter standing in for a
+//! A workspace session end to end, with the built-in adapter standing in for a
 //! real knowledge engine.
 
 use std::sync::Arc;
@@ -8,11 +8,10 @@ use async_trait::async_trait;
 use otake_core::adapter::{
     AdapterContext, AdapterFactory, BuiltinAdapter, KnowledgeAdapter, SearchMode,
 };
-use otake_core::session::Session;
+use otake_core::session::{Host, Session};
 use otake_core::settings::AdapterSettings;
-use otake_core::vault::Vault;
+use otake_core::workspace::Workspace;
 use otake_core::Error;
-use tokio::sync::broadcast;
 
 struct Builtin;
 
@@ -29,17 +28,20 @@ impl AdapterFactory for Builtin {
 
 async fn open(files: &[(&str, &str)]) -> (tempfile::TempDir, Arc<Session>) {
     let dir = tempfile::tempdir().unwrap();
-    let vault = Vault::open(dir.path()).unwrap();
+    let workspace = Workspace::open(dir.path()).unwrap();
     for (path, content) in files {
-        vault.write_text(path, content).unwrap();
+        workspace.write_text(path, content).unwrap();
     }
-    let session = Session::open(vault, Arc::new(Builtin), broadcast::channel(64).0)
-        .await
-        .unwrap();
+    let host = Host {
+        factory: Arc::new(Builtin),
+        defaults: Default::default(),
+        servers: Arc::new(|_| None),
+    };
+    let session = Session::open(workspace, host).await.unwrap();
     (dir, session)
 }
 
-/// Wait until every file of the vault has been sent to the adapter.
+/// Wait until every file of the workspace has been sent to the adapter.
 async fn synced(session: &Session) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -150,7 +152,7 @@ async fn moving_rewrites_links_that_pointed_at_what_moved() {
 #[tokio::test(flavor = "multi_thread")]
 async fn upload_gets_a_free_name_in_the_attachments_folder() {
     let (dir, session) = open(&[("attachments/pic.png", "first")]).await;
-    let tmp = session.vault().temp_path().unwrap();
+    let tmp = session.workspace().temp_path().unwrap();
     std::fs::write(&tmp, "second").unwrap();
     let entry = session.import_file(&tmp, None, "pic.png").await.unwrap();
     assert_eq!(entry.path, "attachments/pic 1.png");
@@ -159,7 +161,7 @@ async fn upload_gets_a_free_name_in_the_attachments_folder() {
         "first"
     );
 
-    let tmp = session.vault().temp_path().unwrap();
+    let tmp = session.workspace().temp_path().unwrap();
     std::fs::write(&tmp, "x").unwrap();
     assert!(session
         .import_file(&tmp, Some(""), "../escape.txt")
@@ -182,6 +184,8 @@ async fn failed_reprocessing_keeps_the_earlier_text() {
         model: Some("first-model".into()),
         config: "first".into(),
         processed_at: 1,
+        speakers: Vec::new(),
+        names: Default::default(),
     };
     DerivedStore::new(&dir.path().join(".otake"))
         .put(&derived)

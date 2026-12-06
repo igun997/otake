@@ -9,19 +9,19 @@ export type Tab = { key: string; kind: Kind | 'graph'; path: string };
 
 type Saved = { tabs: { kind: Kind | 'graph'; path: string }[]; active: string | null };
 
-const storageKey = (vaultPath: string): string => `otake.tabs:${vaultPath}`;
+const storageKey = (workspaceId: string): string => `otake.tabs:${workspaceId}`;
 
 class TabStore {
   items = $state.raw<Tab[]>([]);
   activeKey = $state<string | null>(null);
-  #vaultPath: string | null = null;
+  #workspaceId: string | null = null;
 
   active = $derived(this.items.find((t) => t.key === this.activeKey) ?? null);
 
-  /** Loads the tabs saved for this vault, keeping only files that still exist. */
-  restore(vaultPath: string, kindOf: (path: string) => Kind | undefined): void {
-    this.#vaultPath = vaultPath;
-    const saved = readJson<Saved>(storageKey(vaultPath));
+  /** Loads the tabs saved for this workspace, keeping only files that still exist. */
+  restore(workspaceId: string, kindOf: (path: string) => Kind | undefined): void {
+    this.#workspaceId = workspaceId;
+    const saved = readJson<Saved>(storageKey(workspaceId));
     const items: Tab[] = [];
     for (const t of saved?.tabs ?? []) {
       if (t.kind === 'graph') {
@@ -40,7 +40,7 @@ class TabStore {
   }
 
   reset(): void {
-    this.#vaultPath = null;
+    this.#workspaceId = null;
     this.items = [];
     this.activeKey = null;
   }
@@ -105,12 +105,12 @@ class TabStore {
   }
 
   private persist(): void {
-    if (this.#vaultPath === null) return;
+    if (this.#workspaceId === null) return;
     const saved: Saved = {
       tabs: this.items.map((t) => ({ kind: t.kind, path: t.path })),
       active: this.activeKey,
     };
-    writeJson(storageKey(this.#vaultPath), saved);
+    writeJson(storageKey(this.#workspaceId), saved);
   }
 }
 

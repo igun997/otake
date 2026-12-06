@@ -81,6 +81,7 @@
       </button>
       <nav class="crumbs" aria-label="Current folder">
         {#each crumbs as crumb, i (crumb.path)}
+          {#if i > 0 && crumb.name !== '/' && crumbs[i - 1]?.name !== '/'}<span class="sep" aria-hidden="true">/</span>{/if}
           <button
             class="crumb"
             aria-current={i === crumbs.length - 1 ? 'location' : undefined}
@@ -95,19 +96,19 @@
     {#if error}
       <p class="notice notice-error" role="alert">{error}</p>
     {:else if loading && !listing}
-      <p class="muted"><span class="spinner"></span> Loading…</p>
+      <p class="field-hint"><span class="spinner"></span> Loading…</p>
     {:else if listing}
       {#if listing.dirs.length === 0}
-        <p class="muted">No folders here.</p>
+        <p class="field-hint">No folders here.</p>
       {:else}
         <ul class="dirs" aria-label="Folders">
           {#each listing.dirs as dir (dir.path)}
             <li>
               <button class="dir" onclick={() => go(dir.path)}>
-                <Folder size={15} aria-hidden="true" />
+                <Folder size={16} aria-hidden="true" />
                 <span class="dir-name">{dir.name}</span>
-                {#if dir.is_vault}
-                  <span class="badge">Vault</span>
+                {#if dir.is_workspace}
+                  <span class="chip chip-accent">Workspace</span>
                 {/if}
               </button>
             </li>
@@ -118,7 +119,7 @@
 
     <footer class="foot">
       <span class="current" title={listing?.path ?? ''}>{listing?.path ?? ''}</span>
-      <div class="actions">
+      <div class="dialog-actions">
         <button class="btn" onclick={() => (open = false)}>Cancel</button>
         <button class="btn btn-primary" disabled={!listing} onclick={select}>{selectLabel}</button>
       </div>
@@ -130,8 +131,8 @@
   .browser {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    min-height: 320px;
+    gap: 8px;
+    min-height: 340px;
   }
 
   .toolbar {
@@ -143,18 +144,19 @@
 
   .crumbs {
     display: flex;
+    flex: 1 1 auto;
     flex-wrap: wrap;
     align-items: center;
-    gap: 2px;
+    gap: 0;
     min-width: 0;
-    font-size: 12px;
   }
 
   .crumb {
-    padding: 2px 4px;
+    padding: 2px 6px;
     border: 0;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     background: transparent;
+    font-size: 14px;
     color: var(--text-muted);
   }
 
@@ -165,18 +167,24 @@
 
   .crumb[aria-current='location'] {
     color: var(--text);
-    font-weight: 600;
+    font-weight: 500;
+  }
+
+  .sep {
+    color: var(--text-faint);
+    font-size: 14px;
   }
 
   .dirs {
-    list-style: none;
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: 340px;
     margin: 0;
     padding: 0;
-    flex: 1;
+    list-style: none;
     overflow: auto;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    max-height: 340px;
+    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
   }
 
   .dir {
@@ -184,10 +192,17 @@
     align-items: center;
     gap: 8px;
     width: 100%;
-    padding: 6px 10px;
+    height: 30px;
+    padding: 0 8px;
     border: 0;
     background: transparent;
+    font-size: 14px;
     text-align: left;
+  }
+
+  .dir :global(svg) {
+    flex: none;
+    color: var(--icon);
   }
 
   .dir:hover {
@@ -195,19 +210,11 @@
   }
 
   .dir-name {
-    flex: 1;
+    flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .badge {
-    font-size: 11px;
-    padding: 1px 6px;
-    border-radius: 999px;
-    background: var(--accent-soft);
-    color: var(--accent-strong);
   }
 
   .foot {
@@ -216,8 +223,7 @@
     justify-content: space-between;
     gap: 12px;
     margin-top: auto;
-    padding-top: 10px;
-    border-top: 1px solid var(--border);
+    padding-top: 8px;
   }
 
   .current {
@@ -225,13 +231,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: var(--text-muted);
     font-size: 12px;
-  }
-
-  .actions {
-    display: flex;
-    gap: 8px;
-    flex: none;
+    color: var(--text-muted);
   }
 </style>

@@ -1,10 +1,10 @@
-//! Keeping the adapter in step with the vault: which document was sent with
+//! Keeping the adapter in step with the workspace: which document was sent with
 //! which content, what still has to go, and the queue of media files waiting
 //! for the model.
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -14,11 +14,14 @@ use tokio::sync::{mpsc, Notify};
 use crate::adapter::{AdapterState, IndexDocument};
 use crate::index::LinkIndex;
 use crate::kind::Kind;
-use crate::media::{self, Derived, MediaProcessor};
+use crate::media::{self, Derived, Described, MediaProcessor};
 use crate::session::{lock, Event, Session, DOC_MAX_BYTES};
 use crate::settings::{MediaMode, Settings};
-use crate::vault::Entry;
+use crate::workspace::Entry;
 use crate::{paths, Error, Result};
+
+/// Names given to the speakers of a recording, by speaker id.
+type Names = std::collections::BTreeMap<String, String>;
 
 const STATE_FILE: &str = "state.json";
 /// How often to look again while the adapter is not ready.
@@ -98,10 +101,12 @@ pub(crate) struct SyncShared {
     media_tx: mpsc::UnboundedSender<MediaJob>,
     /// The adapter state last reported, to emit a status event on change only.
     last_health: Mutex<Option<AdapterState>>,
+    /// 0..=100 while the running media job reports progress, else [`NO_PROGRESS`].
+    progress: AtomicU8,
 }
 
 impl SyncShared {
-    /// Ask for a pass over the vault.
+    /// Ask for a pass over the workspace.
     pub(crate) fn request(&self) {
         self.requested.store(true, Ordering::SeqCst);
         self.kick.notify_one();
@@ -130,6 +135,7 @@ impl SyncShared {
             running: AtomicBool::new(false),
             requested: AtomicBool::new(false),
             jobs: Mutex::new(HashMap::new()),
+            progress: AtomicU8::new(NO_PROGRESS),
             media_tx,
             last_health: Mutex::new(None),
         };
@@ -173,14 +179,22 @@ impl SyncShared {
         (sent, failed)
     }
 
-    pub(crate) fn job_counts(&self) -> (usize, Option<String>) {
+    /// Jobs waiting, the path being processed, and its progress in percent.
+    pub(crate) fn job_counts(&self) -> (usize, Option<String>, Option<u8>) {
         let jobs = lock(&self.jobs);
         let queued = jobs.values().filter(|j| **j == Job::Queued).count();
         let processing = jobs
             .iter()
             .find(|(_, j)| **j == Job::Processing)
             .map(|(p, _)| p.clone());
-        (queued, processing)
+        let progress = Some(self.progress.load(Ordering::Relaxed)).filter(|p| *p != NO_PROGRESS);
+        (queued, processing, progress)
+    }
+
+    /// Have the next pass send `path` again: what it is indexed as changed
+    /// without its file changing.
+    pub(crate) fn forget_doc(&self, path: &str) {
+        lock(&self.state).docs.remove(path);
     }
 
     pub(crate) fn job_status(&self, path: &str) -> Option<&'static str> {
@@ -223,6 +237,15 @@ impl SyncShared {
             .get(&entry.path)
             .filter(|h| h.size == entry.size && h.mtime == entry.mtime)
             .cloned()
+    }
+
+    /// A file known to have the content `hash`.
+    pub(crate) fn path_of_hash(&self, hash: &str) -> Option<String> {
+        lock(&self.state)
+            .hashes
+            .iter()
+            .find(|(_, entry)| entry.hash == hash)
+            .map(|(path, _)| path.clone())
     }
 
     fn mark(&self, path: &str, mark: DerivedMark) {
@@ -284,7 +307,16 @@ pub(crate) async fn media_worker(
         if session.is_closed() {
             return;
         }
-        session.run_media_job(job).await;
+        let (path, force) = (job.path.clone(), job.force);
+        if session.run_media_job(job).await {
+            let waiting = Arc::downgrade(&session);
+            tokio::spawn(async move {
+                tokio::time::sleep(MEDIA_RETRY).await;
+                if let Some(session) = waiting.upgrade().filter(|s| !s.is_closed()) {
+                    session.sync.enqueue(&path, force);
+                }
+            });
+        }
     }
 }
 
@@ -333,7 +365,7 @@ impl Session {
         if let Some(cached) = self.sync.cached(entry) {
             return Ok(cached);
         }
-        let hash = media::file_hash(&self.vault.abs(&entry.path)?).await?;
+        let hash = media::file_hash(&self.workspace.abs(&entry.path)?).await?;
         let fresh = HashEntry {
             size: entry.size,
             mtime: entry.mtime,
@@ -362,10 +394,7 @@ impl Session {
         };
 
         let wanted = match entry.kind {
-            Kind::Pdf => settings.media.pdf_text,
-            Kind::Image => settings.media.image == MediaMode::Advanced,
-            Kind::Audio => settings.media.audio == MediaMode::Advanced,
-            Kind::Video => settings.media.video == MediaMode::Advanced,
+            Kind::Pdf | Kind::Image | Kind::Audio | Kind::Video => self.wants_media(entry.kind),
             _ => return reference(entry),
         };
         // A hash already on record means the file was processed on request
@@ -396,8 +425,7 @@ impl Session {
                 },
             },
             DerivedMark::Failed { config } => {
-                if wanted && entry.kind.is_media() && config != settings.llm.effective().signature()
-                {
+                if wanted && entry.kind.is_media() && config != settings.media_signature() {
                     self.sync.enqueue(&entry.path, false);
                 }
                 reference(entry)
@@ -414,7 +442,7 @@ impl Session {
     /// Extract a PDF's text into the derived store (a failure is stored too,
     /// so a scanned PDF is not parsed again on every pass).
     async fn extract_pdf(&self, entry: &Entry, hash: &str) -> DerivedMark {
-        let outcome = match self.vault.abs(&entry.path) {
+        let outcome = match self.workspace.abs(&entry.path) {
             Ok(abs) => media::pdf_text(&abs).await,
             Err(e) => Err(e),
         };
@@ -430,6 +458,8 @@ impl Session {
             model: None,
             config: String::new(),
             processed_at: crate::now_ms(),
+            speakers: Vec::new(),
+            names: std::collections::BTreeMap::new(),
         };
         if let Err(e) = self.derived.put(&derived) {
             tracing::warn!("could not store extracted text of {}: {e}", entry.path);
@@ -442,7 +472,7 @@ impl Session {
         mark
     }
 
-    /// One pass over the vault: remove what is gone, send what changed.
+    /// One pass over the workspace: remove what is gone, send what changed.
     /// Returns true when it could not finish and should be tried again soon.
     pub(crate) async fn sync_pass(&self) -> bool {
         let adapter = self.adapter().await;
@@ -460,7 +490,7 @@ impl Session {
         self.sync.requested.store(false, Ordering::SeqCst);
         let index = self.index();
         let settings = self.settings();
-        let data_dir = self.vault.data_dir();
+        let data_dir = self.workspace.data_dir();
         self.emit(Event::Status);
         let mut retry = false;
         let mut reported = Instant::now();
@@ -505,11 +535,11 @@ impl Session {
                     let text = self
                         .derived
                         .get(&hash)
-                        .and_then(|d| d.text)
+                        .and_then(|d| d.rendered())
                         .unwrap_or_default();
                     format!("# {}\n\n{text}\n\n---\n{tail}", entry.name)
                 }
-                PlanContent::Note => match self.vault.read_text(&entry.path) {
+                PlanContent::Note => match self.workspace.read_text(&entry.path) {
                     Ok(text) => text,
                     // Removed since the scan; the next pass drops it.
                     Err(_) => continue,
@@ -556,57 +586,138 @@ impl Session {
         retry
     }
 
-    async fn run_media_job(&self, job: MediaJob) {
+    /// Returns true when the job could not be done yet and should be queued
+    /// again in a while.
+    async fn run_media_job(&self, job: MediaJob) -> bool {
         let path = job.path;
         let index = self.index();
         let Some(entry) = index.entry(&path).filter(|e| e.kind.is_media()) else {
             lock(&self.sync.jobs).remove(&path);
-            return;
+            return false;
         };
         lock(&self.sync.jobs).insert(path.clone(), Job::Processing);
         self.emit(Event::Meta { path: path.clone() });
         self.emit(Event::Status);
 
-        if let Err(e) = self.describe_media(entry, job.force).await {
-            tracing::warn!("could not process {path}: {e}");
-        }
+        let later = match self.describe_media(entry, job.force).await {
+            Ok(done) => !done,
+            Err(e) => {
+                tracing::warn!("could not process {path}: {e}");
+                false
+            }
+        };
 
+        self.sync.progress.store(NO_PROGRESS, Ordering::Relaxed);
         lock(&self.sync.jobs).remove(&path);
-        self.sync.save(&self.vault.data_dir());
+        self.sync.save(&self.workspace.data_dir());
         self.emit(Event::Meta { path });
         self.emit(Event::Status);
         self.sync.request();
+        later
     }
 
-    /// Send one media file to the model and store the answer, or the reason
-    /// it failed, under the file's content hash. A failed second run keeps
-    /// the text of the first: it was paid for and is still true of the file.
-    async fn describe_media(&self, entry: &Entry, force: bool) -> Result<()> {
+    /// Whether text is made of files of this kind. A linked workspace takes
+    /// whatever its server has for its media.
+    pub(crate) fn wants_media(&self, kind: Kind) -> bool {
+        let settings = self.settings();
+        let linked = settings.remote.is_linked();
+        match kind {
+            Kind::Pdf => settings.media.pdf_text,
+            Kind::Image => linked || settings.media.image == MediaMode::Advanced,
+            Kind::Audio => linked || settings.media.audio == MediaMode::Advanced,
+            Kind::Video => linked || settings.media.video == MediaMode::Advanced,
+            _ => false,
+        }
+    }
+
+    /// What the server this workspace is linked to holds for a file's
+    /// content, with the names its speakers were given there. `None`:
+    /// nothing final yet, ask again later.
+    async fn described_by_server(
+        &self,
+        server: &crate::remote::Server,
+        remote_workspace: &str,
+        hash: &str,
+    ) -> Option<Result<(Described, Names)>> {
+        let remote = match server.derived(remote_workspace, hash).await {
+            Ok(Some(remote)) => remote,
+            Ok(None) => return None,
+            // Offline is not an answer about the file.
+            Err(Error::Unavailable(_)) => return None,
+            Err(e) => return Some(Err(e)),
+        };
+        Some(match (remote.status.as_str(), remote.text) {
+            ("done", Some(text)) => Ok((
+                Described {
+                    text: remote.template.unwrap_or(text),
+                    model: remote.model.unwrap_or_default(),
+                    speakers: remote.speakers,
+                },
+                remote.names,
+            )),
+            ("none", _) => Err(Error::unavailable(
+                "the server does not process this kind of file: set it to advanced there",
+            )),
+            (_, _) => Err(Error::unavailable(format!(
+                "the server could not process it: {}",
+                remote.error.unwrap_or_else(|| "no reason given".into())
+            ))),
+        })
+    }
+
+    /// Process one media file and store the text, or the reason it failed,
+    /// under the file's content hash. A failed second run keeps the text of
+    /// the first: it was paid for and is still true of the file. Returns
+    /// false when nothing could be decided yet.
+    pub(crate) async fn describe_media(&self, entry: &Entry, force: bool) -> Result<bool> {
         let hashed = self.hash_entry(entry).await?;
         let previous = self.derived.get(&hashed.hash).filter(|d| d.text.is_some());
         if !force && previous.is_some() {
-            return Ok(());
+            return Ok(true);
         }
-        let llm = self.settings().llm.effective();
-        let config = llm.signature();
-        let model = llm.model.clone();
-        let outcome = match MediaProcessor::new(llm) {
-            Ok(processor) => {
-                processor
-                    .describe(entry.kind, &self.vault.abs(&entry.path)?)
+        let settings = self.settings();
+        let config = settings.media_signature();
+        let outcome = match self.remote_target() {
+            // Same content, same answer: the server's work is not done twice.
+            Some((server, remote_workspace)) => {
+                match self
+                    .described_by_server(&server, &remote_workspace, &hashed.hash)
                     .await
+                {
+                    Some(outcome) => outcome,
+                    None => return Ok(false),
+                }
             }
-            Err(e) => Err(e),
+            None => {
+                let processor =
+                    MediaProcessor::new(settings.llm.effective(), settings.stt.effective())
+                        .keeping_transcripts(
+                            &self.workspace.data_dir().join("transcripts"),
+                            &hashed.hash,
+                        );
+                let report = |percent: u8| {
+                    if self.sync.progress.swap(percent, Ordering::Relaxed) != percent {
+                        self.emit(Event::Status);
+                    }
+                };
+                // A new run numbers the voices anew: old names would land on the wrong ones.
+                processor
+                    .describe(entry.kind, &self.workspace.abs(&entry.path)?, &report)
+                    .await
+                    .map(|described| (described, Names::new()))
+            }
         };
         let derived = match (outcome, previous) {
-            (Ok(text), _) => Derived {
+            (Ok((described, names)), _) => Derived {
                 hash: hashed.hash,
                 kind: entry.kind,
-                text: Some(text),
+                text: Some(described.text),
                 error: None,
-                model: Some(model),
+                model: Some(described.model),
                 config,
                 processed_at: crate::now_ms(),
+                speakers: described.speakers,
+                names,
             },
             (Err(e), Some(previous)) => Derived {
                 error: Some(e.to_string()),
@@ -617,16 +728,23 @@ impl Session {
                 kind: entry.kind,
                 text: None,
                 error: Some(e.to_string()),
-                model: Some(model),
+                model: None,
                 config,
                 processed_at: crate::now_ms(),
+                speakers: Vec::new(),
+                names: std::collections::BTreeMap::new(),
             },
         };
         self.derived.put(&derived)?;
         self.sync.mark(&entry.path, DerivedMark::of(Some(&derived)));
-        Ok(())
+        Ok(true)
     }
 }
+
+/// Stored in the progress cell while no job reports progress.
+const NO_PROGRESS: u8 = u8::MAX;
+/// How long a media job waits before asking again for something that was not ready.
+const MEDIA_RETRY: Duration = Duration::from_secs(30);
 
 fn cap(mut content: String) -> String {
     if content.len() > DOC_MAX_BYTES {

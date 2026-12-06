@@ -1,100 +1,191 @@
 <script lang="ts">
+  import { CalendarDays, ChevronDown, Network, PanelLeft, Search, Settings, SquarePen, Tag } from '@lucide/svelte';
+  import { createNote, openDaily, openGraph } from '../actions';
+  import { ui } from '../stores/ui.svelte';
+  import { workspace } from '../stores/workspace.svelte';
   import FilesPanel from './FilesPanel.svelte';
-  import SearchPanel from './SearchPanel.svelte';
-  import TagsPanel from './TagsPanel.svelte';
-  import { ui, type LeftTab } from '../stores/ui.svelte';
+  import SidebarFooter from './SidebarFooter.svelte';
 
-  const tabs: { id: LeftTab; label: string }[] = [
-    { id: 'files', label: 'Files' },
-    { id: 'search', label: 'Search' },
-    { id: 'tags', label: 'Tags' },
-  ];
-
-  function onTabKey(event: KeyboardEvent, index: number): void {
-    const count = tabs.length;
-    let next: number | null = null;
-    if (event.key === 'ArrowRight') next = (index + 1) % count;
-    else if (event.key === 'ArrowLeft') next = (index - 1 + count) % count;
-    if (next === null) return;
-    event.preventDefault();
-    const id = tabs[next]?.id;
-    if (id) ui.leftTab = id;
-    document.getElementById(`left-tab-${id}`)?.focus();
-  }
+  const initial = $derived((workspace.name || 'Files').trim().charAt(0).toUpperCase());
 </script>
 
-<aside class="left" aria-label="Sidebar">
-  <div class="tablist" role="tablist" aria-label="Sidebar sections">
-    {#each tabs as tab, i (tab.id)}
-      <button
-        id="left-tab-{tab.id}"
-        role="tab"
-        class="tab"
-        aria-selected={ui.leftTab === tab.id}
-        tabindex={ui.leftTab === tab.id ? 0 : -1}
-        onclick={() => (ui.leftTab = tab.id)}
-        onkeydown={(e) => onTabKey(e, i)}
-      >
-        {tab.label}
+<aside class="sidebar" aria-label="Sidebar">
+  <div class="head">
+    <button class="ws-switch" aria-label="Switch workspace" title="Switch workspace" onclick={() => ui.openDialog('workspaces')}>
+      <span class="tile" aria-hidden="true">{initial}</span>
+      <span class="ws-name">{workspace.name || 'Files'}</span>
+      <ChevronDown size={12} aria-hidden="true" />
+    </button>
+    <div class="head-actions">
+      <button class="icon-btn" aria-label="Collapse sidebar" title="Collapse sidebar" onclick={() => ui.toggleLeft()}>
+        <PanelLeft size={16} aria-hidden="true" />
       </button>
-    {/each}
+      <button class="icon-btn" aria-label="New note" title="New note" onclick={() => createNote('')}>
+        <SquarePen size={16} aria-hidden="true" />
+      </button>
+    </div>
   </div>
 
-  <div class="body" role="tabpanel" aria-labelledby="left-tab-{ui.leftTab}">
-    {#if ui.leftTab === 'files'}
-      <FilesPanel />
-    {:else if ui.leftTab === 'search'}
-      <SearchPanel />
-    {:else}
-      <TagsPanel />
-    {/if}
+  <nav class="nav" aria-label="Main">
+    <button class="nav-row" title="Search (Ctrl+K)" onclick={() => ui.focusSearch()}>
+      <span class="ico" aria-hidden="true"><Search size={16} /></span>
+      <span>Search</span>
+    </button>
+    <button class="nav-row" title="Open today's daily note" onclick={openDaily}>
+      <span class="ico" aria-hidden="true"><CalendarDays size={16} /></span>
+      <span>Today</span>
+    </button>
+    <button class="nav-row" title="Graph view" onclick={openGraph}>
+      <span class="ico" aria-hidden="true"><Network size={16} /></span>
+      <span>Graph view</span>
+    </button>
+    <button class="nav-row" title="Tags" onclick={() => ui.openDialog('tags')}>
+      <span class="ico" aria-hidden="true"><Tag size={16} /></span>
+      <span>Tags</span>
+    </button>
+  </nav>
+
+  <FilesPanel />
+
+  <div class="foot">
+    <button class="nav-row" aria-label="Settings" title="Settings" onclick={() => ui.openDialog('settings')}>
+      <span class="ico" aria-hidden="true"><Settings size={16} /></span>
+      <span>Settings</span>
+    </button>
+    <SidebarFooter />
   </div>
 </aside>
 
 <style>
-  .left {
+  .sidebar {
     width: var(--sidebar-w);
     flex: none;
     display: flex;
     flex-direction: column;
     min-height: 0;
-    border-right: 1px solid var(--border);
     background: var(--bg-sidebar);
   }
 
-  .tablist {
+  .head {
+    position: relative;
     display: flex;
-    gap: 2px;
-    padding: 6px 6px 0;
-    border-bottom: 1px solid var(--border);
+    align-items: center;
+    gap: 4px;
+    height: var(--topbar-h);
+    padding: 0 8px 0 8px;
     flex: none;
   }
 
-  .tab {
+  .ws-switch {
     flex: 1;
-    height: 28px;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    padding: 0 6px;
     border: 0;
-    border-bottom: 2px solid transparent;
-    border-radius: 0;
+    border-radius: var(--radius);
     background: transparent;
-    color: var(--text-muted);
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 500;
+    text-align: left;
+  }
+
+  .ws-switch:hover {
+    background: var(--bg-hover);
+  }
+
+  .tile {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    flex: none;
+    border-radius: var(--radius);
+    background: var(--text);
+    color: var(--bg);
+    font-size: 12px;
     font-weight: 600;
   }
 
-  .tab:hover {
-    color: var(--text);
+  .ws-name {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
-  .tab[aria-selected='true'] {
-    color: var(--text);
-    border-bottom-color: var(--accent);
+  .ws-switch > :global(svg) {
+    flex: none;
+    color: var(--icon);
   }
 
-  .body {
-    flex: 1;
-    min-height: 0;
+  .head-actions {
+    display: none;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+    margin-left: auto;
+  }
+
+  .sidebar:hover .head-actions,
+  .sidebar:focus-within .head-actions {
+    display: flex;
+  }
+
+  .nav {
     display: flex;
     flex-direction: column;
-    padding-top: 6px;
+    gap: 1px;
+    padding: 0 8px;
+    flex: none;
+  }
+
+  .nav-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    height: var(--row-h);
+    padding: 0 6px 0 4px;
+    border: 0;
+    border-radius: var(--radius);
+    background: transparent;
+    color: var(--text-sidebar);
+    font-size: 14px;
+    font-weight: 500;
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  .nav-row:hover {
+    background: var(--bg-hover);
+  }
+
+  .ico {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    flex: none;
+    color: var(--icon);
+  }
+
+  .foot {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 0 8px;
+    margin-top: 4px;
+    flex: none;
+  }
+
+  .foot .nav-row {
+    margin-bottom: 4px;
   }
 </style>

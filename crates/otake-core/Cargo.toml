@@ -1,6 +1,6 @@
 [package]
 name = "otake-core"
-description = "Otake core: vault, link index, knowledge adapter contract, media pipeline"
+description = "Otake core: workspace, link index, knowledge adapter contract, media pipeline"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,69 +1,94 @@
-/* Theme tokens. Dark is the default; light is selected with data-theme="light" on <html>. */
-:root,
-:root[data-theme='dark'] {
-  color-scheme: dark;
-  --bg: #1d1d20;
-  --bg-sidebar: #232326;
-  --bg-ribbon: #17171a;
-  --bg-elev: #2a2a2e;
-  --bg-hover: #303036;
-  --bg-active: #393940;
-  --bg-input: #161618;
-  --bg-code: #2a2a2f;
-  --bg-overlay: rgba(0, 0, 0, 0.5);
-  --border: #37373e;
-  --border-strong: #4a4a52;
-  --text: #dadade;
-  --text-muted: #9c9ca5;
-  --text-faint: #6c6c76;
-  --accent: #4fb3a9;
-  --accent-strong: #6fcac1;
-  --accent-contrast: #0c1a19;
-  --accent-soft: rgba(79, 179, 169, 0.16);
-  --link: #78b4ec;
-  --danger: #e5766e;
-  --danger-soft: rgba(229, 118, 110, 0.14);
-  --warn: #e0b055;
-  --ok: #6fc68a;
-  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
-  --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-  --graph-note: #4fb3a9;
-  --graph-attach: #b19cd9;
-  --graph-missing: #6c6c76;
-  --graph-edge: rgba(180, 180, 190, 0.22);
-  --graph-edge-hot: rgba(79, 179, 169, 0.8);
+/*
+ * Theme tokens, after Notion's interface. Where Notion's own value reads below 4.5:1 as text
+ * (muted text, red, yellow, green, blue), the token is the nearest shade that does.
+ * One definition per token: light-dark() picks the side from color-scheme, and color-scheme
+ * follows the system unless the page's <meta name="color-scheme"> pins it
+ * (stores/theme.svelte.ts writes that meta).
+ */
+:root {
+  color-scheme: light dark;
 }
 
-:root[data-theme='light'] {
+:root:has(> head > meta[name='color-scheme'][content='dark']) {
+  color-scheme: dark;
+}
+
+:root:has(> head > meta[name='color-scheme'][content='light']) {
   color-scheme: light;
-  --bg: #ffffff;
-  --bg-sidebar: #f4f4f3;
-  --bg-ribbon: #ebebea;
-  --bg-elev: #ffffff;
-  --bg-hover: #ebebea;
-  --bg-active: #dfdfdd;
-  --bg-input: #ffffff;
-  --bg-code: #f3f3f2;
-  --bg-overlay: rgba(20, 20, 24, 0.35);
-  --border: #dcdcdb;
-  --border-strong: #c4c4c2;
-  --text: #2e2e32;
-  --text-muted: #6b6b73;
-  --text-faint: #9a9aa2;
-  --accent: #1f7a72;
-  --accent-strong: #176158;
+}
+
+:root {
+  /* Surfaces */
+  --bg: light-dark(#ffffff, #191919);
+  --bg-sidebar: light-dark(#f7f7f5, #202020);
+  --bg-elev: light-dark(#ffffff, #252525);
+  --bg-modal: light-dark(#ffffff, #202020);
+  --bg-hover: light-dark(rgba(55, 53, 47, 0.06), rgba(255, 255, 255, 0.055));
+  --bg-active: light-dark(rgba(55, 53, 47, 0.1), rgba(255, 255, 255, 0.09));
+  --bg-input: light-dark(rgba(242, 241, 238, 0.6), rgba(255, 255, 255, 0.055));
+  --bg-code: light-dark(#f7f6f3, rgba(255, 255, 255, 0.03));
+  --bg-code-inline: rgba(135, 131, 120, 0.15);
+  --bg-callout: light-dark(#f1f1ef, #252525);
+  --bg-tag: light-dark(rgba(227, 226, 224, 0.5), rgba(255, 255, 255, 0.094));
+  --bg-overlay: light-dark(rgba(15, 15, 15, 0.6), rgba(15, 15, 15, 0.8));
+
+  --bg-table-head: light-dark(#f7f6f3, rgba(255, 255, 255, 0.03));
+  --bg-toast: light-dark(#0f0f0f, #2f2f2f);
+  --text-toast: light-dark(#ffffff, rgba(255, 255, 255, 0.9));
+
+  /* Lines */
+  --border-table: light-dark(#e9e9e7, #2f2f2f);
+  --border: light-dark(rgba(55, 53, 47, 0.09), rgba(255, 255, 255, 0.094));
+  --border-strong: light-dark(rgba(55, 53, 47, 0.16), rgba(255, 255, 255, 0.13));
+
+  /* Text */
+  --text: light-dark(#37352f, rgba(255, 255, 255, 0.81));
+  --text-muted: light-dark(rgba(55, 53, 47, 0.7), rgba(255, 255, 255, 0.5));
+  --text-faint: light-dark(rgba(55, 53, 47, 0.5), rgba(255, 255, 255, 0.282));
+  --text-sidebar: light-dark(#5f5e5b, #9b9b9b);
+  --icon: light-dark(#91918e, #7f7f7f);
+  /* The track of a switch that is off: visible on both surfaces. */
+  --switch-off: light-dark(rgba(135, 131, 120, 0.4), rgba(255, 255, 255, 0.28));
+  --code-inline: light-dark(#c4352f, #ff7369);
+
+  /* Accent: Notion's blue, the same in both schemes */
+  --accent: #2383e2;
+  --accent-strong: #0077d4;
   --accent-contrast: #ffffff;
-  --accent-soft: rgba(31, 122, 114, 0.13);
-  --link: #2f6fb5;
-  --danger: #c2443c;
-  --danger-soft: rgba(194, 68, 60, 0.1);
-  --warn: #a96d00;
-  --ok: #2b8a4b;
-  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
-  --shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
-  --graph-note: #1f7a72;
-  --graph-attach: #7d5fb8;
-  --graph-missing: #a7a7ad;
-  --graph-edge: rgba(90, 90, 100, 0.25);
-  --graph-edge-hot: rgba(31, 122, 114, 0.85);
+  /* The accent as text: dark enough to read on the page and on its own soft background. */
+  --accent-text: light-dark(#0a66c2, #4a9cf0);
+  --accent-soft: light-dark(rgba(35, 131, 226, 0.14), rgba(35, 131, 226, 0.2));
+  --selection: rgba(35, 131, 226, 0.28);
+  /* Links read as text with a quiet underline. */
+  --link: var(--text);
+  --link-underline: light-dark(rgba(55, 53, 47, 0.4), rgba(255, 255, 255, 0.4));
+
+  /* States */
+  --danger: light-dark(#c4352f, #ff7369);
+  --danger-soft: light-dark(rgba(235, 87, 87, 0.1), rgba(255, 115, 105, 0.15));
+  --warn: light-dark(#946300, #ca9849);
+  --warn-soft: light-dark(rgba(203, 145, 47, 0.12), rgba(202, 152, 73, 0.16));
+  --ok: light-dark(#3b7556, #62b384);
+  --ok-soft: light-dark(rgba(68, 131, 97, 0.12), rgba(82, 158, 114, 0.16));
+
+  /* Elevation */
+  --focus-ring: inset 0 0 0 1px rgba(35, 131, 226, 0.57), 0 0 0 2px rgba(35, 131, 226, 0.35);
+  --shadow:
+    0 0 0 1px light-dark(rgba(15, 15, 15, 0.05), rgba(255, 255, 255, 0.07)),
+    0 3px 6px light-dark(rgba(15, 15, 15, 0.1), rgba(15, 15, 15, 0.2)),
+    0 9px 24px light-dark(rgba(15, 15, 15, 0.2), rgba(15, 15, 15, 0.4));
+  --shadow-modal:
+    0 0 0 1px light-dark(rgba(15, 15, 15, 0.05), rgba(255, 255, 255, 0.07)),
+    0 5px 10px light-dark(rgba(15, 15, 15, 0.1), rgba(15, 15, 15, 0.2)),
+    0 15px 40px light-dark(rgba(15, 15, 15, 0.2), rgba(15, 15, 15, 0.4));
+
+  /* Scrollbars: the thumb keeps 3:1 against every surface it sits on. */
+  --scrollbar-thumb: light-dark(#91918e, #7f7f7f);
+
+  /* Graph */
+  --graph-note: #2383e2;
+  --graph-attach: light-dark(#9065b0, #9d68d3);
+  --graph-missing: light-dark(#b9b8b4, #5a5a5a);
+  --graph-edge: light-dark(rgba(55, 53, 47, 0.16), rgba(255, 255, 255, 0.13));
+  --graph-edge-hot: rgba(35, 131, 226, 0.85);
 }

@@ -1,15 +1,25 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark light" />
+    <meta name="color-scheme" content="light dark" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" sizes="256x256" href="/icon-256.png" />
     <title>Otake</title>
     <script src="/boot.js"></script>
     <style>
-      /* The splash is part of the document, so it shows before the app's code arrives. */
+      /* The splash is part of the document, so it shows before the app's code arrives.
+         It follows the same color-scheme rules as styles/theme.css. */
+      :root {
+        color-scheme: light dark;
+      }
+      :root:has(> head > meta[name='color-scheme'][content='dark']) {
+        color-scheme: dark;
+      }
+      :root:has(> head > meta[name='color-scheme'][content='light']) {
+        color-scheme: light;
+      }
       #splash {
         position: fixed;
         inset: 0;
@@ -18,13 +28,9 @@
         place-content: center;
         justify-items: center;
         gap: 20px;
-        background: #1d1d20;
-        color: #4fb3a9;
+        background: light-dark(#ffffff, #191919);
+        color: light-dark(#37352f, rgba(255, 255, 255, 0.81));
         transition: opacity 0.25s ease-out;
-      }
-      :root[data-theme='light'] #splash {
-        background: #ffffff;
-        color: #1f7a72;
       }
       #splash.leaving {
         opacity: 0;
@@ -44,12 +50,7 @@
       }
       #splash p {
         margin: 0;
-        font: 600 22px/1 -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif;
-        letter-spacing: 0.04em;
-        color: #dadade;
-      }
-      :root[data-theme='light'] #splash p {
-        color: #2e2e32;
+        font: 600 22px/1 ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
       }
       /* Static by default; the draw-in is opted into, once per tab. */
       @media (prefers-reduced-motion: no-preference) {

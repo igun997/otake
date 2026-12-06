@@ -1,9 +1,9 @@
-//! Vault-relative paths: `/`-separated, no leading slash, no `.`/`..`, no
-//! hidden components. `""` is the vault root.
+//! Workspace-relative paths: `/`-separated, no leading slash, no `.`/`..`, no
+//! hidden components. `""` is the workspace root.
 
 use crate::{Error, Result};
 
-/// Validate and normalize a vault-relative path coming from outside.
+/// Validate and normalize a workspace-relative path coming from outside.
 pub fn normalize(rel: &str) -> Result<String> {
     if rel.contains('\0') || rel.contains('\\') {
         return Err(Error::invalid("path contains an invalid character"));
@@ -18,7 +18,7 @@ pub fn normalize(rel: &str) -> Result<String> {
         }
         if part.starts_with('.') {
             return Err(Error::invalid(
-                "hidden files and folders are not part of the vault",
+                "hidden files and folders are not part of the workspace",
             ));
         }
         parts.push(part);
@@ -30,7 +30,7 @@ pub fn normalize(rel: &str) -> Result<String> {
 pub fn normalize_entry(rel: &str) -> Result<String> {
     let path = normalize(rel)?;
     if path.is_empty() {
-        return Err(Error::invalid("a path inside the vault is required"));
+        return Err(Error::invalid("a path inside the workspace is required"));
     }
     Ok(path)
 }
@@ -83,7 +83,7 @@ pub fn strip_md(path: &str) -> &str {
     path.strip_suffix(".md").unwrap_or(path)
 }
 
-/// Relative path from the folder `from_dir` to the file `to`, both vault-relative.
+/// Relative path from the folder `from_dir` to the file `to`, both workspace-relative.
 pub fn relative(from_dir: &str, to: &str) -> String {
     let from: Vec<&str> = from_dir.split('/').filter(|p| !p.is_empty()).collect();
     let to_parts: Vec<&str> = to.split('/').collect();

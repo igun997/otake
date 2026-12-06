@@ -3,6 +3,7 @@
 //! model. Results are cached by content hash, so a file is processed once
 //! however often it is moved or renamed.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -10,31 +11,55 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
+use crate::diarize::{self, SpeakerInfo};
 use crate::kind::Kind;
 use crate::llm::{LlmClient, Part};
-use crate::settings::{AudioStrategy, LlmSettings, VideoStrategy};
-use crate::{paths, Error, Result};
+use crate::settings::{LlmSettings, SttMode, SttSettings, VideoStrategy};
+use crate::{paths, whisper, Error, Result};
 
 const MAX_TEXT_CHARS: usize = 1_500_000;
 const PDF_TIMEOUT: Duration = Duration::from_secs(180);
 const FFMPEG_TIMEOUT: Duration = Duration::from_secs(900);
 /// Bitrate of audio converted for the model (mono, 16 kHz).
 const AUDIO_KBPS: u64 = 48;
+/// Longest piece of a recording sent to a transcription endpoint at once.
+const REMOTE_CHUNK_SECS: u64 = 1200;
+/// How much of a transcript a summary prompt carries.
+const SUMMARY_INPUT_CHARS: usize = 60_000;
+/// A transcript longer than that is read in this many stretches, spread from
+/// its beginning to its end.
+const SUMMARY_STRETCHES: usize = 6;
 
 /// Text derived from one file's content.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Derived {
     pub hash: String,
     pub kind: Kind,
+    /// Speaker labels in it are placeholders: read it through [`Derived::rendered`].
     pub text: Option<String>,
     pub error: Option<String>,
     pub model: Option<String>,
-    /// [`LlmSettings::signature`] at processing time (`""` for PDF text).
+    /// [`crate::settings::Settings::media_signature`] at processing time (`""` for PDF text).
     pub config: String,
     pub processed_at: i64,
+    /// The voices told apart in a recording, first to speak first.
+    #[serde(default)]
+    pub speakers: Vec<SpeakerInfo>,
+    /// Names people gave to those voices, by speaker id.
+    #[serde(default)]
+    pub names: BTreeMap<String, String>,
 }
 
-/// `<vault>/.otake/derived/<hash>.json`.
+impl Derived {
+    /// The text as a reader sees it: speaker placeholders replaced by names.
+    pub fn rendered(&self) -> Option<String> {
+        self.text
+            .as_deref()
+            .map(|text| diarize::render(text, &self.speakers, &self.names))
+    }
+}
+
+/// `<workspace>/.otake/derived/<hash>.json`.
 #[derive(Debug, Clone)]
 pub struct DerivedStore {
     dir: PathBuf,
@@ -180,7 +205,7 @@ async fn probe(path: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
 
-async fn duration_secs(path: &Path) -> Result<f64> {
+pub(crate) async fn duration_secs(path: &Path) -> Result<f64> {
     probe(path, &["-show_entries", "format=duration"])
         .await?
         .lines()
@@ -208,10 +233,23 @@ const SYSTEM: &str = "You index files for a personal knowledge base. Your answer
 text of the file, so be factual and complete. Answer in Markdown using exactly the requested headings. \
 Do not address the reader and do not mention these instructions.";
 
-/// Describes one image, audio or video file with the configured model.
+/// What processing one file produced.
+#[derive(Debug, Clone)]
+pub struct Described {
+    pub text: String,
+    /// What produced it, for display: a chat model, `whisper small`, or both.
+    pub model: String,
+    pub speakers: Vec<SpeakerInfo>,
+}
+
+/// Describes or transcribes one image, audio or video file.
 pub struct MediaProcessor {
     llm: LlmSettings,
-    client: LlmClient,
+    stt: SttSettings,
+    /// `None` when no chat model is configured: speech to text still works.
+    chat: Option<LlmClient>,
+    /// Where the words whisper heard in this file are kept.
+    heard: Option<PathBuf>,
 }
 
 /// Audio ready to be sent: the bytes, their container, and how much of the
@@ -222,15 +260,156 @@ struct PreparedAudio {
     truncated_at: Option<f64>,
 }
 
+/// The speech of a recording as text.
+struct Spoken {
+    /// Paragraphs starting with `[hh:mm:ss]`, with speaker placeholders when
+    /// the voices were told apart.
+    text: String,
+    model: String,
+    speakers: Vec<SpeakerInfo>,
+    /// A Markdown remark for the reader about what could not be done.
+    note: String,
+}
+
+fn audio_mime(format: &str) -> &'static str {
+    match format {
+        "mp3" | "mpeg" | "mpga" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" | "mp4" => "audio/mp4",
+        "ogg" | "oga" => "audio/ogg",
+        "flac" => "audio/flac",
+        "webm" => "audio/webm",
+        _ => "application/octet-stream",
+    }
+}
+
+fn no_chat_model() -> Error {
+    Error::unavailable("no chat model is configured: set its endpoint, key and model in Settings")
+}
+
+/// What a summary prompt reads of a transcript: all of it when it fits in
+/// `max` bytes, else `stretches` pieces of it spread evenly from the
+/// beginning to the end, so that a long recording is not summarised from its
+/// first hour alone. Pieces start and end at paragraph breaks where the
+/// transcript has them.
+fn spread(text: &str, max: usize, stretches: usize) -> Vec<&str> {
+    if text.len() <= max || stretches < 2 {
+        let mut end = text.len().min(max);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        return vec![&text[..end]];
+    }
+    let size = max / stretches;
+    let step = (text.len() - size) / (stretches - 1);
+    (0..stretches)
+        .filter_map(|index| {
+            // The last piece ends where the text ends.
+            let last = index + 1 == stretches;
+            let mut start = if last {
+                text.len() - size
+            } else {
+                index * step
+            };
+            while !text.is_char_boundary(start) {
+                start += 1;
+            }
+            let mut end = if last { text.len() } else { start + size };
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            let piece = &text[start..end];
+            // A piece that begins or ends inside a paragraph loses that
+            // half paragraph, unless it is the only one it has.
+            let piece = match piece.find("\n\n") {
+                Some(first) if start > 0 => &piece[first + 2..],
+                _ => piece,
+            };
+            let piece = match piece.rfind("\n\n") {
+                Some(last) if end < text.len() => &piece[..last],
+                _ => piece,
+            };
+            (!piece.trim().is_empty()).then_some(piece)
+        })
+        .collect()
+}
+
+/// The transcript part of a summary prompt and the sentence that says what
+/// it is.
+fn summary_input(readable: &str) -> (&'static str, String) {
+    let pieces = spread(readable, SUMMARY_INPUT_CHARS, SUMMARY_STRETCHES);
+    if pieces.len() == 1 {
+        return ("", pieces[0].to_owned());
+    }
+    (
+        " The recording is long: what follows are stretches of its transcript, spread evenly from \
+         its beginning to its end. Describe the recording as a whole from them.",
+        pieces.join("\n\n[...]\n\n"),
+    )
+}
+
 impl MediaProcessor {
-    /// `llm` must already be [`LlmSettings::effective`].
-    pub fn new(llm: LlmSettings) -> Result<MediaProcessor> {
-        let client = LlmClient::new(&llm.base_url, &llm.api_key)?;
-        Ok(MediaProcessor { llm, client })
+    /// `llm` and `stt` must already be the effective settings.
+    pub fn new(llm: LlmSettings, stt: SttSettings) -> MediaProcessor {
+        let chat = llm
+            .usable()
+            .then(|| LlmClient::new(&llm.base_url, &llm.api_key).ok())
+            .flatten();
+        MediaProcessor {
+            llm,
+            stt,
+            chat,
+            heard: None,
+        }
     }
 
-    pub fn model(&self) -> &str {
-        &self.llm.model
+    /// Keep what whisper hears in `dir`, under the file's content hash.
+    /// Hours of transcription are then not repeated when only what is made
+    /// of the words changes: the speakers, the summary.
+    pub fn keeping_transcripts(mut self, dir: &Path, content_hash: &str) -> MediaProcessor {
+        let stt = &self.stt;
+        let how = format!("{}|{}|{}", stt.local.model, stt.language, stt.vad);
+        let how = &crate::sha256_hex(how.as_bytes())[..8];
+        self.heard = Some(dir.join(format!("{content_hash}-{how}.json")));
+        self
+    }
+
+    /// The words of `path` as whisper hears them, from an earlier run when
+    /// there was one with the same model and options.
+    async fn heard(
+        &self,
+        path: &Path,
+        progress: &(dyn Fn(u8) + Send + Sync),
+    ) -> Result<whisper::Transcript> {
+        if let Some(kept) = &self.heard {
+            let earlier = tokio::fs::read(kept)
+                .await
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            if let Some(transcript) = earlier {
+                return Ok(transcript);
+            }
+        }
+        let stt = &self.stt;
+        let transcript =
+            whisper::transcribe(path, &stt.local.model, &stt.language, stt.vad, progress).await?;
+        if let Some(kept) = &self.heard {
+            let stored = async {
+                if let Some(dir) = kept.parent() {
+                    tokio::fs::create_dir_all(dir).await?;
+                }
+                let bytes = serde_json::to_vec(&transcript).unwrap_or_default();
+                tokio::fs::write(kept, bytes).await
+            };
+            if let Err(e) = stored.await {
+                tracing::warn!("could not keep the transcript of {}: {e}", path.display());
+            }
+        }
+        Ok(transcript)
+    }
+
+    fn chat(&self) -> Result<&LlmClient> {
+        self.chat.as_ref().ok_or_else(no_chat_model)
     }
 
     fn max_bytes(&self) -> u64 {
@@ -246,23 +425,34 @@ impl MediaProcessor {
         }
     }
 
-    /// The Markdown text to index for `path`.
-    pub async fn describe(&self, kind: Kind, path: &Path) -> Result<String> {
+    /// The Markdown text to index for `path`. `progress` gets 0..=100 while
+    /// a local transcription runs.
+    pub async fn describe(
+        &self,
+        kind: Kind,
+        path: &Path,
+        progress: &(dyn Fn(u8) + Send + Sync),
+    ) -> Result<Described> {
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let text = match kind {
-            Kind::Image => self.image(path, &name).await?,
-            Kind::Audio => self.audio(path, &name).await?,
-            Kind::Video => self.video(path, &name).await?,
+        let mut described = match kind {
+            Kind::Image => Described {
+                text: self.image(path, &name).await?,
+                model: self.llm.model.clone(),
+                speakers: Vec::new(),
+            },
+            Kind::Audio => self.audio(path, &name, progress).await?,
+            Kind::Video => self.video(path, &name, progress).await?,
             _ => {
                 return Err(Error::invalid(
-                    "only image, audio and video files are sent to the model",
+                    "only image, audio and video files are processed",
                 ))
             }
         };
-        Ok(cap_text(text))
+        described.text = cap_text(described.text);
+        Ok(described)
     }
 
     async fn image_part(&self, path: &Path) -> Result<Part> {
@@ -304,6 +494,7 @@ impl MediaProcessor {
     }
 
     async fn image(&self, path: &Path, name: &str) -> Result<String> {
+        let chat = self.chat()?;
         let prompt = format!(
             "Describe this image (file name: {name}).\n\n\
              ## Summary\nOne or two sentences.\n\n\
@@ -313,9 +504,7 @@ impl MediaProcessor {
              ## Keywords\n5 to 10 comma-separated search keywords."
         );
         let parts = [Part::Text(prompt), self.image_part(path).await?];
-        self.client
-            .chat(&self.llm.model, &self.system(), &parts)
-            .await
+        chat.chat(&self.llm.model, &self.system(), &parts).await
     }
 
     /// The audio of `path` in one of `accepted` containers and under the size
@@ -333,51 +522,11 @@ impl MediaProcessor {
         need_ffmpeg("Converting this audio")?;
         let max_secs = (self.max_bytes() * 8 / (AUDIO_KBPS * 1000)).max(1);
         let duration = duration_secs(path).await.unwrap_or(0.0);
-        let dir = tempfile::tempdir()?;
-        let out = dir.path().join("audio.mp3");
-        run(Command::new("ffmpeg")
-            .args(["-v", "error", "-y", "-i"])
-            .arg(path)
-            .args([
-                "-vn",
-                "-ac",
-                "1",
-                "-ar",
-                "16000",
-                "-b:a",
-                &format!("{AUDIO_KBPS}k"),
-                "-t",
-                &max_secs.to_string(),
-            ])
-            .arg(&out))
-        .await?;
         Ok(PreparedAudio {
-            data: tokio::fs::read(&out).await?,
+            data: mp3_piece(path, 0, max_secs).await?,
             format: "mp3".into(),
             truncated_at: (duration > max_secs as f64).then_some(max_secs as f64),
         })
-    }
-
-    async fn transcribe(&self, audio: PreparedAudio) -> Result<String> {
-        let mime = match audio.format.as_str() {
-            "mp3" | "mpeg" | "mpga" => "audio/mpeg",
-            "wav" => "audio/wav",
-            "m4a" | "mp4" => "audio/mp4",
-            "ogg" | "oga" => "audio/ogg",
-            "flac" => "audio/flac",
-            "webm" => "audio/webm",
-            _ => "application/octet-stream",
-        };
-        let file_name = format!("audio.{}", audio.format);
-        self.client
-            .transcribe(
-                &self.llm.transcription_model,
-                &file_name,
-                mime,
-                audio.data,
-                self.llm.language.trim(),
-            )
-            .await
     }
 
     fn truncation_note(truncated_at: Option<f64>) -> String {
@@ -391,47 +540,184 @@ impl MediaProcessor {
             .unwrap_or_default()
     }
 
-    async fn audio(&self, path: &Path, name: &str) -> Result<String> {
-        match self.llm.audio_strategy {
-            AudioStrategy::Transcription => {
-                let accepted = [
-                    "mp3", "mp4", "mpeg", "mpga", "m4a", "wav", "webm", "ogg", "flac",
-                ];
-                let audio = self.prepare_audio(path, &accepted).await?;
-                let note = Self::truncation_note(audio.truncated_at);
-                let transcript = self.transcribe(audio).await?;
-                Ok(format!("## Transcript\n\n{transcript}{note}"))
+    /// The whole recording through the transcription endpoint, piece by
+    /// piece: such endpoints limit the size of one upload, and a long
+    /// request is the one a gateway drops.
+    async fn remote_transcript(&self, path: &Path) -> Result<String> {
+        need_ffmpeg("Preparing audio for the transcription endpoint")?;
+        let remote = &self.stt.remote;
+        let client = LlmClient::new(&remote.base_url, &remote.api_key)?;
+        let duration = duration_secs(path).await?.ceil() as u64;
+        let piece_secs = (self.max_bytes() * 8 / (AUDIO_KBPS * 1000)).clamp(60, REMOTE_CHUNK_SECS);
+        let mut paragraphs = Vec::new();
+        let mut start = 0;
+        while start < duration {
+            let data = mp3_piece(path, start, piece_secs).await?;
+            let text = client
+                .transcribe(
+                    &remote.model,
+                    "audio.mp3",
+                    audio_mime("mp3"),
+                    data,
+                    &self.stt.language,
+                )
+                .await;
+            match text {
+                Ok(text) => paragraphs.push(format!("[{}] {text}", whisper::clock(start * 1000))),
+                // A stretch without speech answers empty; the rest still counts.
+                Err(Error::Unavailable(message)) if message.contains("is empty") => {}
+                Err(e) => return Err(e),
             }
-            AudioStrategy::Chat => {
-                let audio = self.prepare_audio(path, &["mp3", "wav"]).await?;
-                let note = Self::truncation_note(audio.truncated_at);
-                let prompt = format!(
-                    "Transcribe and describe this audio recording (file name: {name}).\n\n\
-                     ## Summary\nOne or two sentences: what it is and what it is about.\n\n\
-                     ## Transcript\nThe spoken words verbatim, with speaker labels when several people speak. \
-                     For music or sounds without speech, describe what is heard.\n\n\
-                     ## Keywords\n5 to 10 comma-separated search keywords."
-                );
-                let parts = [
-                    Part::Text(prompt),
-                    Part::Audio {
-                        format: audio.format,
-                        data: audio.data,
+            start += piece_secs;
+        }
+        if paragraphs.is_empty() {
+            return Err(Error::unavailable("the transcription is empty"));
+        }
+        Ok(paragraphs.join("\n\n"))
+    }
+
+    /// The speech of `path` by the configured speech-to-text; `None` in chat
+    /// mode, where the audio itself goes to the chat model.
+    async fn spoken(
+        &self,
+        path: &Path,
+        progress: &(dyn Fn(u8) + Send + Sync),
+    ) -> Result<Option<Spoken>> {
+        match self.stt.mode {
+            SttMode::Chat => Ok(None),
+            SttMode::Remote => Ok(Some(Spoken {
+                text: self.remote_transcript(path).await?,
+                model: self.stt.remote.model.clone(),
+                speakers: Vec::new(),
+                note: String::new(),
+            })),
+            SttMode::Local => {
+                let model = &self.stt.local.model;
+                let mut model_label = format!("whisper {model}");
+                if !self.stt.speakers {
+                    let transcript = self.heard(path, progress).await?;
+                    return Ok(Some(Spoken {
+                        text: transcript.to_text(),
+                        model: model_label,
+                        speakers: Vec::new(),
+                        note: String::new(),
+                    }));
+                }
+                // One after the other: on the same cores the two are slower
+                // together than in turn (measured: whisper fell to a quarter
+                // of its speed). Telling the speakers apart is the last fifth.
+                let listening = |percent: u8| progress(percent / 5 * 4);
+                let transcript = self.heard(path, &listening).await?;
+                let telling = |percent: u8| progress(80 + percent / 5);
+                let turns = diarize::turns_of(path, &telling).await;
+                Ok(Some(match turns {
+                    Ok(turns) => {
+                        let (text, speakers) = diarize::label(&transcript, &turns);
+                        model_label.push_str(" + speaker recognition");
+                        Spoken {
+                            text,
+                            model: model_label,
+                            speakers,
+                            note: String::new(),
+                        }
+                    }
+                    // The transcript is still worth having without them.
+                    Err(e) => Spoken {
+                        text: transcript.to_text(),
+                        model: model_label,
+                        speakers: Vec::new(),
+                        note: format!("\n\n> The speakers were not told apart: {e}"),
                     },
-                ];
-                let answer = self
-                    .client
-                    .chat(&self.llm.model, &self.system(), &parts)
-                    .await?;
-                Ok(format!("{answer}{note}"))
+                }))
             }
         }
     }
 
-    async fn video(&self, path: &Path, name: &str) -> Result<String> {
+    /// A summary and keywords of a transcript, when a chat model is there.
+    async fn summary(&self, name: &str, spoken: &Spoken) -> Option<String> {
+        let chat = self.chat.as_ref()?;
+        let readable = diarize::render(&spoken.text, &spoken.speakers, &BTreeMap::new());
+        let (cut_note, excerpt) = summary_input(&readable);
+        let prompt = format!(
+            "This is the transcript of a recording (file name: {name}).{cut_note}\n\n\
+             ## Summary\nThree to six sentences: what it is, who takes part as far as the transcript tells, \
+             what it is about and what came out of it.\n\n\
+             ## Keywords\n5 to 15 comma-separated search keywords: topics, names, products, places.\n\n\
+             Transcript:\n{excerpt}"
+        );
+        match chat
+            .chat(&self.llm.model, &self.system(), &[Part::Text(prompt)])
+            .await
+        {
+            Ok(answer) => Some(answer),
+            Err(e) => {
+                tracing::warn!("no summary for {name}: {e}");
+                None
+            }
+        }
+    }
+
+    async fn audio(
+        &self,
+        path: &Path,
+        name: &str,
+        progress: &(dyn Fn(u8) + Send + Sync),
+    ) -> Result<Described> {
+        let Some(spoken) = self.spoken(path, progress).await? else {
+            return self.audio_by_chat(path, name).await;
+        };
+        let summary = self.summary(name, &spoken).await;
+        let model = match &summary {
+            Some(_) => format!("{} + {}", spoken.model, self.llm.model),
+            None => spoken.model.clone(),
+        };
+        let lead = summary.map(|s| format!("{s}\n\n")).unwrap_or_default();
+        Ok(Described {
+            text: format!("{lead}## Transcript\n\n{}{}", spoken.text, spoken.note),
+            model,
+            speakers: spoken.speakers,
+        })
+    }
+
+    async fn audio_by_chat(&self, path: &Path, name: &str) -> Result<Described> {
+        let chat = self.chat()?;
+        let audio = self.prepare_audio(path, &["mp3", "wav"]).await?;
+        let note = Self::truncation_note(audio.truncated_at);
+        let prompt = format!(
+            "Transcribe and describe this audio recording (file name: {name}).\n\n\
+             ## Summary\nOne or two sentences: what it is and what it is about.\n\n\
+             ## Transcript\nThe spoken words verbatim, with speaker labels when several people speak. \
+             For music or sounds without speech, describe what is heard.\n\n\
+             ## Keywords\n5 to 10 comma-separated search keywords."
+        );
+        let parts = [
+            Part::Text(prompt),
+            Part::Audio {
+                format: audio.format,
+                data: audio.data,
+            },
+        ];
+        let answer = chat.chat(&self.llm.model, &self.system(), &parts).await?;
+        Ok(Described {
+            text: format!("{answer}{note}"),
+            model: self.llm.model.clone(),
+            speakers: Vec::new(),
+        })
+    }
+
+    async fn video(
+        &self,
+        path: &Path,
+        name: &str,
+        progress: &(dyn Fn(u8) + Send + Sync),
+    ) -> Result<Described> {
         match self.llm.video_strategy {
-            VideoStrategy::VideoUrl => self.video_whole(path, name).await,
-            VideoStrategy::Frames => self.video_frames(path, name).await,
+            VideoStrategy::VideoUrl => Ok(Described {
+                text: self.video_whole(path, name).await?,
+                model: self.llm.model.clone(),
+                speakers: Vec::new(),
+            }),
+            VideoStrategy::Frames => self.video_frames(path, name, progress).await,
         }
     }
 
@@ -447,6 +733,7 @@ impl MediaProcessor {
     }
 
     async fn video_whole(&self, path: &Path, name: &str) -> Result<String> {
+        let chat = self.chat()?;
         let size = tokio::fs::metadata(path).await?.len();
         if size > self.max_bytes() {
             return Err(Error::invalid(format!(
@@ -470,14 +757,10 @@ impl MediaProcessor {
                 data: tokio::fs::read(path).await?,
             },
         ];
-        self.client
-            .chat(&self.llm.model, &self.system(), &parts)
-            .await
+        chat.chat(&self.llm.model, &self.system(), &parts).await
     }
 
-    async fn video_frames(&self, path: &Path, name: &str) -> Result<String> {
-        need_ffmpeg("Extracting video frames")?;
-        let duration = duration_secs(path).await?;
+    async fn frames(&self, path: &Path, duration: f64) -> Result<Vec<Part>> {
         let count = self.llm.video_frames.max(1);
         let dir = tempfile::tempdir()?;
         let mut frames = Vec::new();
@@ -510,63 +793,118 @@ impl MediaProcessor {
         if frames.is_empty() {
             return Err(Error::invalid("no frame could be extracted from the video"));
         }
+        Ok(frames)
+    }
 
+    async fn video_frames(
+        &self,
+        path: &Path,
+        name: &str,
+        progress: &(dyn Fn(u8) + Send + Sync),
+    ) -> Result<Described> {
+        need_ffmpeg("Processing a video")?;
+        let duration = duration_secs(path).await?;
+        let spoken = if has_audio_stream(path).await {
+            self.spoken(path, progress).await?
+        } else {
+            None
+        };
+        // Without a chat model the picture stays undescribed, but what is said is still found.
+        let Some(chat) = self.chat.as_ref() else {
+            let spoken = spoken.ok_or_else(no_chat_model)?;
+            return Ok(Described {
+                text: format!("## Transcript\n\n{}{}", spoken.text, spoken.note),
+                model: spoken.model,
+                speakers: spoken.speakers,
+            });
+        };
+        let frames = self.frames(path, duration).await?;
         let intro = format!(
             "These are {} frames taken at regular intervals, in order, from a video (file name: {name}, duration {}).",
             frames.len(),
             format_duration(duration)
         );
         let system = self.system();
+        let model = &self.llm.model;
+
+        if let Some(spoken) = spoken {
+            let readable = diarize::render(&spoken.text, &spoken.speakers, &BTreeMap::new());
+            let (cut_note, excerpt) = summary_input(&readable);
+            let prompt = Self::video_prompt(&format!(
+                "{intro} A transcript of its audio track follows; under \"Transcript\" write only \"See the full transcript below\".{cut_note}\n\nAudio transcript:\n{excerpt}"
+            ));
+            let mut parts = vec![Part::Text(prompt)];
+            parts.extend(frames);
+            let answer = chat.chat(model, &system, &parts).await?;
+            return Ok(Described {
+                text: format!(
+                    "{answer}\n\n## Full transcript\n\n{}{}",
+                    spoken.text, spoken.note
+                ),
+                model: format!("{model} + {}", spoken.model),
+                speakers: spoken.speakers,
+            });
+        }
+
+        let chat_only = |text: String| Described {
+            text,
+            model: model.clone(),
+            speakers: Vec::new(),
+        };
         if !has_audio_stream(path).await {
             let mut parts = vec![Part::Text(Self::video_prompt(&format!(
                 "{intro} The video has no audio track."
             )))];
             parts.extend(frames);
-            return self.client.chat(&self.llm.model, &system, &parts).await;
+            return Ok(chat_only(chat.chat(model, &system, &parts).await?));
         }
-
         let audio = self.prepare_audio(path, &[]).await?;
         let note = Self::truncation_note(audio.truncated_at);
-        match self.llm.audio_strategy {
-            AudioStrategy::Transcription => {
-                let transcript = self.transcribe(audio).await?;
-                let prompt = Self::video_prompt(&format!(
-                    "{intro} A transcript of its audio track follows.\n\nAudio transcript:\n{transcript}"
-                ));
+        let prompt = Self::video_prompt(&format!("{intro} Its audio track follows the frames."));
+        let mut parts = vec![Part::Text(prompt)];
+        parts.extend(frames.iter().cloned());
+        parts.push(Part::Audio {
+            format: audio.format,
+            data: audio.data,
+        });
+        match chat.chat(model, &system, &parts).await {
+            Ok(answer) => Ok(chat_only(format!("{answer}{note}"))),
+            // Many vision models refuse audio input: the frames alone are still worth indexing.
+            Err(audio_error) => {
+                let prompt =
+                    Self::video_prompt(&format!("{intro} The audio track is not available."));
                 let mut parts = vec![Part::Text(prompt)];
                 parts.extend(frames);
-                let answer = self.client.chat(&self.llm.model, &system, &parts).await?;
-                Ok(format!(
-                    "{answer}\n\n## Full transcript\n\n{transcript}{note}"
-                ))
-            }
-            AudioStrategy::Chat => {
-                let prompt =
-                    Self::video_prompt(&format!("{intro} Its audio track follows the frames."));
-                let mut parts = vec![Part::Text(prompt)];
-                parts.extend(frames.iter().cloned());
-                parts.push(Part::Audio {
-                    format: audio.format,
-                    data: audio.data,
-                });
-                match self.client.chat(&self.llm.model, &system, &parts).await {
-                    Ok(answer) => Ok(format!("{answer}{note}")),
-                    // Many vision models refuse audio input: the frames alone are still worth indexing.
-                    Err(audio_error) => {
-                        let prompt = Self::video_prompt(&format!(
-                            "{intro} The audio track is not available."
-                        ));
-                        let mut parts = vec![Part::Text(prompt)];
-                        parts.extend(frames);
-                        let answer = self.client.chat(&self.llm.model, &system, &parts).await?;
-                        Ok(format!(
-                            "{answer}\n\n> The audio track was not analysed: {audio_error}"
-                        ))
-                    }
-                }
+                let answer = chat.chat(model, &system, &parts).await?;
+                Ok(chat_only(format!(
+                    "{answer}\n\n> The audio track was not analysed: {audio_error}"
+                )))
             }
         }
     }
+}
+
+/// `secs` seconds of `path` from `start`, as a mono 16 kHz mp3.
+async fn mp3_piece(path: &Path, start: u64, secs: u64) -> Result<Vec<u8>> {
+    let dir = tempfile::tempdir()?;
+    let out = dir.path().join("audio.mp3");
+    run(Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-ss", &start.to_string(), "-i"])
+        .arg(path)
+        .args([
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-b:a",
+            &format!("{AUDIO_KBPS}k"),
+            "-t",
+            &secs.to_string(),
+        ])
+        .arg(&out))
+    .await?;
+    Ok(tokio::fs::read(&out).await?)
 }
 
 #[cfg(test)]
@@ -586,6 +924,8 @@ mod tests {
             model: Some("m".into()),
             config: "sig".into(),
             processed_at: 5,
+            speakers: Vec::new(),
+            names: Default::default(),
         };
         store.put(&derived).unwrap();
         assert_eq!(store.get("abc").unwrap().text.as_deref(), Some("a cat"));
@@ -600,6 +940,30 @@ mod tests {
             file_hash(&path).await.unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn a_long_transcript_is_read_from_its_beginning_to_its_end() {
+        let short = "[00:00:01] One\n\n[00:00:09] Two";
+        assert_eq!(spread(short, 1000, 6), vec![short]);
+
+        let paragraphs: Vec<String> = (0..400)
+            .map(|i| format!("[{i:04}] {}", "kata é ".repeat(20)))
+            .collect();
+        let long = paragraphs.join("\n\n");
+        let pieces = spread(&long, 6000, 6);
+        assert_eq!(pieces.len(), 6);
+        assert!(pieces.iter().map(|p| p.len()).sum::<usize>() <= 6000);
+        assert!(pieces[0].starts_with("[0000]"));
+        assert!(pieces[5].ends_with(paragraphs[399].as_str()));
+        // Whole paragraphs only, in order, none twice.
+        let seen: Vec<&str> = pieces.iter().flat_map(|p| p.split("\n\n")).collect();
+        let mut expected = paragraphs
+            .iter()
+            .map(String::as_str)
+            .filter(|p| seen.contains(p));
+        assert!(seen.iter().all(|p| expected.next() == Some(*p)));
+        assert!(seen.len() > 20);
     }
 
     #[test]

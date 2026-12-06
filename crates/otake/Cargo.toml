@@ -1,6 +1,6 @@
 [package]
 name = "otake"
-description = "Otake: an Obsidian-like knowledge base UI and headless server over a pluggable knowledge engine"
+description = "Otake: a knowledge base of plain Markdown files with a Notion-like UI, a headless server and an MCP server, over a pluggable knowledge engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,7 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 async-trait.workspace = true
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 clap = { version = "4", features = ["derive", "env"] }
 dirs.workspace = true
 futures-util = "0.3"
@@ -17,10 +17,12 @@ mime_guess = "2"
 open = "5"
 otake-core.workspace = true
 otake-uteke.workspace = true
+reqwest.workspace = true
 rust-embed = { version = "8", features = ["debug-embed"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+toml = "0.8"
 tokio-stream = { version = "0.1", features = ["sync"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs"] }

@@ -1,8 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { ChevronRight, ChevronsDownUp, FilePlus, Folder, FolderOpen, FolderPlus } from '@lucide/svelte';
+  import { ChevronRight, ChevronsDownUp, Ellipsis, FilePlus, Folder, FolderOpen, FolderPlus } from '@lucide/svelte';
   import {
-    copyPath,
     createFolder,
     createNote,
     deleteEntry,
@@ -11,17 +10,18 @@
     renameEntry,
     uploadFiles,
   } from '../actions';
-  import type { Kind } from '../api';
-  import { menu, type MenuEntry } from '../stores/menu.svelte';
+  import { menu } from '../stores/menu.svelte';
   import { tabs } from '../stores/tabs.svelte';
-  import { vault } from '../stores/vault.svelte';
+  import { ui } from '../stores/ui.svelte';
+  import { workspace } from '../stores/workspace.svelte';
   import { buildRows, type TreeRow } from '../tree';
-  import { dirname, entryName } from '../util';
   import KindIcon from '../ui/KindIcon.svelte';
+  import { fileMenu } from '../views/fileMenu';
+  import { dirname, entryName } from '../util';
 
   const DRAG_TYPE = 'application/x-otake-path';
 
-  const rows = $derived(buildRows(vault.entries, vault.expanded));
+  const rows = $derived(buildRows(workspace.entries, workspace.expanded));
   const activePath = $derived(tabs.active?.path ?? null);
 
   let focusedPath = $state<string | null>(null);
@@ -32,15 +32,28 @@
 
   const rovingPath = $derived(focusedPath ?? rows[0]?.path ?? null);
 
-  $effect(() => vault.saveExpanded());
+  $effect(() => workspace.saveExpanded());
+
+  // A file or folder shown from elsewhere (the top bar): expand its parents, scroll to it, rename it when asked.
+  $effect(() => {
+    const req = ui.treeRequest;
+    if (!req) return;
+    ui.treeRequest = null;
+    workspace.revealPath(req.path);
+    if (req.expand) workspace.expanded.add(req.path);
+    void tick().then(() => {
+      tree?.querySelector<HTMLElement>(`[data-path="${CSS.escape(req.path)}"]`)?.scrollIntoView({ block: 'nearest' });
+      if (req.rename) startRename(req.path);
+    });
+  });
 
   function folderOf(row: TreeRow): string {
     return row.isFolder ? row.path : dirname(row.path);
   }
 
   function toggle(path: string): void {
-    if (vault.expanded.has(path)) vault.expanded.delete(path);
-    else vault.expanded.add(path);
+    if (workspace.expanded.has(path)) workspace.expanded.delete(path);
+    else workspace.expanded.add(path);
   }
 
   function activate(row: TreeRow): void {
@@ -55,9 +68,11 @@
     tree?.querySelector<HTMLElement>(`[data-path="${CSS.escape(path)}"]`)?.focus();
   }
 
-  function startRename(row: TreeRow): void {
-    renaming = row.path;
-    renameDraft = row.name;
+  function startRename(path: string): void {
+    const entry = workspace.entry(path);
+    if (!entry) return;
+    renaming = path;
+    renameDraft = entryName(entry);
   }
 
   async function commitRename(): Promise<void> {
@@ -65,22 +80,9 @@
     if (path === null) return;
     renaming = null;
     const name = renameDraft.trim();
-    const entry = vault.entry(path);
+    const entry = workspace.entry(path);
     if (!name || !entry || name === entryName(entry)) return;
     await renameEntry(path, name);
-  }
-
-  function menuFor(row: TreeRow): MenuEntry[] {
-    const dir = folderOf(row);
-    return [
-      { label: 'New note here', run: () => createNote(dir) },
-      { label: 'New folder here', run: () => createFolder(dir) },
-      'separator',
-      { label: 'Rename…', run: () => startRename(row) },
-      { label: 'Copy path', run: () => copyPath(row.path) },
-      'separator',
-      { label: 'Delete…', danger: true, run: () => deleteEntry(row.path) },
-    ];
   }
 
   function onRowKey(event: KeyboardEvent, row: TreeRow): void {
@@ -90,21 +92,21 @@
       if (next) void focusRow(next.path);
     };
     if ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu') {
-      menu.openAt(event.currentTarget as HTMLElement, menuFor(row));
+      menu.openAt(event.currentTarget as HTMLElement, fileMenu(row.path, () => startRename(row.path)));
     } else if (event.key === 'ArrowDown') {
       step(1);
     } else if (event.key === 'ArrowUp') {
       step(-1);
     } else if (event.key === 'ArrowRight') {
-      if (row.isFolder && !row.expanded) vault.expanded.add(row.path);
+      if (row.isFolder && !row.expanded) workspace.expanded.add(row.path);
       else if (row.isFolder) step(1);
     } else if (event.key === 'ArrowLeft') {
-      if (row.isFolder && row.expanded) vault.expanded.delete(row.path);
+      if (row.isFolder && row.expanded) workspace.expanded.delete(row.path);
       else if (dirname(row.path)) void focusRow(dirname(row.path));
     } else if (event.key === 'Enter' || event.key === ' ') {
       activate(row);
     } else if (event.key === 'F2') {
-      startRename(row);
+      startRename(row.path);
     } else if (event.key === 'Delete') {
       void deleteEntry(row.path);
     } else {
@@ -148,7 +150,7 @@
   }
 
   function collapseAll(): void {
-    vault.expanded.clear();
+    workspace.expanded.clear();
   }
 
   function selectAll(node: HTMLInputElement): void {
@@ -157,21 +159,17 @@
   }
 </script>
 
-
-<div class="panel">
-  <div class="panel-head">
-    <span class="panel-title" title={vault.name}>{vault.name || 'Files'}</span>
-    <div class="head-actions">
-      <button class="icon-btn" aria-label="New note" title="New note" onclick={() => createNote('')}>
-        <FilePlus size={15} aria-hidden="true" />
-      </button>
+<div class="files">
+  <div class="section-head">
+    <span class="tree-label">Files</span>
+    <span class="section-actions">
       <button class="icon-btn" aria-label="New folder" title="New folder" onclick={() => createFolder('')}>
-        <FolderPlus size={15} aria-hidden="true" />
+        <FolderPlus size={14} aria-hidden="true" />
       </button>
       <button class="icon-btn" aria-label="Collapse all" title="Collapse all" onclick={collapseAll}>
-        <ChevronsDownUp size={15} aria-hidden="true" />
+        <ChevronsDownUp size={14} aria-hidden="true" />
       </button>
-    </div>
+    </span>
   </div>
 
   <div
@@ -189,7 +187,7 @@
   >
     {#each rows as row (row.path)}
       <div
-        class="row"
+        class="tree-row"
         class:active={row.path === activePath}
         class:drop={dropDir === folderOf(row) && row.isFolder}
         role="treeitem"
@@ -199,12 +197,12 @@
         aria-expanded={row.isFolder ? row.expanded : undefined}
         data-path={row.path}
         draggable={renaming === null}
-        style:padding-left="{6 + row.depth * 12}px"
+        style:padding-left="{4 + row.depth * 12}px"
         onclick={() => activate(row)}
         onkeydown={(e) => onRowKey(e, row)}
         oncontextmenu={(e) => {
           e.preventDefault();
-          menu.open(e.clientX, e.clientY, menuFor(row));
+          menu.open(e.clientX, e.clientY, fileMenu(row.path, () => startRename(row.path)));
         }}
         ondragstart={(e) => onDragStart(e, row)}
         ondragover={(e) => onDragOver(e, folderOf(row))}
@@ -218,13 +216,13 @@
             <ChevronRight size={12} />
           </span>
           {#if row.expanded}
-            <FolderOpen size={14} aria-hidden="true" />
+            <FolderOpen size={16} aria-hidden="true" />
           {:else}
-            <Folder size={14} aria-hidden="true" />
+            <Folder size={16} aria-hidden="true" />
           {/if}
         {:else}
           <span class="chev-space" aria-hidden="true"></span>
-          <KindIcon kind={row.kind} size={14} />
+          <KindIcon kind={row.kind} size={16} />
         {/if}
 
         {#if renaming === row.path}
@@ -248,54 +246,89 @@
           />
         {:else}
           <span class="name">{row.name}</span>
+          <span class="row-actions">
+            {#if row.isFolder}
+              <button
+                class="row-btn"
+                tabindex="-1"
+                aria-label="New note in {row.name}"
+                title="New note"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  void createNote(row.path);
+                }}
+              >
+                <FilePlus size={14} aria-hidden="true" />
+              </button>
+            {/if}
+            <button
+              class="row-btn"
+              tabindex="-1"
+              aria-label="More actions for {row.name}"
+              title="More"
+              aria-haspopup="menu"
+              onclick={(e) => {
+                e.stopPropagation();
+                menu.openAt(e.currentTarget, fileMenu(row.path, () => startRename(row.path)));
+              }}
+            >
+              <Ellipsis size={14} aria-hidden="true" />
+            </button>
+          </span>
         {/if}
       </div>
     {:else}
-      <p class="empty muted">{vault.loaded ? 'This vault is empty. Create a note to start.' : 'Loading files…'}</p>
+      <p class="empty muted">{workspace.loaded ? 'This workspace is empty. Create a note to start.' : 'Loading files…'}</p>
     {/each}
   </div>
 </div>
 
 <style>
-  .panel {
+  .files {
     flex: 1;
     display: flex;
     flex-direction: column;
     min-height: 0;
   }
 
-  .panel-head {
+  .section-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
-    padding: 8px 8px 6px 12px;
-    min-width: 0;
+    gap: 4px;
+    height: 30px;
+    padding: 0 8px 0 18px;
+    flex: none;
   }
 
-  .panel-title {
+  .tree-label {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 12px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--text-muted);
+    font-weight: 500;
+    color: var(--text-faint);
   }
 
-  .head-actions {
+  .section-actions {
     display: flex;
     gap: 2px;
     flex: none;
+    opacity: 0;
+    transition: opacity var(--transition);
+  }
+
+  .files:hover .section-actions,
+  .files:focus-within .section-actions {
+    opacity: 1;
   }
 
   .tree {
     flex: 1;
     min-height: 0;
     overflow: auto;
-    padding: 2px 4px 24px;
+    padding: 0 8px 24px;
     outline: none;
   }
 
@@ -303,47 +336,53 @@
     background: var(--accent-soft);
   }
 
-  .row {
+  .tree-row {
     display: flex;
+    flex-wrap: nowrap;
     align-items: center;
     gap: 6px;
     height: var(--row-h);
-    padding-right: 6px;
-    border-radius: 4px;
-    cursor: pointer;
-    color: var(--text);
+    padding-right: 4px;
+    border-radius: var(--radius);
+    color: var(--text-sidebar);
+    font-size: 14px;
+    font-weight: 500;
     white-space: nowrap;
+    cursor: pointer;
     user-select: none;
   }
 
-  .row:hover {
+  .tree-row:hover {
     background: var(--bg-hover);
   }
 
-  .row.active {
+  .tree-row.active {
     background: var(--bg-active);
+    color: var(--text);
   }
 
-  .row.drop {
+  .tree-row.drop {
     background: var(--accent-soft);
     box-shadow: inset 0 0 0 1px var(--accent);
   }
 
-  .row:focus-visible {
-    box-shadow: inset 0 0 0 2px var(--accent);
-    border-radius: 4px;
+  .tree-row:focus-visible {
+    box-shadow: var(--focus-ring);
+    outline: none;
   }
 
-  .row :global(svg) {
+  .tree-row :global(svg) {
     flex: none;
-    color: var(--text-muted);
+    color: var(--icon);
   }
 
   .chev {
     display: inline-flex;
-    width: 12px;
+    width: 16px;
+    flex: none;
+    justify-content: center;
     transition: transform var(--transition);
-    color: var(--text-faint);
+    color: var(--icon);
   }
 
   .chev.open {
@@ -352,30 +391,62 @@
 
   .chev-space {
     display: inline-block;
-    width: 12px;
+    width: 16px;
     flex: none;
   }
 
   .name {
+    flex: 1;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .row-actions {
+    display: none;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+  }
+
+  .tree-row:hover .row-actions,
+  .tree-row:focus-within .row-actions {
+    display: flex;
+  }
+
+  .row-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--icon);
+  }
+
+  .row-btn:hover {
+    background: var(--bg-active);
+    color: var(--text);
   }
 
   .rename {
     min-width: 0;
     flex: 1;
-    height: 22px;
-    padding: 0 4px;
+    height: 24px;
+    padding: 0 6px;
     border: 1px solid var(--accent);
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     background: var(--bg-input);
     color: var(--text);
     font: inherit;
   }
 
   .empty {
-    padding: 12px;
+    padding: 8px 10px;
     font-size: 12px;
   }
 </style>

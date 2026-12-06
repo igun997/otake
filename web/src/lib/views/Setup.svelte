@@ -1,27 +1,34 @@
 <script lang="ts">
-  import { ArrowLeft, ArrowRight, Check } from '@lucide/svelte';
+  import { ArrowLeft, ArrowRight } from '@lucide/svelte';
   import { untrack } from 'svelte';
   import { api, type Settings } from '../api';
+  import ChatForm from '../settings/ChatForm.svelte';
   import EngineForm from '../settings/EngineForm.svelte';
-  import { SettingsDraft } from '../settings/draft.svelte';
   import MediaForm from '../settings/MediaForm.svelte';
+  import RequirementsList from '../settings/RequirementsList.svelte';
+  import SpeechForm from '../settings/SpeechForm.svelte';
+  import { SettingsDraft } from '../settings/draft.svelte';
+  import { requirements } from '../stores/requirements.svelte';
   import { session } from '../stores/session.svelte';
   import { toasts } from '../stores/toasts.svelte';
-  import { vault } from '../stores/vault.svelte';
+  import { workspace } from '../stores/workspace.svelte';
 
   let { settings }: { settings: Settings } = $props();
 
   // The wizard edits its own copy; nothing is saved until the last step (or "Skip setup").
   const draft = new SettingsDraft(untrack(() => settings));
-  const steps = ['Knowledge engine', 'Media', 'Done'];
+  const titles = ['Requirements', 'Knowledge engine', 'Media', 'Ready to start'];
   let step = $state(0);
   let saving = $state(false);
+
+  void requirements.load();
 
   const anyAdvanced = $derived(
     draft.value.media.image === 'advanced' ||
       draft.value.media.audio === 'advanced' ||
       draft.value.media.video === 'advanced',
   );
+  const needsChat = $derived(anyAdvanced || draft.value.stt.mode === 'chat');
 
   const engineLabel = $derived(
     draft.value.adapter.kind === 'builtin'
@@ -29,6 +36,14 @@
       : draft.value.adapter.uteke.mode === 'external'
         ? 'uteke (external server)'
         : 'uteke (managed)',
+  );
+
+  const sttLabel = $derived(
+    draft.value.stt.mode === 'local'
+      ? 'Local (whisper.cpp)'
+      : draft.value.stt.mode === 'remote'
+        ? 'Remote endpoint'
+        : 'Chat model',
   );
 
   function modeLabel(mode: 'reference' | 'advanced'): string {
@@ -40,8 +55,7 @@
     draft.value.setup_done = true;
     try {
       const saved = await api.saveSettings(draft.toPayload());
-      session.setSettings(saved);
-      await session.loadApp();
+      await session.finishSetup(saved);
     } catch (err) {
       draft.value.setup_done = false;
       toasts.error(err);
@@ -52,172 +66,119 @@
 </script>
 
 <main class="setup">
-  <section class="card" aria-labelledby="setup-title">
+  <div class="column">
     <header class="head">
-      <h1 id="setup-title">Set up Otake</h1>
-      <ol class="steps" aria-label="Setup steps">
-        {#each steps as name, i (name)}
-          <li class:done={i < step} aria-current={i === step ? 'step' : undefined}>
-            <span class="step-num">{#if i < step}<Check size={12} aria-hidden="true" />{:else}{i + 1}{/if}</span>
-            <span>{name}</span>
-          </li>
-        {/each}
-      </ol>
+      <p class="eyebrow">Step {step + 1} of {titles.length}</p>
+      <h1>{titles[step]}</h1>
     </header>
 
-    <div class="body">
-      {#if step === 0}
-        <EngineForm {draft} />
-      {:else if step === 1}
-        <MediaForm {draft} ffmpeg={vault.status?.ffmpeg ?? null} />
-      {:else}
-        <div class="summary">
-          <h2>Ready to start</h2>
-          <dl>
-            <dt>Knowledge engine</dt>
-            <dd>{engineLabel}</dd>
-            <dt>Images</dt>
-            <dd>{modeLabel(draft.value.media.image)}</dd>
-            <dt>Audio</dt>
-            <dd>{modeLabel(draft.value.media.audio)}</dd>
-            <dt>Video</dt>
-            <dd>{modeLabel(draft.value.media.video)}</dd>
-            <dt>PDF text</dt>
-            <dd>{draft.value.media.pdf_text ? 'Extracted and indexed' : 'Not extracted'}</dd>
-            <dt>AI model</dt>
-            <dd>
-              {#if anyAdvanced}
-                {draft.value.llm.model || 'Not set yet (change it in Settings)'}
-              {:else}
-                Not needed
-              {/if}
-            </dd>
-          </dl>
-          <p class="muted">You can change all of this later in Settings.</p>
-        </div>
-      {/if}
-    </div>
+    {#if !session.admin}
+      <p class="notice notice-warn" role="note">
+        This workspace is not set up yet. An administrator has to finish its setup before it can be used.
+      </p>
+    {:else if step === 0}
+      <RequirementsList />
+      <p class="field-hint">Anything missing can be installed later from Settings. Continue without it if you do not need it yet.</p>
+    {:else if step === 1}
+      <EngineForm {draft} />
+    {:else if step === 2}
+      <MediaForm {draft} />
 
-    <footer class="foot">
-      <button class="btn btn-ghost" onclick={finish} disabled={saving}>Skip setup</button>
-      <div class="nav">
-        {#if step > 0}
-          <button class="btn" onclick={() => step--} disabled={saving}>
-            <ArrowLeft size={14} aria-hidden="true" /> Back
-          </button>
-        {/if}
-        {#if step < steps.length - 1}
-          <button class="btn btn-primary" onclick={() => step++}>
-            Next <ArrowRight size={14} aria-hidden="true" />
-          </button>
-        {:else}
-          <button class="btn btn-primary" onclick={finish} disabled={saving} aria-busy={saving}>
-            {#if saving}<span class="spinner"></span>{/if} Finish
-          </button>
-        {/if}
-      </div>
-    </footer>
-  </section>
+      <h3 class="section-title">Speech to text</h3>
+      <SpeechForm {draft} />
+
+      {#if needsChat}
+        <h3 class="section-title">Chat model</h3>
+        <ChatForm {draft} ffmpeg={workspace.status?.ffmpeg ?? null} />
+      {/if}
+    {:else}
+      <dl class="kv">
+        <dt>Knowledge engine</dt>
+        <dd>{engineLabel}</dd>
+        <dt>Images</dt>
+        <dd>{modeLabel(draft.value.media.image)}</dd>
+        <dt>Audio</dt>
+        <dd>{modeLabel(draft.value.media.audio)}</dd>
+        <dt>Video</dt>
+        <dd>{modeLabel(draft.value.media.video)}</dd>
+        <dt>Speech to text</dt>
+        <dd>{sttLabel}</dd>
+        <dt>PDF text</dt>
+        <dd>{draft.value.media.pdf_text ? 'Extracted and indexed' : 'Not extracted'}</dd>
+        <dt>AI model</dt>
+        <dd>
+          {#if needsChat}
+            {draft.value.llm.model || 'Not set yet (change it in Settings)'}
+          {:else}
+            Not needed
+          {/if}
+        </dd>
+      </dl>
+      <p class="field-hint">You can change all of this later in Settings.</p>
+    {/if}
+
+    {#if session.admin}
+      <footer class="foot">
+        <button class="btn btn-ghost" onclick={finish} disabled={saving}>Skip setup</button>
+        <div class="nav">
+          {#if step > 0}
+            <button class="btn" onclick={() => step--} disabled={saving}>
+              <ArrowLeft size={14} aria-hidden="true" /> Back
+            </button>
+          {/if}
+          {#if step < titles.length - 1}
+            <button class="btn btn-primary" onclick={() => step++}>
+              Next <ArrowRight size={14} aria-hidden="true" />
+            </button>
+          {:else}
+            <button class="btn btn-primary" onclick={finish} disabled={saving} aria-busy={saving}>
+              {#if saving}<span class="spinner"></span>{/if} Finish
+            </button>
+          {/if}
+        </div>
+      </footer>
+    {/if}
+  </div>
 </main>
 
 <style>
   .setup {
     height: 100%;
-    display: grid;
-    place-items: center;
-    padding: 24px 16px;
     overflow: auto;
+    background: var(--bg);
   }
 
-  .card {
-    width: min(640px, 100%);
+  .column {
     display: flex;
     flex-direction: column;
-    max-height: 100%;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    background: var(--bg-elev);
-    box-shadow: var(--shadow);
-    overflow: hidden;
+    gap: 16px;
+    width: min(640px, 100%);
+    min-height: 100%;
+    margin: 0 auto;
+    padding: 80px 24px 40px;
   }
 
   .head {
     display: flex;
     flex-direction: column;
-    gap: 14px;
-    padding: 20px 22px 14px;
-    border-bottom: 1px solid var(--border);
+    gap: 4px;
+    margin-bottom: 12px;
   }
 
-  .head h1 {
-    font-size: 19px;
-  }
-
-  .steps {
-    list-style: none;
+  .eyebrow {
     margin: 0;
-    padding: 0;
-    display: flex;
-    gap: 16px;
-    flex-wrap: wrap;
     font-size: 12px;
     color: var(--text-muted);
   }
 
-  .steps li {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .steps li[aria-current='step'] {
-    color: var(--text);
+  .head h1 {
+    font-size: 22px;
     font-weight: 600;
+    line-height: 1.3;
   }
 
-  .step-num {
-    display: inline-grid;
-    place-items: center;
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    border: 1px solid var(--border-strong);
-    font-size: 11px;
-  }
-
-  .steps li.done .step-num {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--accent-contrast);
-  }
-
-  .body {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-    padding: 18px 22px;
-    overflow: auto;
-    min-height: 0;
-  }
-
-  .summary h2 {
-    font-size: 15px;
-    margin-bottom: 10px;
-  }
-
-  .summary dl {
-    display: grid;
-    grid-template-columns: max-content 1fr;
-    gap: 6px 16px;
-    margin: 0 0 12px;
-  }
-
-  .summary dt {
-    color: var(--text-muted);
-  }
-
-  .summary dd {
-    margin: 0;
+  .column > .section-title {
+    margin-top: 16px;
   }
 
   .foot {
@@ -225,8 +186,8 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 12px 22px;
-    border-top: 1px solid var(--border);
+    margin-top: auto;
+    padding-top: 24px;
   }
 
   .nav {

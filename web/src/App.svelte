@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import Login from './lib/views/Login.svelte';
-  import VaultPicker from './lib/views/VaultPicker.svelte';
+  import WorkspacePicker from './lib/views/WorkspacePicker.svelte';
   import Setup from './lib/views/Setup.svelte';
-  import Workspace from './lib/views/Workspace.svelte';
+  import Shell from './lib/views/Shell.svelte';
+  import WorkspaceDialogs from './lib/dialogs/WorkspaceDialogs.svelte';
+  import Logo from './lib/ui/Logo.svelte';
   import MenuHost from './lib/ui/MenuHost.svelte';
   import Toasts from './lib/ui/Toasts.svelte';
   import PromptHost from './lib/dialogs/PromptHost.svelte';
@@ -31,24 +33,31 @@
   <!-- The splash of index.html covers the page. -->
 {:else if session.phase === 'login'}
   <Login />
-{:else if session.phase === 'picker' && session.app?.vault_locked}
-  <div class="splash">
-    <p>No vault is open on this server.</p>
-    <button class="btn" onclick={() => void session.boot()}>Try again</button>
-  </div>
 {:else if session.phase === 'picker'}
-  <VaultPicker />
+  <WorkspacePicker />
 {:else if session.phase === 'setup' && session.settings}
-  <Setup settings={session.settings} />
+  {#key session.workspaceId}
+    <Setup settings={session.settings} />
+  {/key}
 {:else if session.phase === 'workspace'}
-  <Workspace />
+  <Shell />
 {:else}
   <div class="splash">
-    <p class="danger-text" role="alert">{session.error || 'Otake could not start.'}</p>
-    <button class="btn" onclick={() => void session.boot()}>Try again</button>
+    <span class="mark"><Logo size={40} /></span>
+    <h1>Otake could not start.</h1>
+    {#if session.error}
+      <p class="muted" role="alert">{session.error}</p>
+    {/if}
+    <div class="splash-actions">
+      <button class="btn" onclick={() => void session.boot()}>Try again</button>
+      {#if session.app}
+        <button class="btn" onclick={() => void session.showPicker()}>Show workspaces</button>
+      {/if}
+    </div>
   </div>
 {/if}
 
+<WorkspaceDialogs />
 <Toasts />
 <MenuHost />
 <PromptHost />
@@ -60,7 +69,38 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 12px;
-    color: var(--text-muted);
+    gap: 10px;
+    padding: 24px;
+    text-align: center;
+  }
+
+  .mark {
+    display: flex;
+    color: var(--icon);
+  }
+
+  h1 {
+    margin: 8px 0 0;
+    font-size: 22px;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+
+  .splash p {
+    max-width: 480px;
+    margin: 0;
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+
+  .splash-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+  }
+
+  .splash .btn {
+    height: 36px;
+    padding: 0 14px;
   }
 </style>

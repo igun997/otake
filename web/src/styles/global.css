@@ -1,18 +1,23 @@
 :root {
-  --font-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, 'Helvetica Neue', Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  --font-ui:
+    ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Display', 'Segoe UI', Helvetica,
+    'Apple Color Emoji', Arial, sans-serif, 'Segoe UI Emoji', 'Segoe UI Symbol';
+  --font-mono: 'SFMono-Regular', Menlo, Consolas, 'PT Mono', 'Liberation Mono', Courier, monospace;
   --font-text: var(--font-ui);
-  --font-size-ui: 13px;
+  --font-size-ui: 14px;
   --font-size-text: 16px;
+  --radius-sm: 4px;
   --radius: 6px;
   --radius-lg: 10px;
-  --row-h: 24px;
-  --ribbon-w: 44px;
-  --sidebar-w: 280px;
-  --right-w: 300px;
-  --tab-h: 36px;
-  --status-h: 24px;
-  --transition: 120ms ease-out;
+  --radius-xl: 12px;
+  --row-h: 30px;
+  --sidebar-w: 240px;
+  --right-w: 320px;
+  --topbar-h: 44px;
+  --page-w: 708px;
+  --page-pad: 96px;
+  --transition: 60ms ease-in;
+  accent-color: var(--accent);
 }
 
 *,
@@ -33,7 +38,7 @@ body {
   color: var(--text);
   font-family: var(--font-ui);
   font-size: var(--font-size-ui);
-  line-height: 1.45;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
 }
@@ -79,13 +84,33 @@ button:disabled {
 }
 
 ::selection {
-  background: var(--accent-soft);
+  background: var(--selection);
 }
 
 /* Scrollbars */
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+/* Browsers with ::-webkit-scrollbar only. */
+@supports not (scrollbar-color: auto) {
+  * {
+    scrollbar-width: auto;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
 }
 
 .sr-only {
@@ -106,44 +131,57 @@ button:disabled {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 28px;
+  height: 32px;
   padding: 0 12px;
   border-radius: var(--radius);
   border: 1px solid var(--border-strong);
-  background: var(--bg-elev);
+  background: transparent;
   color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.2;
   white-space: nowrap;
-  transition: background var(--transition), border-color var(--transition);
+  user-select: none;
+  transition: background var(--transition);
 }
 
 .btn:hover:not(:disabled) {
   background: var(--bg-hover);
 }
 
-.btn-primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-contrast);
-  font-weight: 600;
+.btn:active:not(:disabled) {
+  background: var(--bg-active);
 }
 
-.btn-primary:hover:not(:disabled) {
+.btn-sm {
+  height: 28px;
+  padding: 0 8px;
+}
+
+.btn-primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-contrast);
+}
+
+.btn-primary:hover:not(:disabled),
+.btn-primary:active:not(:disabled) {
   background: var(--accent-strong);
-  border-color: var(--accent-strong);
 }
 
 .btn-danger {
   color: var(--danger);
-  border-color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 50%, transparent);
 }
 
-.btn-danger:hover:not(:disabled) {
+.btn-danger:hover:not(:disabled),
+.btn-danger:active:not(:disabled) {
   background: var(--danger-soft);
 }
 
 .btn-ghost {
   border-color: transparent;
-  background: transparent;
+  color: var(--text-muted);
 }
 
 .btn-ghost:hover:not(:disabled) {
@@ -154,41 +192,51 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 0;
   border-radius: var(--radius);
   background: transparent;
   color: var(--text-muted);
   flex: none;
+  transition: background var(--transition);
 }
 
 .icon-btn:hover:not(:disabled) {
   background: var(--bg-hover);
-  color: var(--text);
+}
+
+.icon-btn:active:not(:disabled) {
+  background: var(--bg-active);
 }
 
 .icon-btn[aria-pressed='true'],
 .icon-btn.is-active {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--bg-active);
+  color: var(--text);
 }
 
 .input,
 .select {
-  height: 28px;
-  padding: 0 8px;
+  height: 32px;
+  padding: 0 10px;
   border-radius: var(--radius);
   border: 1px solid var(--border-strong);
   background: var(--bg-input);
   color: var(--text);
+  font-size: 14px;
   min-width: 0;
+}
+
+.input::placeholder {
+  color: var(--text-faint);
 }
 
 .input:focus-visible,
 .select:focus-visible {
-  border-color: var(--accent);
+  border-color: transparent;
+  box-shadow: var(--focus-ring);
 }
 
 .input:disabled,
@@ -242,11 +290,11 @@ button:disabled {
 /* Native dialogs */
 dialog {
   padding: 0;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
-  background: var(--bg-elev);
+  border: 0;
+  border-radius: var(--radius-xl);
+  background: var(--bg-modal);
   color: var(--text);
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow-modal);
   max-width: min(640px, calc(100vw - 32px));
   max-height: calc(100vh - 48px);
 }

@@ -24,14 +24,21 @@
 </script>
 
 <main class="login">
-  <form class="card" onsubmit={submit}>
-    <span class="mark"><Logo size={44} /></span>
+  <form class="form" onsubmit={submit}>
+    <span class="mark"><Logo size={40} /></span>
     <h1>Otake</h1>
-    <p class="muted">Enter the access token of this server to continue.</p>
+    {#if session.mode === 'server'}
+      <p class="muted">
+        This Otake runs as a server. Sign in with an access token, not a password: the admin token made with
+        <code>otake server init</code>, or a token an administrator created for you under Settings.
+      </p>
+    {:else}
+      <p class="muted">Enter the access token of this Otake to continue.</p>
+    {/if}
     <label class="field">
       <span>Access token</span>
       <!-- svelte-ignore a11y_autofocus: the token is the only input on this page -->
-      <input class="input" type="password" bind:value={token} autocomplete="current-password" autofocus />
+      <input class="input" type="password" bind:value={token} autocomplete="off" autofocus />
     </label>
     {#if error}
       <p class="notice notice-error" role="alert">{error}</p>
@@ -45,35 +52,50 @@
 <style>
   .login {
     height: 100%;
-    display: grid;
-    place-items: center;
-    padding: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    overflow: auto;
   }
 
-  .card {
-    width: min(380px, 100%);
+  .form {
+    width: min(320px, 100%);
     display: flex;
     flex-direction: column;
-    gap: 14px;
-    padding: 26px 26px 22px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    background: var(--bg-elev);
-    box-shadow: var(--shadow);
-  }
-
-  .card h1 {
-    font-size: 22px;
+    gap: 12px;
   }
 
   .mark {
     display: flex;
-    color: var(--accent);
+    color: var(--text);
   }
 
-  .card .btn {
-    align-self: flex-end;
-    height: 32px;
-    padding: 0 16px;
+  h1 {
+    margin: 4px 0 0;
+    font-size: 22px;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+
+  p {
+    margin: 0;
+    font-size: 14px;
+  }
+
+  code {
+    font-family: var(--font-mono);
+    font-size: 85%;
+  }
+
+  .form .input {
+    width: 100%;
+    height: 36px;
+  }
+
+  .form .btn {
+    width: 100%;
+    height: 36px;
+    margin-top: 4px;
   }
 </style>

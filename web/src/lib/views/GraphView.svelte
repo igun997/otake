@@ -12,10 +12,11 @@
   } from 'd3-force';
   import { createLinkedNote, openPath } from '../actions';
   import { api, type GraphNode, type GraphResponse } from '../api';
+  import { colorOf } from '../colors';
   import { tabs } from '../stores/tabs.svelte';
   import { theme } from '../stores/theme.svelte';
   import { toasts } from '../stores/toasts.svelte';
-  import { vault } from '../stores/vault.svelte';
+  import { workspace } from '../stores/workspace.svelte';
   import { errorMessage } from '../util';
 
   type GNode = SimulationNodeDatum & GraphNode & { degree: number };
@@ -64,18 +65,16 @@
     });
   }
 
-  function cssColors(): Record<'note' | 'attach' | 'missing' | 'edge' | 'hot' | 'text' | 'bg' | 'accent', string> {
-    const style = getComputedStyle(document.documentElement);
-    const read = (name: string): string => style.getPropertyValue(name).trim();
+  function cssColors(): Record<'note' | 'attach' | 'missing' | 'edge' | 'hot' | 'label' | 'bg' | 'accent', string> {
     return {
-      note: read('--graph-note'),
-      attach: read('--graph-attach'),
-      missing: read('--graph-missing'),
-      edge: read('--graph-edge'),
-      hot: read('--graph-edge-hot'),
-      text: read('--text'),
-      bg: read('--bg'),
-      accent: read('--accent-strong'),
+      note: colorOf('var(--graph-note)'),
+      attach: colorOf('var(--graph-attach)'),
+      missing: colorOf('var(--graph-missing)'),
+      edge: colorOf('var(--graph-edge)'),
+      hot: colorOf('var(--graph-edge-hot)'),
+      label: colorOf('var(--text-muted)'),
+      bg: colorOf('var(--bg)'),
+      accent: colorOf('var(--accent-strong)'),
     };
   }
 
@@ -136,7 +135,7 @@
       }
       if (scale > 0.6 || node === hovered || node.id === activePath) {
         ctx.font = `${12 / scale}px ${getComputedStyle(document.body).fontFamily}`;
-        ctx.fillStyle = colors.text;
+        ctx.fillStyle = colors.label;
         ctx.fillText(node.title, node.x + r + 3 / scale, node.y + 4 / scale);
       }
     }
@@ -345,7 +344,7 @@
 
   // Reload the graph when files are added, removed or renamed.
   $effect(() => {
-    void vault.entries;
+    void workspace.entries;
     untrack(() => void load());
   });
 
@@ -408,7 +407,7 @@
   {/if}
 
   <div class="tools">
-    <button class="btn btn-ghost" onclick={resetView}>Reset view</button>
+    <button class="chip-btn" onclick={resetView}>Reset view</button>
   </div>
 </div>
 
@@ -418,6 +417,7 @@
     flex: 1;
     min-height: 0;
     overflow: hidden;
+    background: var(--bg);
   }
 
   canvas {
@@ -437,9 +437,31 @@
     font-size: 12px;
   }
 
+  /* A floating control: a menu-like chip over the canvas. */
   .tools {
     position: absolute;
     right: 12px;
     bottom: 12px;
+  }
+
+  .chip-btn {
+    height: 28px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--radius);
+    background: var(--bg-elev);
+    box-shadow: var(--shadow);
+    color: var(--text);
+    font: inherit;
+    font-size: var(--font-size-ui);
+    font-weight: 500;
+  }
+
+  .chip-btn:hover {
+    background: var(--bg-hover);
+  }
+
+  .chip-btn:active {
+    background: var(--bg-active);
   }
 </style>

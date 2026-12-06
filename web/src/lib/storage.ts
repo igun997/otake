@@ -16,6 +16,14 @@ export function writeStorage(key: string, value: string): void {
   }
 }
 
+export function removeStorage(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Persistence is best effort.
+  }
+}
+
 export function readJson<T>(key: string): T | null {
   const raw = readStorage(key);
   if (raw === null) return null;

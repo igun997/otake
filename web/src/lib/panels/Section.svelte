@@ -26,23 +26,24 @@
 
 <style>
   .section {
-    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    margin-bottom: 8px;
   }
 
   .head {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     width: 100%;
     height: 30px;
-    padding: 0 10px;
+    padding: 0 8px;
     border: 0;
+    border-radius: var(--radius);
     background: transparent;
     color: var(--text-muted);
     font-size: 12px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    font-weight: 500;
     text-align: left;
   }
 
@@ -64,16 +65,16 @@
   }
 
   .count {
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 400;
     color: var(--text-faint);
   }
 
   .content {
-    padding: 2px 10px 12px;
+    padding: 0 4px 4px;
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    font-size: 12px;
+    gap: 2px;
+    font-size: 14px;
   }
 </style>

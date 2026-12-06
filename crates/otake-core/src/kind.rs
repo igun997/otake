@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// What a vault entry is, decided by its extension alone.
+/// What a workspace entry is, decided by its extension alone.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {

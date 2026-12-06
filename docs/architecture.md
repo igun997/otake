@@ -3,24 +3,28 @@
 ```mermaid
 flowchart LR
   UI[Web UI<br/>Svelte + CodeMirror] -- HTTP + SSE --> S[otake<br/>axum server]
-  Agent[Scripts, agents] -- HTTP API --> S
-  S --> Sess[Session<br/>otake-core]
-  Sess --> V[(Vault folder<br/>notes + attachments)]
+  Agent[Agents] -- MCP: HTTP or stdio --> S
+  Script[Scripts] -- HTTP API --> S
+  S --> Sess[Session per workspace<br/>otake-core]
+  Sess --> V[(Workspace folder<br/>notes + attachments)]
   Sess --> A{{KnowledgeAdapter}}
   A --> U[uteke-serve<br/>managed or external]
   A --> B[built-in keyword index]
   Sess --> M[Media pipeline]
-  M -- OpenAI-compatible API --> LLM[Multimodal model]
+  M -- OpenAI-compatible API --> LLM[Chat model]
+  M --> W[whisper.cpp + Silero VAD]
+  M --> D[sherpa-onnx<br/>speaker diarization]
   M --> F[ffmpeg / ffprobe]
+  Sess <-- sync routes --> R[Another Otake<br/>otake serve]
 ```
 
 ## Crates
 
 | Crate | Role |
 |---|---|
-| `otake-core` | Vault files, Markdown parsing (links, tags, headings), link index and resolver, settings, the adapter contract and the built-in adapter, the media pipeline, the OpenAI-compatible client, and `Session`, which ties them together |
+| `otake-core` | Workspace files, Markdown parsing (links, tags, headings), link index and resolver, settings, the adapter contract and the built-in adapter, the media pipeline, the OpenAI-compatible client, whisper.cpp and speaker diarization (install and run), meeting minutes, the sync engine, and `Session`, which ties them together for one workspace |
 | `otake-uteke` | The uteke adapter: HTTP client, managed `uteke-serve` process, version probe, release download |
-| `otake` | The binary: CLI, HTTP API, authentication, embedded web UI. `state.rs` maps an adapter name to its implementation; a new engine is one more arm there |
+| `otake` | The binary: CLI, HTTP API, MCP server, tokens and the instance configuration, requirement installs, embedded web UI. `state.rs` holds the open workspaces and maps an adapter name to its implementation; a new engine is one more arm there |
 
 `web/` is the UI. `scripts/build-web.sh` builds it into `web/dist`, which the binary embeds
 at compile time.
@@ -31,8 +35,13 @@ The desktop app is the same server on loopback plus a window. `window.rs` starts
 Chromium-family browser in app mode (`--app=<url>`) with a profile of its own, so that browser
 process lives exactly as long as the window; when it ends, the server stops and takes the
 managed engine with it. Without such a browser (or with `--browser`) the default browser opens
-and the server runs until it is stopped. A second desktop app next to a running one listens on
-a free port. `scripts/package-linux.sh` wraps the binary into an AppImage.
+and the server runs until it is stopped. `scripts/package-linux.sh` wraps the binary into an
+AppImage.
+
+One Otake runs per user. The running one writes `run.json` (its address and the token of its
+run, mode 0600) next to the instance file; a second start, or `otake mcp`, finds it there and
+joins it instead of running a second engine and watcher over the same folders. The workspaces
+that were open are opened again at start, so linked ones keep syncing.
 
 `index.html` carries the splash (the mark drawn in, inline CSS) so it shows before the UI's
 code arrives; `boot.js` applies the saved theme before the first paint. The animation plays
@@ -40,14 +49,21 @@ once per tab and not at all with reduced motion.
 
 ## What lives where
 
-- **Vault folder**: notes and attachments, nothing else. Hidden entries are ignored.
-- **`<vault>/.otake/`**: `config.toml` (settings, including secrets; mode 0600), `state.json`
-  (which document was sent with which content, content hashes), `derived/<sha256>.json` (PDF
-  text, model output, keyed by file content), `trash/`, `tmp/`, and `uteke/` (the managed
-  engine's store).
-- **`~/.config/otake/app.json`**: recent vaults.
-- **`~/.local/share/otake/`**: the downloaded uteke release, the shared embedding model, and
-  `window/`, the browser profile of the desktop window.
+- **Workspace folder**: notes and attachments, nothing else. Hidden entries are ignored.
+- **`<workspace>/.otake/`**: `config.toml` (settings, including secrets and the link to a
+  server; mode 0600), `state.json` (which document was sent with which content, content
+  hashes), `derived/<sha256>.json` (PDF text, model output, transcripts with their speakers,
+  keyed by file content), `transcripts/` (what whisper heard, so that speakers and summaries
+  can be redone without transcribing again), `sync.json` (the hashes at the last sync and the
+  conflict copies written), `hashes.json`, `trash/`, `tmp/`, and `uteke/` (the managed engine's
+  store).
+- **`~/.config/otake/instance.toml`**: the installation: server address and workspace root,
+  token hashes, model endpoints fixed for every workspace, the defaults a new workspace starts
+  from, and the servers this instance connects to (with their tokens; mode 0600).
+  `app.json` (desktop) and `server.json` (server) next to it list the registered workspaces.
+- **`~/.local/share/otake/`**: the downloaded uteke release and its embedding model,
+  `whisper/` (the built `whisper-cli` and the models), `diarization/` (sherpa-onnx and its two
+  models), and `window/`, the browser profile of the desktop window.
 
 ## The index loop
 
@@ -72,7 +88,7 @@ result is marked `degraded`.
 | Kind | Sent to the model |
 |---|---|
 | Image | The file as an `image_url` data URL (PNG, JPEG, WebP, GIF directly; other formats and oversized files converted by ffmpeg) |
-| Audio | `chat` strategy: an `input_audio` part (mp3 or wav; other formats converted). `transcription` strategy: `POST /audio/transcriptions` |
+| Audio | Transcribed by the configured speech to text: `local` (whisper.cpp, with Silero VAD skipping silence, and optionally the speakers told apart), `remote` (`POST /audio/transcriptions` of an endpoint of its own, in 20-minute pieces) or `chat` (an `input_audio` part to the chat model). With a chat model, a summary and keywords are put in front of the transcript |
 | Video | `frames` strategy: N evenly spaced frames plus the audio track (as audio input, or transcribed first). If the model refuses audio, the frames are sent alone and the text says so. `video_url` strategy: the whole file as a `video_url` part, for servers that accept it |
 
 The answer is stored under the file's content hash: moving or renaming a file never costs a
@@ -82,15 +98,58 @@ settings, so a server needs no key on disk. A key is bound to its endpoint: neit
 key nor the environment's is sent to a URL it was not configured with.
 
 A chat request that fails in passing (gateway errors, 429, an answer without text) is sent up
-to three times.
+to three times. Answers are read as a stream, so a long answer is not cut by a proxy's idle
+timeout.
+
+## Recordings
+
+1. ffmpeg converts the file to 16 kHz mono WAV.
+2. `whisper-cli` transcribes it into timed segments; with VAD on, silence never reaches the
+   model. The segments are kept under the content hash.
+3. With `stt.speakers`, sherpa-onnx (pyannote segmentation, TitaNet voice prints, clustering)
+   answers who speaks when. Each segment goes to the speaker who talks through most of it; a
+   voice heard for a moment only is folded into the speaker around it. Speakers are numbered
+   by first speech. The tool keeps all voice prints of a speaker close to one another, which
+   over hours splits one person into many: a recording longer than 15 minutes is told apart
+   in windows of about 10 minutes, and one more run over a few clear stretches of every
+   window's voices decides which of them are the same person.
+4. The stored text holds placeholders (`{{S1}}`), replaced by names when it is read: naming a
+   voice never rewrites the transcript, and search and minutes pick the names up.
+
+The summary above a long transcript is written from stretches spread over the whole
+recording, not from its beginning.
+
+Minutes: a long transcript is cut at paragraph breaks into parts; the facts of each part
+(topics, decisions, action items, risks, flows, who is who) are extracted in parallel, and the
+minutes are written from the extracts with a fixed structure. Nothing is added that the
+recording does not say; missing owners and dates are written as not stated.
+
+## Sync
+
+The linking side does all the work; a server only answers `sync/manifest`, `sync/file` and
+`sync/derived`. A pass compares three hashes per file: here, there, and at the last sync. A
+change on one side goes to the other; a change on both sides keeps this side's file and writes
+the server's next to it as a conflict copy; a deletion loses against a change. Uploads and
+deletions carry the hash the sender believes is there, and the server refuses them (409) when
+it is not, so two clients cannot overwrite each other. Downloads are hashed before they
+replace anything. Passes are triggered by local changes (debounced), the server's event
+stream, a request, and a five-minute timer; failures retry with backoff.
+
+While linked, media is not processed locally: the text the server made of the same content is
+fetched by content hash, and minutes are requested from the server and arrive as a synced note.
 
 ## Security
 
-- Every API call needs the server token (bearer, or a session cookie that holds a digest of
-  it). A token is generated when none is given; the server never runs open.
-- Vault paths are normalized and checked against symlink escapes; hidden paths (`.otake`)
-  are not reachable through the API.
-- Vault files are served with `nosniff` and a sandboxing CSP, so a file cannot run script in
-  the UI's origin. The UI sanitizes rendered Markdown.
-- `otake serve` binds one vault and disables folder browsing unless `--allow-vault-switch`.
+- Every API and MCP call needs a token (bearer, or a session cookie that holds a digest of the
+  token's hash). The desktop app generates one per run; `otake serve` does not start without
+  an admin token. Tokens are `admin` or `device`: a device token reads and writes workspaces
+  but cannot manage tokens, settings, installs or connections. Only SHA-256 hashes are stored,
+  and revoking a token ends its cookies too.
+- The MCP endpoint refuses requests whose `Origin` is not the server's own, so a web page
+  cannot drive it from a browser.
+- Workspace paths are normalized and checked against symlink escapes; hidden paths (`.otake`)
+  are not reachable through the API or the sync routes.
+- Workspace files are served with `nosniff` and a sandboxing CSP, so a file cannot run script in
+  the UI's origin. The UI sanitizes rendered Markdown, and Mermaid runs in strict mode.
+- A server keeps its workspaces under one root and offers no folder browser.
 - No TLS: put a reverse proxy in front when the network is not trusted.

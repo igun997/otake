@@ -1,8 +1,8 @@
-/* Rendered Markdown (reading view, AI text). Content is sanitized before it gets here. */
+/* Rendered Markdown: note pages and AI text. Content is sanitized before it gets here. */
 .markdown {
   font-family: var(--font-text);
   font-size: var(--font-size-text);
-  line-height: 1.7;
+  line-height: 1.5;
   color: var(--text);
   overflow-wrap: break-word;
 }
@@ -17,68 +17,103 @@
 .markdown h4,
 .markdown h5,
 .markdown h6 {
-  margin: 1.4em 0 0.5em;
-  font-weight: 700;
-  line-height: 1.25;
+  margin: 1em 0 4px;
+  font-weight: 600;
+  line-height: 1.3;
 }
 
 .markdown h1 {
-  font-size: 1.9em;
+  margin-top: 2em;
+  font-size: 1.875em;
 }
 
 .markdown h2 {
+  margin-top: 1.4em;
   font-size: 1.5em;
 }
 
 .markdown h3 {
+  margin-top: 1em;
   font-size: 1.25em;
 }
 
 .markdown h4,
 .markdown h5,
 .markdown h6 {
-  font-size: 1.05em;
+  font-size: 1em;
 }
 
 .markdown p {
-  margin: 0.6em 0;
+  margin: 0;
+  padding: 3px 0;
+}
+
+.markdown strong,
+.markdown b {
+  font-weight: 600;
 }
 
 .markdown ul,
 .markdown ol {
-  padding-left: 1.6em;
-  margin: 0.5em 0;
+  margin: 0;
+  padding: 3px 0 3px 1.5em;
 }
 
 .markdown li {
-  margin: 0.2em 0;
+  padding: 1px 0;
 }
 
 .markdown li.task-list-item {
   list-style: none;
-  margin-left: -1.2em;
+  margin-left: -1.5em;
 }
 
 .markdown .task-checkbox {
-  margin: 0 0.5em 0 0;
-  vertical-align: middle;
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  width: 16px;
+  height: 16px;
+  margin: 0 8px 0 0;
+  vertical-align: -3px;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  background: var(--bg);
+  cursor: default;
+}
+
+.markdown .task-checkbox:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.markdown .task-checkbox:checked::after {
+  content: '';
+  width: 4px;
+  height: 8px;
+  margin-top: -2px;
+  border: solid var(--accent-contrast);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.markdown li.task-list-item:has(.task-checkbox:checked) {
+  color: var(--text-muted);
+  text-decoration: line-through;
 }
 
 .markdown blockquote {
-  margin: 0.8em 0;
-  padding: 0.1em 1em;
-  border-left: 3px solid var(--border-strong);
-  color: var(--text-muted);
+  margin: 0;
+  padding: 3px 0 3px 14px;
+  border-left: 3px solid currentColor;
 }
 
 .markdown .callout {
   --callout: var(--text-muted);
-  margin: 1em 0;
-  padding: 0.6em 1em 0.8em;
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--callout);
+  margin: 8px 0;
+  padding: 16px;
   border-radius: var(--radius);
-  background: color-mix(in srgb, var(--callout) 8%, var(--bg-sidebar));
+  background: var(--bg-callout);
 }
 
 .markdown .callout-info {
@@ -100,14 +135,14 @@
 .markdown .callout-title {
   display: flex;
   align-items: center;
-  gap: 0.45em;
-  margin-bottom: 0.3em;
-  font-weight: 700;
-  color: var(--callout);
+  gap: 8px;
+  margin-bottom: 4px;
+  font-weight: 600;
 }
 
 .markdown .callout-icon {
   flex: none;
+  color: var(--callout);
 }
 
 .markdown .callout-body > :last-child {
@@ -115,44 +150,52 @@
 }
 
 .markdown hr {
+  height: 0;
+  margin: 16px 0;
   border: 0;
-  border-top: 1px solid var(--border);
-  margin: 1.5em 0;
+  border-top: 1px solid var(--border-strong);
 }
 
 .markdown a {
   color: var(--link);
-  text-decoration: none;
-}
-
-.markdown a:hover {
   text-decoration: underline;
+  text-decoration-color: var(--link-underline);
+  text-underline-offset: 2px;
 }
 
 .markdown a.internal-link.is-unresolved {
   color: var(--text-faint);
   text-decoration: underline dashed;
+  text-decoration-color: var(--text-faint);
 }
 
 .markdown a.tag {
-  color: var(--accent-strong);
+  display: inline-block;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-tag);
+  color: var(--text);
+  font-size: var(--font-size-ui);
+  line-height: 20px;
   text-decoration: none;
-  background: var(--accent-soft);
-  padding: 0 4px;
-  border-radius: 4px;
+  white-space: nowrap;
+  vertical-align: 1px;
 }
 
 .markdown code {
   font-family: var(--font-mono);
-  font-size: 0.88em;
-  padding: 0.1em 0.35em;
-  border-radius: 4px;
-  background: var(--bg-code);
+  font-size: 0.85em;
+  padding: 0.2em 0.4em;
+  border-radius: var(--radius-sm);
+  background: var(--bg-code-inline);
+  color: var(--code-inline);
 }
 
 .markdown pre {
+  margin: 8px 0;
+  padding: 24px;
   overflow: auto;
-  padding: 0.8em 1em;
   border-radius: var(--radius);
   background: var(--bg-code);
   line-height: 1.5;
@@ -161,63 +204,76 @@
 .markdown pre code {
   padding: 0;
   background: transparent;
+  color: inherit;
+}
+
+/* A table takes the width of the page column and its cells wrap. Only when the columns would
+   get narrower than a few words does it grow, and then it scrolls inside its own box. */
+.markdown .table-wrap {
+  max-width: 100%;
+  margin: 8px 0;
+  overflow-x: auto;
 }
 
 .markdown table {
+  width: 100%;
   border-collapse: collapse;
-  margin: 1em 0;
-  display: block;
-  overflow: auto;
-  max-width: 100%;
+  font-size: var(--font-size-ui);
 }
 
 .markdown th,
 .markdown td {
-  padding: 0.35em 0.7em;
-  border: 1px solid var(--border);
+  min-width: 88px;
+  padding: 7px 9px;
+  border: 1px solid var(--border-table);
   text-align: left;
   vertical-align: top;
 }
 
 .markdown th {
-  background: var(--bg-sidebar);
-  font-weight: 600;
+  background: var(--bg-table-head);
+  font-weight: 500;
 }
 
 .markdown mark {
   background: var(--accent-soft);
   color: inherit;
+  border-radius: 2px;
 }
 
 .markdown img,
 .markdown video {
   max-width: 100%;
   height: auto;
-  border-radius: var(--radius);
+  border-radius: 2px;
 }
 
 .markdown img.embed-image {
   display: block;
-  margin: 1em auto;
+  margin: 8px auto;
 }
 
 .markdown audio.embed-audio {
   display: block;
   width: 100%;
-  margin: 1em 0;
+  margin: 8px 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
 }
 
 .markdown video.embed-video {
   display: block;
-  margin: 1em auto;
+  margin: 8px auto;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
 }
 
 .markdown iframe.embed-pdf {
   display: block;
   width: 100%;
   height: 70vh;
-  margin: 1em 0;
-  border: 1px solid var(--border);
+  margin: 8px 0;
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--bg-elev);
 }
@@ -225,41 +281,198 @@
 .markdown .embed-missing {
   color: var(--text-faint);
   font-family: var(--font-mono);
-  font-size: 0.9em;
+  font-size: 0.875em;
 }
 
 .markdown .embed-note {
-  margin: 1em 0;
-  padding: 0.5em 1em 0.8em;
-  border: 1px solid var(--border);
+  margin: 8px 0;
+  padding: 12px 16px;
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius);
-  background: var(--bg-sidebar);
 }
 
 .markdown .embed-note-title {
   display: inline-block;
+  margin-bottom: 4px;
   font-weight: 600;
-  margin-bottom: 0.3em;
 }
 
 .markdown .embed-note-body {
-  font-size: 0.97em;
+  font-size: 0.94em;
 }
 
-.markdown table.properties {
-  display: table;
-  width: 100%;
-  margin: 0 0 1.2em;
-  font-size: 0.9em;
+/* Front matter, read as Notion properties: one row per key, a name column and its value. */
+.markdown .properties {
+  margin: 0 0 24px;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--font-size-ui);
 }
 
-.markdown table.properties th {
-  width: 28%;
-  color: var(--text-muted);
-  font-weight: 600;
+.markdown .property {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  align-items: center;
+  min-height: 34px;
 }
 
-.markdown table.properties ul {
+.markdown .properties dt,
+.markdown .properties dd {
   margin: 0;
-  padding-left: 1.1em;
+  min-width: 0;
+}
+
+.markdown .properties dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+}
+
+.markdown .property-icon {
+  flex: none;
+  color: var(--icon);
+}
+
+.markdown .properties dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.markdown .properties .chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-tag);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.markdown .properties .task-checkbox {
+  margin: 0;
+}
+
+/* Mermaid diagrams: a figure with a toolbar that shows on hover or focus, and a box that scrolls sideways. */
+.markdown figure.diagram {
+  position: relative;
+  max-width: 100%;
+  margin: 8px 0 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.markdown figure.diagram .diagram-view {
+  min-height: 96px;
+  padding: 16px;
+  overflow: auto;
+  border-radius: var(--radius);
+}
+
+.markdown figure.diagram .diagram-view:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.markdown figure.diagram .diagram-view > svg {
+  display: block;
+  margin: 0 auto;
+}
+
+.markdown .diagram-pending {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 64px;
+  color: var(--text-muted);
+  font-size: var(--font-size-ui);
+}
+
+.markdown figure.diagram .diagram-toolbar {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow);
+  opacity: 0;
+  transition: opacity var(--transition);
+}
+
+.markdown figure.diagram:hover .diagram-toolbar,
+.markdown figure.diagram:focus-within .diagram-toolbar {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .markdown figure.diagram .diagram-toolbar {
+    opacity: 1;
+  }
+}
+
+.markdown .diagram-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--icon);
+  cursor: pointer;
+}
+
+.markdown .diagram-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.markdown .diagram-btn:active {
+  background: var(--bg-active);
+}
+
+.markdown .diagram-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.markdown .diagram-error {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius);
+  background: var(--danger-soft);
+  font-size: var(--font-size-ui);
+}
+
+.markdown .diagram-error-title {
+  margin: 0;
+  font-weight: 600;
+  color: var(--danger);
+}
+
+.markdown .diagram-error pre {
+  margin: 0;
+  padding: 6px 8px;
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre;
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+  border-radius: var(--radius-sm);
+  background: var(--bg-code);
 }

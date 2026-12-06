@@ -1,22 +1,31 @@
-import { api } from '../api';
 import { errorMessage } from '../util';
 import { docs } from './docs.svelte';
 import { meta } from './meta.svelte';
+import { requirements } from './requirements.svelte';
 import { tabs } from './tabs.svelte';
 import { toasts } from './toasts.svelte';
-import { vault } from './vault.svelte';
+import { workspace } from './workspace.svelte';
 
-export type LiveHooks = { onVault: () => void };
+/**
+ * One WebSocket carries the app's events and those of the workspace on screen.
+ * Not EventSource: a browser gives a page six HTTP connections to a server and every
+ * event stream holds one for good, so a third window of the app could no longer load.
+ */
+type LiveMessage = { scope: 'app' | 'workspace'; event: string; data: Record<string, unknown> };
 
-let source: EventSource | null = null;
+const RETRY_MIN_MS = 1000;
+const RETRY_MAX_MS = 15000;
+
+let socket: WebSocket | null = null;
+let retryMs = RETRY_MIN_MS;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+/** The connection dropped since the state on screen was loaded. */
 let wasDown = false;
+let followed: string | null = null;
+let onWorkspaces: (() => void) | null = null;
 
 function report(err: unknown): void {
   toasts.show(errorMessage(err), 'error');
-}
-
-function parse<T>(event: Event): T {
-  return JSON.parse((event as MessageEvent<string>).data) as T;
 }
 
 /** How long a tab may point at a path the tree no longer has: a rename in this app renames its tab a moment after the tree changes. */
@@ -24,47 +33,106 @@ const VANISH_GRACE_MS = 500;
 
 /** Closes the tabs of files that were deleted outside the app, keeping notes with unsaved text. */
 function closeVanished(): void {
-  const gone = (path: string): boolean => vault.entry(path) === undefined && !docs.get(path)?.dirty;
+  const gone = (path: string): boolean => workspace.entry(path) === undefined && !docs.get(path)?.dirty;
   const suspects = tabs.items.filter((t) => t.kind !== 'graph' && gone(t.path)).map((t) => t.path);
   if (suspects.length === 0) return;
   setTimeout(() => {
-    for (const path of suspects) if (vault.active && gone(path)) tabs.close(path);
+    for (const path of suspects) if (workspace.active && gone(path)) tabs.close(path);
   }, VANISH_GRACE_MS);
 }
 
-/** Opens the app's single event stream. Browser reconnects are automatic; a reconnect reloads state. */
-export function startLive(hooks: LiveHooks): void {
-  if (source) return;
-  const es = new EventSource(api.eventsUrl);
-  source = es;
+function reloadWorkspace(): void {
+  if (!workspace.active) return;
+  void workspace.loadTree().then(closeVanished).catch(report);
+  void workspace.loadStatus().catch(report);
+  void workspace.loadRemote().catch(report);
+  void meta.refresh();
+}
 
-  es.addEventListener('open', () => {
+function onMessage(message: LiveMessage): void {
+  if (message.scope === 'app') {
+    if (message.event === 'workspaces') onWorkspaces?.();
+    else if (message.event === 'requirements') void requirements.load();
+    return;
+  }
+  switch (message.event) {
+    case 'tree':
+      if (!workspace.active) return;
+      void workspace.loadTree().then(closeVanished).catch(report);
+      void meta.refresh();
+      return;
+    case 'status':
+      if (workspace.active) void workspace.loadStatus().catch(report);
+      return;
+    case 'remote':
+      if (workspace.active) void workspace.loadRemote().catch(report);
+      return;
+    case 'file': {
+      const { path, mtime } = message.data as { path: string; mtime: number };
+      docs.onDiskChange(path, mtime);
+      meta.onChanged(path);
+      return;
+    }
+    case 'meta':
+      meta.onChanged((message.data as { path: string }).path);
+      return;
+    case 'reload':
+      // The server dropped events this page was too slow to take.
+      reloadWorkspace();
+      return;
+  }
+}
+
+function send(): void {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ workspace: followed }));
+}
+
+function connect(): void {
+  const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${scheme}//${location.host}/api/live`);
+  socket = ws;
+  ws.addEventListener('open', () => {
+    retryMs = RETRY_MIN_MS;
+    send();
     if (!wasDown) return;
+    // Whatever happened while the connection was down was not heard.
     wasDown = false;
-    if (!vault.active) return;
-    void vault.loadTree().catch(report);
-    void vault.loadStatus().catch(report);
-    meta.refresh().catch(report);
+    onWorkspaces?.();
+    void requirements.load();
+    reloadWorkspace();
   });
-  es.addEventListener('error', () => {
+  ws.addEventListener('message', (event: MessageEvent<string>) => {
+    try {
+      onMessage(JSON.parse(event.data) as LiveMessage);
+    } catch (err) {
+      report(err);
+    }
+  });
+  ws.addEventListener('close', () => {
+    if (socket !== ws) return;
+    socket = null;
     wasDown = true;
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(connect, retryMs);
+    retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
   });
-  es.addEventListener('tree', () => {
-    if (!vault.active) return;
-    void vault.loadTree().then(closeVanished).catch(report);
-    void meta.refresh();
-  });
-  es.addEventListener('status', () => {
-    if (!vault.active) return;
-    void vault.loadStatus().catch(report);
-  });
-  es.addEventListener('vault', () => hooks.onVault());
-  es.addEventListener('file', (event) => {
-    const data = parse<{ path: string; mtime: number }>(event);
-    docs.onDiskChange(data.path, data.mtime);
-    meta.onChanged(data.path);
-  });
-  es.addEventListener('meta', (event) => {
-    meta.onChanged(parse<{ path: string }>(event).path);
-  });
+}
+
+/** Opens the live connection: the registry (`workspaces`) and the requirements. Opened once per page. */
+export function startAppEvents(hooks: { onWorkspaces: () => void }): void {
+  onWorkspaces = hooks.onWorkspaces;
+  if (!socket) connect();
+}
+
+/** Follows one workspace's events, replacing the workspace before. A reconnect reloads state. */
+export function followWorkspace(id: string): void {
+  followed = id;
+  send();
+}
+
+/** Stops following the workspace on screen. */
+export function unfollowWorkspace(): void {
+  if (followed === null) return;
+  followed = null;
+  send();
 }

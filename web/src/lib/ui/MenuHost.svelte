@@ -108,35 +108,43 @@
     position: fixed;
     inset: auto;
     margin: 0;
-    min-width: 200px;
+    min-width: 220px;
     padding: 4px;
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius);
+    border: 0;
+    border-radius: var(--radius-lg);
     background: var(--bg-elev);
     color: var(--text);
     box-shadow: var(--shadow);
   }
 
   .menu-item {
-    display: block;
+    display: flex;
+    align-items: center;
     width: 100%;
-    padding: 5px 10px;
+    height: 28px;
+    padding: 0 8px;
     border: 0;
-    border-radius: 4px;
+    border-radius: var(--radius);
     background: transparent;
     color: inherit;
+    font-size: 14px;
     text-align: left;
     white-space: nowrap;
   }
 
   .menu-item:hover:not(:disabled),
   .menu-item:focus-visible {
-    background: var(--bg-active);
+    background: var(--bg-hover);
     box-shadow: none;
     outline: none;
   }
 
-  .menu-item.danger {
+  .menu-item:active:not(:disabled) {
+    background: var(--bg-active);
+  }
+
+  .menu-item.danger:hover:not(:disabled),
+  .menu-item.danger:focus-visible {
     color: var(--danger);
   }
 
@@ -146,7 +154,7 @@
 
   .menu-sep {
     height: 1px;
-    margin: 4px 2px;
+    margin: 4px 0;
     background: var(--border);
   }
 </style>

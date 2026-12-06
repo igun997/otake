@@ -1,6 +1,6 @@
 //! Otake core.
 //!
-//! The vault (a folder of Markdown notes and attachments) is the source of
+//! The workspace (a folder of Markdown notes and attachments) is the source of
 //! truth. Everything that makes it a knowledge base (indexing, search by
 //! meaning, similarity) is delegated to a [`adapter::KnowledgeAdapter`]; this
 //! crate only keeps what a UI needs instantly and offline: the file tree and
@@ -8,18 +8,24 @@
 
 pub mod adapter;
 pub mod app;
+pub mod diarize;
 pub mod error;
 pub mod index;
 pub mod kind;
+mod linking;
 pub mod llm;
 pub mod markdown;
 pub mod media;
+pub mod minutes;
 pub mod paths;
+pub mod recordings;
+pub mod remote;
 pub mod search;
 pub mod session;
 pub mod settings;
 mod sync;
-pub mod vault;
+pub mod whisper;
+pub mod workspace;
 
 pub use error::{Error, Result};
 

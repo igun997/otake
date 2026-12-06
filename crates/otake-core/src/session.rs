@@ -1,4 +1,4 @@
-//! An open vault: the one object a transport (HTTP, CLI) talks to.
+//! An open workspace: the one object a transport (HTTP, CLI) talks to.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -14,18 +14,22 @@ use tokio::sync::{broadcast, mpsc};
 use crate::adapter::{
     AdapterContext, AdapterFactory, AdapterState, KnowledgeAdapter, SearchHit, SearchMode,
 };
+use crate::diarize::SpeakerView;
 use crate::index::{Backlink, Graph, Link, LinkIndex};
 use crate::kind::Kind;
 use crate::llm::{LlmClient, Part};
 use crate::markdown::{self, ParsedNote};
 use crate::media::DerivedStore;
-use crate::settings::{MediaMode, Settings};
+use crate::recordings::MinutesState;
+use crate::remote::{HashCache, RemoteSync, Server};
+use crate::settings::{Fixed, MediaMode, Settings};
 use crate::sync::SyncShared;
-use crate::vault::{Entry, Vault};
+use crate::workspace::{Entry, Workspace};
 use crate::{paths, search, Error, Result};
 
-/// Longest generated or extracted text returned with a file's metadata.
-const META_TEXT_MAX: usize = 20_000;
+/// Longest generated or extracted text returned with a file's metadata
+/// (a transcript of several hours fits).
+const META_TEXT_MAX: usize = 400_000;
 /// Longest note content sent to the adapter.
 pub(crate) const DOC_MAX_BYTES: usize = 1_000_000;
 
@@ -36,12 +40,24 @@ pub enum Event {
     Tree,
     /// A file's content changed.
     File { path: String, mtime: i64 },
-    /// Derived data of a file changed (backlinks, generated text).
+    /// Derived data of a file changed (backlinks, generated text, minutes).
     Meta { path: String },
     /// Adapter, index or media queue state changed.
     Status,
-    /// A vault was opened or closed.
-    Vault,
+    /// The state of the link to a server changed.
+    Remote,
+}
+
+/// Finds the server of a connection by its id.
+pub type ServerLookup = Arc<dyn Fn(&str) -> Option<Server> + Send + Sync>;
+
+/// What the instance gives every workspace it opens.
+#[derive(Clone)]
+pub struct Host {
+    pub factory: Arc<dyn AdapterFactory>,
+    /// Settings-shaped table a workspace starts from on its first open.
+    pub defaults: toml::Table,
+    pub servers: ServerLookup,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -59,6 +75,7 @@ pub struct MediaState {
     pub error: Option<String>,
     pub model: Option<String>,
     pub processed_at: Option<i64>,
+    pub speakers: Option<Vec<SpeakerView>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -73,6 +90,7 @@ pub struct FileMeta {
     pub links: Vec<Link>,
     pub backlinks: Vec<Backlink>,
     pub media: Option<MediaState>,
+    pub minutes: Option<MinutesState>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -98,7 +116,7 @@ pub struct SearchAnswer {
     pub hits: Vec<Hit>,
     pub mode: &'static str,
     pub adapter: &'static str,
-    /// The adapter was not ready; a plain text scan of the vault answered.
+    /// The adapter was not ready; a plain text scan of the workspace answered.
     pub degraded: bool,
 }
 
@@ -107,23 +125,32 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub struct Session {
-    pub(crate) vault: Vault,
+    pub(crate) workspace: Workspace,
     pub(crate) settings: RwLock<Settings>,
     index: RwLock<Arc<LinkIndex>>,
     adapter: tokio::sync::RwLock<Arc<dyn KnowledgeAdapter>>,
-    factory: Arc<dyn AdapterFactory>,
+    pub(crate) host: Host,
     pub(crate) derived: DerivedStore,
     events: broadcast::Sender<Event>,
+    /// Fires whenever files of the workspace changed, for the link to a server.
+    pub(crate) changed: broadcast::Sender<()>,
     pub(crate) sync: SyncShared,
+    pub(crate) hashes: HashCache,
+    pub(crate) remote: Mutex<Option<RemoteSync>>,
+    pub(crate) minutes: Mutex<HashMap<String, MinutesState>>,
     rescan_lock: tokio::sync::Mutex<()>,
     closed: AtomicBool,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
 }
 
-/// Scan the vault and parse its notes, reusing what `old` already parsed for
+/// Scan the workspace and parse its notes, reusing what `old` already parsed for
 /// files whose size and mtime did not change (`force` re-reads regardless).
-fn build_index(vault: &Vault, old: Option<&LinkIndex>, force: &[String]) -> Result<LinkIndex> {
-    let entries = vault.scan()?;
+fn build_index(
+    workspace: &Workspace,
+    old: Option<&LinkIndex>,
+    force: &[String],
+) -> Result<LinkIndex> {
+    let entries = workspace.scan()?;
     let mut notes: HashMap<String, ParsedNote> = HashMap::new();
     for entry in entries.iter().filter(|e| e.kind == Kind::Note) {
         let reused = old
@@ -136,7 +163,7 @@ fn build_index(vault: &Vault, old: Option<&LinkIndex>, force: &[String]) -> Resu
             });
         let parsed = match reused {
             Some(parsed) => parsed,
-            None => vault
+            None => workspace
                 .read_text(&entry.path)
                 .map(|text| markdown::parse(&text))
                 .unwrap_or_default(),
@@ -153,24 +180,20 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 }
 
 impl Session {
-    /// Open `vault`: load its settings, read its files, start its adapter,
+    /// Open `workspace`: load its settings, read its files, start its adapter,
     /// its file watcher and the background indexing.
-    pub async fn open(
-        vault: Vault,
-        factory: Arc<dyn AdapterFactory>,
-        events: broadcast::Sender<Event>,
-    ) -> Result<Arc<Session>> {
-        let data_dir = vault.data_dir();
-        let settings = Settings::load_or_create(&data_dir)?;
-        let scan_vault = vault.clone();
-        let index = blocking(move || build_index(&scan_vault, None, &[])).await?;
+    pub async fn open(workspace: Workspace, host: Host) -> Result<Arc<Session>> {
+        let data_dir = workspace.data_dir();
+        let settings = Settings::load_or_create(&data_dir, &host.defaults)?;
+        let scan_workspace = workspace.clone();
+        let index = blocking(move || build_index(&scan_workspace, None, &[])).await?;
 
         let ctx = AdapterContext {
-            vault_id: settings.vault_id.clone(),
+            workspace_id: settings.workspace_id.clone(),
             data_dir: data_dir.clone(),
         };
-        let adapter = factory.create(&settings.adapter, &ctx).await;
-        let store_id = factory.store_id(&settings.adapter, &ctx);
+        let adapter = host.factory.create(&settings.adapter, &ctx).await;
+        let store_id = host.factory.store_id(&settings.adapter, &ctx);
         let (media_tx, media_rx) = mpsc::unbounded_channel();
         let sync = SyncShared::load(
             &data_dir,
@@ -182,13 +205,17 @@ impl Session {
 
         let session = Arc::new(Session {
             derived: DerivedStore::new(&data_dir),
-            vault,
+            hashes: HashCache::new(&data_dir),
+            workspace,
             settings: RwLock::new(settings),
             index: RwLock::new(Arc::new(index)),
             adapter: tokio::sync::RwLock::new(adapter),
-            factory,
-            events,
+            host,
+            events: broadcast::channel(512).0,
+            changed: broadcast::channel(16).0,
             sync,
+            remote: Mutex::new(None),
+            minutes: Mutex::new(HashMap::new()),
             rescan_lock: tokio::sync::Mutex::new(()),
             closed: AtomicBool::new(false),
             watcher: Mutex::new(None),
@@ -199,6 +226,7 @@ impl Session {
             Arc::downgrade(&session),
             media_rx,
         ));
+        session.start_remote();
         session.sync.request();
         Ok(session)
     }
@@ -207,8 +235,9 @@ impl Session {
     pub async fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         lock(&self.watcher).take();
+        self.stop_remote().await;
         self.sync.request();
-        self.sync.save(&self.vault.data_dir());
+        self.sync.save(&self.workspace.data_dir());
         self.adapter().await.shutdown().await;
     }
 
@@ -216,8 +245,8 @@ impl Session {
         self.closed.load(Ordering::SeqCst)
     }
 
-    pub fn vault(&self) -> &Vault {
-        &self.vault
+    pub fn workspace(&self) -> &Workspace {
+        &self.workspace
     }
 
     pub(crate) fn index(&self) -> Arc<LinkIndex> {
@@ -239,20 +268,33 @@ impl Session {
     }
 
     pub(crate) fn emit(&self, event: Event) {
+        if matches!(event, Event::Tree | Event::File { .. }) {
+            let _ = self.changed.send(());
+        }
         // No receiver (no UI connected) is fine.
         let _ = self.events.send(event);
     }
 
+    /// The stream of this workspace's events from now on.
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+
+    /// The workspace's id: stable for the folder.
+    pub fn id(&self) -> String {
+        self.settings().workspace_id
+    }
+
     fn adapter_context(&self, settings: &Settings) -> AdapterContext {
         AdapterContext {
-            vault_id: settings.vault_id.clone(),
-            data_dir: self.vault.data_dir(),
+            workspace_id: settings.workspace_id.clone(),
+            data_dir: self.workspace.data_dir(),
         }
     }
 
     fn start_watcher(self: &Arc<Self>) {
         let (tx, mut rx) = mpsc::unbounded_channel::<()>();
-        let root = self.vault.root().to_path_buf();
+        let root = self.workspace.root().to_path_buf();
         let watched = root.clone();
         let handler = move |result: notify::Result<notify::Event>| {
             let Ok(event) = result else { return };
@@ -305,10 +347,11 @@ impl Session {
     pub async fn rescan(&self, force: Vec<String>) -> Result<()> {
         let _guard = self.rescan_lock.lock().await;
         let old = self.index();
-        let vault = self.vault.clone();
+        let workspace = self.workspace.clone();
         let previous = old.clone();
         let forced = force.clone();
-        let new = Arc::new(blocking(move || build_index(&vault, Some(&previous), &forced)).await?);
+        let new =
+            Arc::new(blocking(move || build_index(&workspace, Some(&previous), &forced)).await?);
 
         let mut tree_changed = old.entries().len() != new.entries().len();
         let mut changed: Vec<&Entry> = Vec::new();
@@ -367,7 +410,7 @@ impl Session {
     pub async fn update_settings(&self, input: Value) -> Result<Value> {
         let old = self.settings();
         let new = old.updated(input)?;
-        new.save(&self.vault.data_dir())?;
+        new.save(&self.workspace.data_dir())?;
         *self
             .settings
             .write()
@@ -392,8 +435,8 @@ impl Session {
         let ctx = self.adapter_context(settings);
         let mut slot = self.adapter.write().await;
         slot.shutdown().await;
-        let adapter = self.factory.create(&settings.adapter, &ctx).await;
-        let store_id = self.factory.store_id(&settings.adapter, &ctx);
+        let adapter = self.host.factory.create(&settings.adapter, &ctx).await;
+        let store_id = self.host.factory.store_id(&settings.adapter, &ctx);
         self.sync
             .rebind(&store_id, adapter.capabilities().persistent);
         *slot = adapter;
@@ -402,7 +445,7 @@ impl Session {
     /// Ask the configured (or the given, unsaved) model for one word.
     pub async fn llm_test(&self, overrides: &Value) -> Value {
         let stored = self.settings().llm;
-        let llm = match stored.for_test(overrides, &crate::settings::LlmEnv::read()) {
+        let llm = match stored.for_test(overrides, &Fixed::read().llm) {
             Ok(llm) => llm,
             Err(e) => {
                 return json!({"ok": false, "model": stored.effective().model, "message": e.to_string()})
@@ -438,7 +481,7 @@ impl Session {
             .iter()
             .filter(|e| e.kind != Kind::Folder)
             .count();
-        let (queued, processing) = self.sync.job_counts();
+        let (queued, processing, progress) = self.sync.job_counts();
         json!({
             "adapter": {
                 "kind": adapter.kind(),
@@ -459,6 +502,7 @@ impl Session {
             "media": {
                 "queued": queued,
                 "processing": processing,
+                "progress": progress,
                 "failed": self.sync.media_failed(&index),
             },
             "ffmpeg": crate::media::ffmpeg_available(),
@@ -466,7 +510,7 @@ impl Session {
     }
 
     /// Send documents again: only what failed or changed, or with `full`
-    /// everything after emptying the adapter's store for this vault.
+    /// everything after emptying the adapter's store for this workspace.
     pub async fn reindex(&self, full: bool) -> Result<()> {
         self.rescan(Vec::new()).await?;
         if full {
@@ -481,7 +525,7 @@ impl Session {
     // ----- files ------------------------------------------------------
 
     pub fn tree(&self) -> Value {
-        json!({"name": self.vault.name(), "entries": self.index().entries()})
+        json!({"name": self.workspace.name(), "entries": self.index().entries()})
     }
 
     fn note_path(path: &str) -> Result<String> {
@@ -494,10 +538,10 @@ impl Session {
 
     pub fn read_note(&self, path: &str) -> Result<NoteDoc> {
         let path = Self::note_path(path)?;
-        let content = self.vault.read_text(&path)?;
+        let content = self.workspace.read_text(&path)?;
         let meta = self.meta(&path)?;
         Ok(NoteDoc {
-            mtime: self.vault.stat(&path)?.mtime,
+            mtime: self.workspace.stat(&path)?.mtime,
             path,
             content,
             meta,
@@ -513,48 +557,48 @@ impl Session {
         base_mtime: Option<i64>,
     ) -> Result<(i64, FileMeta)> {
         let path = Self::note_path(path)?;
-        let current = self.vault.stat(&path)?;
+        let current = self.workspace.stat(&path)?;
         if base_mtime.is_some_and(|base| base != current.mtime) {
             return Err(Error::Conflict(format!("{path} changed on disk")));
         }
-        let mtime = self.vault.write_text(&path, content)?;
+        let mtime = self.workspace.write_text(&path, content)?;
         self.rescan(vec![path.clone()]).await?;
         Ok((mtime, self.meta(&path)?))
     }
 
     pub async fn create_note(&self, path: &str, content: &str) -> Result<Entry> {
         let path = Self::note_path(path)?;
-        if self.vault.exists(&path) {
+        if self.workspace.exists(&path) {
             return Err(Error::Conflict(format!("{path} already exists")));
         }
-        self.vault.write_text(&path, content)?;
+        self.workspace.write_text(&path, content)?;
         self.rescan(vec![path.clone()]).await?;
-        self.vault.stat(&path)
+        self.workspace.stat(&path)
     }
 
     pub async fn create_folder(&self, path: &str) -> Result<Entry> {
-        self.vault.create_dir(path)?;
+        self.workspace.create_dir(path)?;
         self.rescan(Vec::new()).await?;
-        self.vault.stat(path)
+        self.workspace.stat(path)
     }
 
     pub async fn trash(&self, path: &str) -> Result<()> {
-        self.vault.trash(path)?;
+        self.workspace.trash(path)?;
         self.rescan(Vec::new()).await
     }
 
     /// Absolute path of an existing file, for serving its bytes.
     pub fn raw_path(&self, path: &str) -> Result<PathBuf> {
         let path = paths::normalize_entry(path)?;
-        let abs = self.vault.abs(&path)?;
+        let abs = self.workspace.abs(&path)?;
         if !abs.is_file() {
             return Err(Error::not_found(format!("not found: {path}")));
         }
         Ok(abs)
     }
 
-    /// Move a finished upload (a file in the vault's temp folder) into the
-    /// vault under a free name.
+    /// Move a finished upload (a file in the workspace's temp folder) into the
+    /// workspace under a free name.
     pub async fn import_file(&self, tmp: &Path, dir: Option<&str>, name: &str) -> Result<Entry> {
         let name = paths::valid_name(name)?;
         let dir = match dir {
@@ -562,13 +606,13 @@ impl Session {
             None => self.settings().attachments.folder,
         };
         if !dir.is_empty() {
-            self.vault.create_dir(&dir)?;
+            self.workspace.create_dir(&dir)?;
         }
-        let name = self.vault.unique_name(&dir, name);
+        let name = self.workspace.unique_name(&dir, name);
         let path = paths::join(&dir, &name);
-        std::fs::rename(tmp, self.vault.abs(&path)?)?;
+        std::fs::rename(tmp, self.workspace.abs(&path)?)?;
         self.rescan(Vec::new()).await?;
-        self.vault.stat(&path)
+        self.workspace.stat(&path)
     }
 
     /// Rename or move a file or folder and rewrite the links that pointed at
@@ -601,12 +645,12 @@ impl Session {
         }
         let rewrites = link_rewrites(&index, &moved);
 
-        self.vault.rename(&from, &to)?;
+        self.workspace.rename(&from, &to)?;
 
         let mut edited = Vec::new();
         for (note, edits) in rewrites {
             let now_at = moved.get(&note).cloned().unwrap_or(note);
-            let Ok(mut content) = self.vault.read_text(&now_at) else {
+            let Ok(mut content) = self.workspace.read_text(&now_at) else {
                 continue;
             };
             let mut applied = false;
@@ -624,13 +668,13 @@ impl Session {
                     applied = true;
                 }
             }
-            if applied && self.vault.write_text(&now_at, &content).is_ok() {
+            if applied && self.workspace.write_text(&now_at, &content).is_ok() {
                 edited.push(now_at);
             }
         }
         let count = edited.len();
         self.rescan(edited).await?;
-        Ok((self.vault.stat(&to)?, count))
+        Ok((self.workspace.stat(&to)?, count))
     }
 
     /// Today's daily note, created when missing.
@@ -638,10 +682,10 @@ impl Session {
         let daily = self.settings().daily;
         let name = chrono::Local::now().format(&daily.format).to_string();
         let path = Self::note_path(&paths::join(&daily.folder, &format!("{name}.md")))?;
-        if self.vault.exists(&path) {
+        if self.workspace.exists(&path) {
             return Ok((path, false));
         }
-        self.vault.write_text(&path, "")?;
+        self.workspace.write_text(&path, "")?;
         self.rescan(vec![path.clone()]).await?;
         Ok((path, true))
     }
@@ -676,12 +720,14 @@ impl Session {
             links: index.links_of(&path),
             backlinks: index.backlinks_of(&path),
             media: self.media_state(entry),
+            minutes: self.minutes_state(entry),
             path,
         })
     }
 
     fn media_state(&self, entry: &Entry) -> Option<MediaState> {
-        let media = self.settings().media;
+        let settings = self.settings();
+        let media = settings.media;
         let (mode, wanted) = match entry.kind {
             Kind::Pdf if media.pdf_text => ("text", true),
             Kind::Pdf => ("reference", false),
@@ -690,6 +736,12 @@ impl Session {
             Kind::Video => mode_of(media.video),
             _ => return None,
         };
+        // A linked workspace takes the server's text whatever its own mode says.
+        let (mode, wanted) = if entry.kind.is_media() && settings.remote.is_linked() {
+            ("advanced", true)
+        } else {
+            (mode, wanted)
+        };
         let mut state = MediaState {
             mode,
             status: "reference",
@@ -697,6 +749,7 @@ impl Session {
             error: None,
             model: None,
             processed_at: None,
+            speakers: None,
         };
         if let Some(job) = self.sync.job_status(&entry.path) {
             state.status = job;
@@ -713,7 +766,9 @@ impl Session {
                 } else {
                     "failed"
                 };
-                state.text = derived.text.map(|text| truncate(text, META_TEXT_MAX));
+                state.text = derived.rendered().map(|text| truncate(text, META_TEXT_MAX));
+                state.speakers = Some(crate::diarize::views(&derived.speakers, &derived.names))
+                    .filter(|speakers| !speakers.is_empty());
                 state.error = derived.error;
                 state.model = derived.model;
                 state.processed_at = Some(derived.processed_at);
@@ -793,12 +848,12 @@ impl Session {
                     // The adapter matched without a passage, or on a heading
                     // alone: quote the file's own text.
                     let text = if entry.kind == Kind::Note {
-                        self.vault.read_text(&entry.path).ok()
+                        self.workspace.read_text(&entry.path).ok()
                     } else {
                         self.sync
                             .cached_hash(entry)
                             .and_then(|hash| self.derived.get(&hash))
-                            .and_then(|derived| derived.text)
+                            .and_then(|derived| derived.rendered())
                     };
                     if let Some(text) = text {
                         let quote = search::snippet(terms, search::body(&text));
@@ -845,10 +900,11 @@ impl Session {
                 degraded: false,
             }),
             Err(Error::Unavailable(_)) => {
-                let vault = self.vault.clone();
+                let workspace = self.workspace.clone();
                 let scan_index = index.clone();
                 let found =
-                    blocking(move || Ok(local_search(&vault, &scan_index, &terms, limit))).await?;
+                    blocking(move || Ok(local_search(&workspace, &scan_index, &terms, limit)))
+                        .await?;
                 Ok(SearchAnswer {
                     hits: self.to_hits(&index, found, &[]),
                     mode: SearchMode::Fts.as_str(),
@@ -893,10 +949,10 @@ fn truncate(mut text: String, max: usize) -> String {
     text
 }
 
-/// Word matching over the vault's files: notes by title and content,
+/// Word matching over the workspace's files: notes by title and content,
 /// everything else by name.
 fn local_search(
-    vault: &Vault,
+    workspace: &Workspace,
     index: &LinkIndex,
     terms: &[String],
     limit: usize,
@@ -908,7 +964,7 @@ fn local_search(
         .filter_map(|entry| {
             let title = index.title(&entry.path);
             let content = if entry.kind == Kind::Note {
-                vault.read_text(&entry.path).ok()?
+                workspace.read_text(&entry.path).ok()?
             } else {
                 String::new()
             };

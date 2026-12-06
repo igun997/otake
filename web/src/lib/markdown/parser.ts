@@ -4,6 +4,7 @@ import MarkdownIt, {
   type StateInline,
   type Token,
 } from 'markdown-it';
+import { api } from '../api';
 import { escapeHtml } from '../util';
 
 /** A link found while parsing: a wikilink, a relative Markdown link or a relative image. */
@@ -199,10 +200,6 @@ export function renderLink(target: string, text: string, env: RenderEnv): string
   return `<a href="#" class="${cls}" data-link="${escapeHtml(target)}"${title}>${escapeHtml(text)}</a>`;
 }
 
-function mediaSrc(path: string): string {
-  return `/api/raw?path=${encodeURIComponent(path)}`;
-}
-
 function fileName(path: string): string {
   const i = path.lastIndexOf('/');
   return i < 0 ? path : path.slice(i + 1);
@@ -216,7 +213,7 @@ function noteTitleOf(path: string): string {
 export function renderEmbed(target: string, alias: string | null, env: RenderEnv, alt?: string): string {
   const hit = env.resolved[target];
   if (!hit) return `<span class="embed-missing">![[${escapeHtml(target)}]]</span>`;
-  const src = escapeHtml(mediaSrc(hit.path));
+  const src = escapeHtml(api.rawUrl(hit.path));
   const label = escapeHtml(alt && alt.length > 0 ? alt : fileName(hit.path));
   switch (hit.kind) {
     case 'image': {
@@ -261,6 +258,18 @@ function createParser(): Md {
     return self.renderToken(tokens, idx, options);
   };
 
+  // A Mermaid block is only a placeholder here: the diagram module draws it once the HTML is in the page.
+  const defaultFence = rules.fence;
+  rules.fence = (tokens, idx, options, env, self) => {
+    const token = tokens[idx];
+    const language = (token?.info.trim().split(/\s+/)[0] ?? '').toLowerCase();
+    if (token && language === 'mermaid') {
+      // Percent-encoded: the sanitizer drops attribute values that contain "-->", which flowcharts use.
+      return `<figure class="diagram" data-mermaid="${encodeURIComponent(token.content)}"></figure>\n`;
+    }
+    return defaultFence ? defaultFence(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options);
+  };
+
   rules.blockquote_open = (tokens, idx, options, _env, self) => {
     const meta = tokens[idx]?.meta as CalloutMeta | null | undefined;
     if (!meta?.callout) return self.renderToken(tokens, idx, options);
@@ -299,6 +308,10 @@ function createParser(): Md {
     const text = meta.alias ?? meta.target.replace('#', ' > ');
     return renderLink(meta.target, text, env as RenderEnv);
   };
+
+  // A table scrolls inside its own box, so a wide one never widens the page.
+  rules.table_open = (tokens, idx, options, _env, self) => `<div class="table-wrap">${self.renderToken(tokens, idx, options)}`;
+  rules.table_close = (tokens, idx, options, _env, self) => `${self.renderToken(tokens, idx, options)}</div>`;
 
   rules.tag = (tokens, idx) => {
     const name = tokens[idx]?.content ?? '';
