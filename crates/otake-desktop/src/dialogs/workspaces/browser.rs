@@ -192,6 +192,7 @@ impl Render for Browser {
                     let mut row = choice(("dir", i), Some(by), window, cx)
                         .w_full()
                         .h(px(30.))
+                        .flex_none()
                         .child(ui::row_icon(IconName::Folder, cx))
                         .child(div().flex_1().min_w_0().truncate().child(dir.name.clone()));
                     if dir.is_workspace {
