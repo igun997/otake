@@ -6,6 +6,7 @@
 //! web's light theme. The desktop app draws the same diagrams on its own palette
 //! with the same renderer.
 
+use std::fmt::Write as _;
 use std::sync::{Arc, LazyLock};
 
 use mermaid_rs_renderer::{RenderOptions, Theme};
@@ -78,20 +79,124 @@ pub fn print_colors() -> Colors {
 /// The SVG of the diagram of `source`. The error is the renderer's message for
 /// source it cannot read.
 pub fn svg(source: &str, colors: &Colors) -> Result<String, String> {
+    let gantt = is_gantt(source);
     let mut options = RenderOptions::mermaid_default();
     let mut theme = theme(colors);
-    // Gantt bars are drawn in the border colour by default; the web draws them in
-    // the accent, while flowchart nodes keep the hairline border.
-    if source
-        .trim_start()
-        .to_ascii_lowercase()
-        .starts_with("gantt")
-    {
+    // The outline of a Gantt bar takes the accent too; `web_gantt` sets the fill.
+    if gantt {
         theme.primary_border_color = colors.accent.clone();
     }
     options.theme = theme;
-    mermaid_rs_renderer::render_with_options(&unquote_edge_labels(source), options)
-        .map_err(|error| error.to_string())
+    let svg = mermaid_rs_renderer::render_with_options(&unquote_edge_labels(source), options)
+        .map_err(|error| error.to_string())?;
+    Ok(if gantt {
+        web_gantt(source, &svg, colors)
+    } else {
+        svg
+    })
+}
+
+fn is_gantt(source: &str) -> bool {
+    source
+        .trim_start()
+        .to_ascii_lowercase()
+        .starts_with("gantt")
+}
+
+/// Draws a Gantt chart the way the web's Mermaid theme does, where the renderer
+/// differs: every bar in the accent (its label in the accent's contrast colour),
+/// the section bands in the surface colour instead of one tint per section, and
+/// the dates of the axis in the chart's `axisFormat`.
+fn web_gantt(source: &str, svg: &str, colors: &Colors) -> String {
+    let format = axis_format(source);
+    let mut out = String::with_capacity(svg.len());
+    let mut rest = svg;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let end = if rest.starts_with("<text") {
+            rest.find("</text>").map(|end| end + "</text>".len())
+        } else {
+            rest.find('>').map(|end| end + 1)
+        }
+        .unwrap_or(rest.len());
+        let element = &rest[..end];
+        out.push_str(&if element.starts_with("<rect") {
+            fit_rect(element, colors)
+        } else if element.starts_with("<text") {
+            fit_text(element, &format, colors)
+        } else {
+            element.to_owned()
+        });
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A rectangle of the chart: a bar, a section band, or the strip of a section.
+fn fit_rect(element: &str, colors: &Colors) -> String {
+    if element.contains(" rx=\"3\"") {
+        set_attr(element, "fill", &colors.accent)
+    } else if element.contains("stroke=\"none\"") && element.contains("fill-opacity=\"0.9\"") {
+        set_attr(element, "fill", &colors.background)
+    } else if element.contains("stroke=\"none\"") {
+        set_attr(element, "fill", &colors.surface)
+    } else {
+        element.to_owned()
+    }
+}
+
+/// A text of the chart: a label drawn inside a bar, or a date on the axis.
+fn fit_text(element: &str, format: &str, colors: &Colors) -> String {
+    if !element.ends_with("</text>") {
+        return element.to_owned();
+    }
+    let Some(open_end) = element.find('>') else {
+        return element.to_owned();
+    };
+    let open = &element[..=open_end];
+    let content = &element[open_end + 1..element.len() - "</text>".len()];
+    let open = if open.contains("dominant-baseline=\"middle\"") {
+        set_attr(open, "fill", &colors.accent_contrast)
+    } else {
+        open.to_owned()
+    };
+    let content = axis_date(content, format).unwrap_or_else(|| content.to_owned());
+    format!("{open}{content}</text>")
+}
+
+/// The text of an axis date (ISO, as the renderer writes it) in `format`, or None
+/// when the text is not a date or the format cannot be written.
+fn axis_date(text: &str, format: &str) -> Option<String> {
+    let date = chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?;
+    let mut out = String::new();
+    write!(out, "{}", date.format(format)).ok()?;
+    Some(out)
+}
+
+/// The date format of a Gantt chart's axis: its `axisFormat`, or the ISO date.
+fn axis_format(source: &str) -> String {
+    source
+        .lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("axisFormat"))
+        .map(str::trim)
+        .filter(|format| !format.is_empty())
+        .unwrap_or("%Y-%m-%d")
+        .to_owned()
+}
+
+/// `tag` with the value of its attribute `name` set to `value`.
+fn set_attr(tag: &str, name: &str, value: &str) -> String {
+    let key = format!(" {name}=\"");
+    let Some(start) = tag.find(&key).map(|at| at + key.len()) else {
+        return tag.to_owned();
+    };
+    let Some(len) = tag[start..].find('"') else {
+        return tag.to_owned();
+    };
+    format!("{}{value}{}", &tag[..start], &tag[start + len..])
 }
 
 /// Draws the diagram of `source` on white paper, as a PNG at print resolution.
@@ -248,5 +353,23 @@ mod tests {
         assert!(scale < MAX_SCALE);
         let pixels = (width * scale) * (height * scale);
         assert!(pixels <= MAX_PIXELS * 1.001, "{pixels} pixels");
+    }
+
+    const GANTT: &str = "gantt\n    dateFormat YYYY-MM-DD\n    axisFormat %b %d\n    section Build\n    Checkout redesign :a1, 2026-01-05, 14d\n    section Launch\n    Pilot in two cities :b1, after a1, 7d\n";
+
+    #[test]
+    fn gantt_bars_are_the_accent_and_the_axis_reads_in_its_format() {
+        let colors = print_colors();
+        let svg = svg(GANTT, &colors).expect("a gantt chart is drawn");
+        let bars = format!("rx=\"3\" fill=\"{}\"", colors.accent);
+        assert_eq!(svg.matches(&bars).count(), 2, "{svg}");
+        assert!(svg.contains(">Jan 05<"), "{svg}");
+        assert!(!svg.contains(">2026-01-05<"), "{svg}");
+    }
+
+    #[test]
+    fn the_axis_format_is_the_charts_own_or_the_iso_date() {
+        assert_eq!(axis_format(GANTT), "%b %d");
+        assert_eq!(axis_format("gantt\n    title Plan\n"), "%Y-%m-%d");
     }
 }

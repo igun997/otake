@@ -34,6 +34,8 @@ actions!(
         Reindex,
         /// Re-index the workspace from scratch.
         ReindexFull,
+        /// Select all the text of the note on screen.
+        SelectAll,
         Quit,
     ]
 );
@@ -58,6 +60,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(main_key!("e"), ToggleMode, None),
         KeyBinding::new(main_key!("w"), CloseTab, None),
         KeyBinding::new(main_key!("q"), Quit, None),
+        KeyBinding::new(main_key!("a"), SelectAll, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
     ]);

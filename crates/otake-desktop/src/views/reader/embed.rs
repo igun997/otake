@@ -10,10 +10,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::App;
 use gpui_kit::{
     canvas, div, img, px, relative, AnyElement, Bounds, Context, Div, Entity, FontWeight,
-    HighlightStyle, MouseButton, MouseDownEvent, ObjectFit, Pixels, RenderImage,
-    TextStyleRefinement, UnderlineStyle,
+    MouseButton, MouseDownEvent, ObjectFit, Pixels, RenderImage,
 };
 
+use super::passage::Look;
 use crate::api::Kind;
 use crate::assets::IconName;
 use crate::markdown::{file_name, note_title};
@@ -300,18 +300,12 @@ impl Reader {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = pass.next_id();
-        let underline = HighlightStyle {
-            underline: Some(UnderlineStyle {
-                thickness: px(1.),
-                color: Some(pass.palette.link_underline),
-                wavy: false,
-            }),
-            ..Default::default()
-        };
-        let run = self.run_with(
-            label.to_owned(),
-            TextStyleRefinement::default(),
-            vec![(0..label.len(), underline)],
+        let run = self.labelled(
+            label,
+            Look {
+                underline: Some(pass.palette.link_underline),
+                ..Look::default()
+            },
             pass,
         );
         let path = path.to_owned();

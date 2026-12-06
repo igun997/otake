@@ -525,11 +525,7 @@ impl MediaView {
         };
 
         let play = ui::icon_button(
-            if playing {
-                "pause-button"
-            } else {
-                "play-button"
-            },
+            "play-button",
             if playing {
                 IconName::Pause
             } else {

@@ -23,7 +23,6 @@ use crate::assets;
 use crate::theme::{self, ActivePalette as _};
 use crate::ui::Button;
 use crate::views::picker::picker;
-use crate::views::reader;
 use crate::views::setup::Setup;
 use crate::workspace::Workspace;
 
@@ -302,9 +301,7 @@ impl Render for Shell {
                     cx.propagate();
                     return;
                 }
-                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(reader::joined(
-                    &selected,
-                )));
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(selected));
             })
             .child(content)
     }

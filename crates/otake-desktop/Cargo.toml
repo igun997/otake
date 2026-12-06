@@ -16,7 +16,7 @@ path = "src/main.rs"
 chrono.workspace = true
 gpui-kit = "0.12.0"
 markdown = "1.0.0"
-mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+otake-core.workspace = true
 lsp-types = "0.97"
 otake.workspace = true
 reqwest.workspace = true

@@ -6,11 +6,10 @@ use gpui_kit::{div, px, relative, AnyElement, Context};
 
 use crate::assets::IconName;
 use crate::markdown::frontmatter::{is_url, kind_of, wiki_value, Property, PropertyKind};
-use crate::markdown::{link_base, Link, Style};
+use crate::markdown::{Link, Style};
 use crate::theme;
 use crate::ui;
 
-use super::inline::hit;
 use super::{Pass, Reader};
 
 impl Reader {
@@ -127,20 +126,12 @@ impl Reader {
     fn property_item(&self, item: &str, pass: &mut Pass, cx: &mut Context<Self>) -> AnyElement {
         if let Some((target, alias)) = wiki_value(item) {
             let label = alias.unwrap_or_else(|| target.clone());
-            let unresolved =
-                hit(&pass.resolved, &target).is_none() && !link_base(&target).is_empty();
             let link = Link::Note(target);
-            return self.token(
-                &label,
-                Style::default(),
-                Some((&link, unresolved)),
-                pass,
-                cx,
-            );
+            return self.token(&label, Style::default(), Some(&link), pass, cx);
         }
         if is_url(item) {
             let link = Link::Web(item.to_owned());
-            return self.token(item, Style::default(), Some((&link, false)), pass, cx);
+            return self.token(item, Style::default(), Some(&link), pass, cx);
         }
         self.plain(item, pass)
     }
