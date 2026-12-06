@@ -31,7 +31,7 @@ pub fn build(
                     .new(|cx| note::NoteView::new(path, workspace, window, cx))
                     .into(),
                 Kind::Image | Kind::Audio | Kind::Video | Kind::Pdf => cx
-                    .new(|cx| media::MediaView::new(path, workspace, window, cx))
+                    .new(|cx| media::MediaView::new(path, *kind, workspace, window, cx))
                     .into(),
                 Kind::Folder | Kind::Other => cx
                     .new(|cx| other::OtherView::new(path, workspace, window, cx))

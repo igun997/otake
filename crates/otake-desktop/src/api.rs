@@ -595,6 +595,22 @@ impl Api {
         &self.base
     }
 
+    /// The bearer token this client sends with every request.
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// The address of a file of a workspace, as the API serves it. A player
+    /// reads it itself with the token, so that seeking is a range request.
+    pub fn file_url(&self, workspace: &str, path: &str) -> Result<String, String> {
+        reqwest::Url::parse_with_params(
+            &format!("{}{}", self.base, Self::of(workspace, "/raw")),
+            [("path", path)],
+        )
+        .map(String::from)
+        .map_err(|e| format!("The file address is not valid: {e}"))
+    }
+
     fn send(
         &self,
         method: Method,
