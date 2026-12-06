@@ -90,14 +90,6 @@ fn layout(path: &str, kind: Option<Kind>, tables: u64) -> Vec<Row> {
     rows
 }
 
-/// The rows of the empty part of the tree: they make things at the root.
-fn root_layout() -> Vec<Row> {
-    vec![
-        item("New note here", Action::NewNote(String::new())),
-        item("New folder here", Action::NewFolder(String::new())),
-    ]
-}
-
 fn bind(workspace: &Entity<Workspace>, row: Row) -> MenuEntry {
     match row {
         Row::Separator => MenuEntry::Separator,
@@ -156,14 +148,6 @@ pub fn entries(
         None => (None, 0),
     };
     layout(path, kind, tables)
-        .into_iter()
-        .map(|row| bind(workspace, row))
-        .collect()
-}
-
-/// What the empty part of the file tree offers: notes and folders at the root.
-pub fn root_entries(workspace: &Entity<Workspace>) -> Vec<MenuEntry> {
-    root_layout()
         .into_iter()
         .map(|row| bind(workspace, row))
         .collect()
@@ -269,16 +253,5 @@ mod tests {
             item("New note here", Action::NewNote("Notes".into()))
         );
         assert!(!labels(&rows).iter().any(|label| label.contains("Export")));
-    }
-
-    #[test]
-    fn the_empty_tree_makes_things_at_the_root() {
-        assert_eq!(
-            root_layout(),
-            vec![
-                item("New note here", Action::NewNote(String::new())),
-                item("New folder here", Action::NewFolder(String::new())),
-            ]
-        );
     }
 }

@@ -96,8 +96,38 @@ fn tile(name: &str, palette: &Palette) -> Div {
         .child(initial)
 }
 
+/// A square button of the sidebar at the web's measures. The kit's icon button
+/// picks its glyph by its own size, so the glyph size comes from the caller.
+fn small_button(
+    id: impl Into<gpui_kit::ElementId>,
+    icon: IconName,
+    name: &'static str,
+    size: gpui_kit::Pixels,
+    glyph: gpui_kit::Pixels,
+    cx: &gpui_kit::App,
+) -> Stateful<Div> {
+    let palette = cx.palette();
+    let (hover, pressed, color) = (palette.bg_hover, palette.bg_active, palette.icon);
+    div()
+        .id(id)
+        .size(size)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme::RADIUS)
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover))
+        .active(move |style| style.bg(pressed))
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(SharedString::from(name)).build(window, cx)
+        })
+        .child(ui::icon(icon, glyph, color))
+}
+
 fn head(
     name: &str,
+    hovered: bool,
     palette: &Palette,
     window: &mut Window,
     cx: &mut Context<Frame>,
@@ -105,7 +135,6 @@ fn head(
     let hover = palette.bg_hover;
     let trigger_focus = ui::focus_handle_for("switch-workspace".into(), window, cx);
     div()
-        .group("sidebar-head")
         .h(theme::TOPBAR_H)
         .flex_none()
         .px_2()
@@ -147,7 +176,7 @@ fn head(
                         .truncate()
                         .child(SharedString::from(name.to_owned())),
                 )
-                .child(ui::icon(IconName::ChevronDown, px(14.), palette.icon)),
+                .child(ui::icon(IconName::ChevronDown, px(12.), palette.icon)),
         )
         .child(
             div()
@@ -155,22 +184,35 @@ fn head(
                 .flex()
                 .items_center()
                 .gap(px(2.))
-                .invisible()
-                .group_hover("sidebar-head", |style| style.visible())
-                .child(
-                    ui::icon_button(
-                        "collapse-sidebar",
-                        IconName::PanelLeft,
-                        "Collapse sidebar",
-                        px(24.),
-                        cx,
-                    )
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx)),
-                )
-                .child(
-                    ui::icon_button("new-note", IconName::SquarePen, "New note", px(24.), cx)
-                        .on_click(|_, window, cx| window.dispatch_action(Box::new(NewNote), cx)),
-                ),
+                .when(hovered, |actions| {
+                    actions
+                        .child(
+                            small_button(
+                                "collapse-sidebar",
+                                IconName::PanelLeft,
+                                "Collapse sidebar",
+                                px(28.),
+                                px(16.),
+                                cx,
+                            )
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(ToggleSidebar), cx)
+                            }),
+                        )
+                        .child(
+                            small_button(
+                                "new-note",
+                                IconName::SquarePen,
+                                "New note",
+                                px(28.),
+                                px(16.),
+                                cx,
+                            )
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(NewNote), cx)
+                            }),
+                        )
+                }),
         )
 }
 
@@ -264,7 +306,7 @@ fn row_button(
     name: &'static str,
     cx: &Context<Frame>,
 ) -> Stateful<Div> {
-    ui::icon_button(id, icon, name, px(20.), cx).on_click(|_, _, cx| cx.stop_propagation())
+    small_button(id, icon, name, px(20.), px(14.), cx).on_click(|_, _, cx| cx.stop_propagation())
 }
 
 /// A row of the file tree: its indent, its chevron, its icon, its name or
@@ -532,18 +574,7 @@ fn files(
         })
         .child(list);
 
-    let tree = Menu::new("tree-menu")
-        .pointer_only()
-        .opens(Opens::AtPointer)
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_h_0()
-        .trigger(body)
-        .items({
-            let workspace = workspace.clone();
-            move |_, _| file_menu::root_entries(&workspace)
-        });
+    let tree = body;
 
     let new_folder = workspace.clone();
     let collapse = workspace.clone();
@@ -580,11 +611,12 @@ fn files(
                         .invisible()
                         .group_hover("files", |style| style.visible())
                         .child(
-                            ui::icon_button(
+                            small_button(
                                 "new-folder",
                                 IconName::FolderPlus,
                                 "New folder",
-                                px(24.),
+                                px(28.),
+                                px(14.),
                                 cx,
                             )
                             .on_click(move |_, window, cx| {
@@ -594,11 +626,12 @@ fn files(
                             }),
                         )
                         .child(
-                            ui::icon_button(
+                            small_button(
                                 "collapse-all",
                                 IconName::ChevronsDownUp,
                                 "Collapse all",
-                                px(24.),
+                                px(28.),
+                                px(14.),
                                 cx,
                             )
                             .on_click(move |_, _, cx| {
@@ -718,7 +751,7 @@ fn footer(workspace: &Workspace, palette: &Palette) -> impl IntoElement {
         .flex_col()
         .gap(px(1.))
         .pt(px(6.))
-        .px_2()
+        .px(px(16.))
         .pb_2()
         .border_t_1()
         .border_color(palette.border)
@@ -773,13 +806,18 @@ pub(super) fn render(
     let palette = cx.palette().clone();
     let workspace_entity = frame.workspace.clone();
     let name = workspace_entity.read(cx).info.name.clone();
-    let head = head(&name, &palette, window, cx);
+    let head = head(&name, frame.sidebar_hovered, &palette, window, cx);
     let files = files(frame, &palette, window, cx);
     let workspace = workspace_entity.read(cx);
     let graph = workspace_entity.clone();
 
     div()
+        .id("sidebar")
         .w(theme::SIDEBAR_W)
+        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            this.sidebar_hovered = *hovered;
+            cx.notify();
+        }))
         .h_full()
         .flex_none()
         .flex()

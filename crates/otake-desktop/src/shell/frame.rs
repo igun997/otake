@@ -52,6 +52,8 @@ pub struct Frame {
     pub(super) rename: Option<Rename>,
     /// The row whose menu the menu key opens: the next draw of the tree opens it.
     pub(super) menu_open: Option<String>,
+    /// Whether the pointer is over the sidebar: its head then shows the collapse and new note buttons.
+    pub(super) sidebar_hovered: bool,
     /// The file the tree last scrolled to, so that it scrolls only when the active tab changes.
     followed: Option<String>,
     details: Entity<Details>,
@@ -85,6 +87,7 @@ impl Frame {
             cursor: None,
             rename: None,
             menu_open: None,
+            sidebar_hovered: false,
             followed: None,
             details,
             focus,
@@ -270,6 +273,10 @@ impl Frame {
             .map(|entry| paths::entry_name(&entry.name, entry.kind).to_owned());
         if !typed.is_empty() && current.as_deref() != Some(typed.as_str()) {
             let path = rename.path.clone();
+            let is_note = self.workspace.read(cx).kind_of(&path) == Some(Kind::Note);
+            if let Ok(Some(to)) = crate::docs::renamed_path(&path, is_note, &typed) {
+                self.cursor = Some(to);
+            }
             self.workspace.update(cx, |workspace, cx| {
                 workspace.rename_path(&path, &typed, window, cx)
             });
@@ -429,6 +436,15 @@ impl Render for Frame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.take_request(window, cx);
         self.follow_active(cx);
+        // Keys must reach the frame when the view that had the focus is gone (a note deleted or closed).
+        if window.focused(cx).is_none() {
+            let focus = self.focus.clone();
+            window.on_next_frame(move |window, cx| {
+                if window.focused(cx).is_none() {
+                    window.focus(&focus, cx);
+                }
+            });
+        }
         let view = self.active_view(window, cx);
         let prefs = &cx.global::<Otake>().prefs;
         let (sidebar_open, details_open) = (prefs.sidebar_open, prefs.right_open);
