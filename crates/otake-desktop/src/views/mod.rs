@@ -4,7 +4,9 @@ mod graph;
 mod media;
 mod note;
 mod other;
+pub mod picker;
 pub mod reader;
+pub mod setup;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyView, App, Entity, Window};

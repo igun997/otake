@@ -39,6 +39,9 @@ pub struct AppModel {
     pub current: Option<Entity<Workspace>>,
     /// Every workspace this window has shown: switching back keeps its tabs.
     shown: HashMap<String, Entity<Workspace>>,
+    /// The user asked for the list of workspaces: nothing is opened by itself
+    /// until they pick one.
+    pub list_shown: bool,
     _changes: Task<()>,
 }
 
@@ -62,6 +65,7 @@ impl AppModel {
             error: None,
             current: None,
             shown: HashMap::new(),
+            list_shown: false,
             _changes: listening,
         };
         model.reload(cx);
@@ -100,7 +104,7 @@ impl AppModel {
         self.shown.retain(|id, _| known.iter().any(|w| &w.id == id));
         if let Some(current) = &self.current {
             let id = current.read(cx).id().to_owned();
-            match known.iter().find(|w| w.id == id) {
+            match known.iter().find(|w| w.id == id && w.exists) {
                 Some(info) => {
                     let info = info.clone();
                     current.update(cx, |workspace, cx| {
@@ -113,6 +117,9 @@ impl AppModel {
                 }
                 None => self.current = None,
             }
+        }
+        if self.list_shown {
+            return;
         }
         let remembered = cx.global::<Otake>().prefs.last_workspace.clone();
         let next = remembered
@@ -131,6 +138,7 @@ impl AppModel {
             .or_insert_with(|| cx.new(|cx| Workspace::new(info, cx)))
             .clone();
         self.current = Some(workspace);
+        self.list_shown = false;
         let otake = cx.global_mut::<Otake>();
         otake.prefs.last_workspace = Some(id);
         otake.prefs.save();
@@ -167,5 +175,13 @@ impl AppModel {
             self.current = None;
         }
         self.reload(cx);
+    }
+
+    /// Show the list of workspaces instead of one: the user asked for it, or
+    /// the one on screen cannot be shown (its folder is gone).
+    pub fn show_picker(&mut self, cx: &mut Context<Self>) {
+        self.current = None;
+        self.list_shown = true;
+        cx.notify();
     }
 }
