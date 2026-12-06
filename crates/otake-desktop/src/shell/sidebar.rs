@@ -226,6 +226,7 @@ fn rename_field(
                 cx.stop_propagation();
             }
         }))
+        .on_key_down(|_: &KeyDownEvent, _, cx| cx.stop_propagation())
         .child(Input::new(&input).appearance(false).flex_1().min_w_0())
 }
 
