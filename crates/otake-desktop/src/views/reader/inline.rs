@@ -157,7 +157,13 @@ impl Reader {
                     };
                     (link, unresolved)
                 });
-                words(text)
+                // Code is one piece: its inner spaces do not split it into chips.
+                let pieces = if style.code {
+                    vec![text.replace('\n', " ")]
+                } else {
+                    words(text)
+                };
+                pieces
                     .into_iter()
                     .map(|word| self.token(&word, *style, link, pass, cx))
                     .collect()
@@ -216,7 +222,7 @@ impl Reader {
         let mut run = self.run_with(
             text.to_owned(),
             if style.code {
-                mono_style(px(13.6), px(24.))
+                mono_style(px(13.6), px(20.))
             } else {
                 TextStyleRefinement::default()
             },
@@ -226,7 +232,7 @@ impl Reader {
         if style.code {
             run = div()
                 .px(px(5.44))
-                .py(px(2.72))
+                .h(px(20.))
                 .rounded(theme::RADIUS_SM)
                 .bg(palette.bg_code_inline)
                 .child(run)
@@ -306,6 +312,13 @@ impl Reader {
     ) -> AnyElement {
         let id = pass.next_id();
         let order = pass.next_order();
+        // A selection does not paint the space at the very end of a run; the mark after
+        // it lets the selection cover the space. Copying drops the mark (see `joined`).
+        let text = if text.ends_with(' ') {
+            format!("{text}{RUN_JOIN}")
+        } else {
+            text
+        };
         // A run that goes on in the row of the one before it says so, for copying.
         let continues = pass.row_runs.as_mut().is_some_and(|runs| {
             *runs += 1;
