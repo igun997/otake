@@ -11,6 +11,7 @@ mod assets;
 mod dialogs;
 #[cfg(debug_assertions)]
 mod gallery;
+mod markdown;
 mod media;
 mod panels;
 mod paths;
