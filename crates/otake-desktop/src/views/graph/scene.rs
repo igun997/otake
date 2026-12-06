@@ -163,6 +163,9 @@ impl Layout {
     }
 }
 
+/// Graphs with more notes than this are drawn thinner while they move (see `Scene::thinned`).
+const THIN_NODES: usize = 800;
+
 pub struct Scene {
     pub nodes: Vec<NodeInfo>,
     pub links: Vec<LinkInfo>,
@@ -178,6 +181,8 @@ pub struct Scene {
     pub pointer: Pointer,
     /// Whether the first fit to the view is still to come.
     pub fit_pending: bool,
+    /// Whether the layout moved on its last step.
+    moving: bool,
 }
 
 impl Default for Scene {
@@ -194,6 +199,7 @@ impl Default for Scene {
             hovered: None,
             pointer: Pointer::Idle,
             fit_pending: true,
+            moving: false,
         }
     }
 }
@@ -415,9 +421,21 @@ impl Scene {
         self.view.scale = next;
     }
 
+    /// Whether the picture changes from one frame to the next: the layout still moves, or the pointer drags or pans.
+    fn busy(&self) -> bool {
+        self.moving || self.pointer != Pointer::Idle
+    }
+
+    /// Whether a large graph is drawn thinner: while it moves, only the links of the hovered
+    /// note and the labels that are lit are drawn. Once it rests, the whole picture comes back.
+    pub fn thinned(&self) -> bool {
+        self.busy() && self.nodes.len() > THIN_NODES
+    }
+
     /// Advances the layout by one frame. Returns whether it still moves.
     pub fn step(&mut self) -> bool {
-        self.sim.step()
+        self.moving = self.sim.step();
+        self.moving
     }
 }
 

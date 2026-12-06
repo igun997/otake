@@ -245,18 +245,18 @@ fn workspace_row(
         .next()
         .map(|c| c.to_uppercase().collect::<String>())
         .unwrap_or_default();
-    // The tile is the one of the sidebar head: 22 px, inverted.
+    // The tile is the web's workspace tile: 24 px on the tag color.
     let tile = div()
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .size(px(22.))
-        .rounded(theme::RADIUS)
-        .bg(p.text)
+        .size(px(24.))
+        .rounded(theme::RADIUS_SM)
+        .bg(p.bg_tag)
         .text_size(theme::TEXT_SMALL)
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(p.bg)
+        .text_color(p.text)
         .child(initial);
 
     let mut name_line = div().flex().items_center().gap(px(6.)).min_w_0().child(

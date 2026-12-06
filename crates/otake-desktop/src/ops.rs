@@ -430,26 +430,23 @@ impl Workspace {
                     Ok(bytes) => bytes,
                     Err(error) => return report(cx, error.message),
                 };
-                let folder = dirs::download_dir()
-                    .or_else(dirs::home_dir)
+                // Saved like a browser download: into the Downloads folder under a free name, no dialog.
+                let path = match crate::media::external::download(&name, &bytes) {
+                    Ok(path) => path,
+                    Err(error) => return report(cx, error.to_string()),
+                };
+                let saved = path
+                    .file_name()
+                    .map(|file| file.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let Ok(chosen) = cx.update(|_, cx| cx.prompt_for_new_path(&folder, Some(&name)))
-                else {
-                    return;
-                };
-                let target: PathBuf = match chosen.await {
-                    Ok(Ok(Some(target))) => target,
-                    Ok(Ok(None)) | Err(_) => return,
-                    Ok(Err(error)) => return report(cx, error.to_string()),
-                };
-                let Ok(write) = cx.update(|_, cx| {
-                    cx.background_spawn(async move { std::fs::write(&target, &bytes) })
-                }) else {
-                    return;
-                };
-                if let Err(error) = write.await {
-                    report(cx, error.to_string());
-                }
+                let _ = cx.update(|window, cx| {
+                    show_toast(
+                        window,
+                        cx,
+                        ToastKind::Ok,
+                        format!("Saved {saved} to {}.", path.display()),
+                    );
+                });
             },
         )
         .detach();

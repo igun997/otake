@@ -9,17 +9,19 @@ mod scene;
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    canvas, div, px, AsyncApp, ClickEvent, Context, DispatchPhase, Div, Entity, FontWeight,
-    HitboxBehavior, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollEvent, SharedString, Subscription, Task, WeakEntity, Window,
+    canvas, div, px, AnyWindowHandle, App, AsyncApp, ClickEvent, Context, DispatchPhase, Div,
+    Entity, FontWeight, HitboxBehavior, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Subscription, Task,
+    WeakEntity, Window,
 };
 
 use crate::shell::header::Header;
 use crate::theme::{self, ActivePalette as _};
+use crate::ui::{self, show_toast, ToastKind};
 use crate::workspace::{Changed, Target, Workspace};
 use scene::{Layout, Pointer, Scene};
 
@@ -27,19 +29,20 @@ use scene::{Layout, Pointer, Scene};
 const FRAME: Duration = Duration::from_millis(16);
 /// GPUI reports a wheel notch as three lines. A notch is worth 100 pixels, as in a browser on Windows.
 const LINE_PIXELS: f32 = 100.0 / 3.0;
+/// The buttons that press, drag and pan the canvas. Only the left one opens a note.
+const BUTTONS: [MouseButton; 3] = [MouseButton::Left, MouseButton::Right, MouseButton::Middle];
 
 pub struct GraphView {
     workspace: Entity<Workspace>,
+    /// The window the view is in: errors are toasts over it.
+    window: AnyWindowHandle,
     /// Shared with the canvas, which reads it while painting.
     scene: Rc<RefCell<Scene>>,
     loading: bool,
     /// The last load found no notes and no links.
     empty: bool,
-    /// Why the last load failed. The web UI shows this as a toast.
-    error: Option<SharedString>,
     /// Counts the loads, so that an old answer does not overwrite a newer one.
     generation: u64,
-    load_started: Instant,
     /// Whether a task is stepping the layout.
     ticking: bool,
     _ticker: Option<Task<()>>,
@@ -49,7 +52,7 @@ pub struct GraphView {
 impl GraphView {
     pub fn new(
         workspace: Entity<Workspace>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> GraphView {
         // The web reloads the graph whenever the files of the workspace change.
@@ -60,12 +63,11 @@ impl GraphView {
         });
         let mut view = GraphView {
             workspace,
+            window: window.window_handle(),
             scene: Rc::new(RefCell::new(Scene::default())),
             loading: true,
             empty: false,
-            error: None,
             generation: 0,
-            load_started: Instant::now(),
             ticking: false,
             _ticker: None,
             _changes: changes,
@@ -78,7 +80,6 @@ impl GraphView {
         self.generation += 1;
         let generation = self.generation;
         self.loading = true;
-        self.load_started = Instant::now();
         let call = {
             let workspace = self.workspace.read(cx);
             workspace.api().graph(workspace.id())
@@ -104,11 +105,10 @@ impl GraphView {
                 match laid_out {
                     Ok((empty, layout)) => {
                         this.empty = empty;
-                        this.error = None;
                         this.scene.borrow_mut().install(layout);
                         this.kick(cx);
                     }
-                    Err(message) => this.error = Some(message.into()),
+                    Err(message) => this.report(message, cx),
                 }
                 cx.notify();
             })
@@ -192,13 +192,21 @@ impl GraphView {
                             cx,
                         );
                     }),
-                    Err(error) => this.error = Some(error.message.into()),
+                    Err(error) => this.report(error.message, cx),
                 }
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Says what went wrong, as an error toast over the window the graph is in.
+    fn report(&self, message: impl Into<SharedString>, cx: &mut App) {
+        let message = message.into();
+        let _ = cx.update_window(self.window, |_, window, cx| {
+            show_toast(window, cx, ToastKind::Error, message)
+        });
     }
 
     fn on_press(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -226,9 +234,9 @@ impl GraphView {
         }
     }
 
-    fn on_release(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_release(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let opened = self.scene.borrow_mut().release();
-        if let Some(node) = opened {
+        if let (Some(node), MouseButton::Left) = (opened, event.button) {
             self.open(node, cx);
         }
         cx.notify();
@@ -325,13 +333,16 @@ impl Render for GraphView {
             .min_h_0()
             .overflow_hidden()
             .bg(palette.bg)
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_press))
             .on_mouse_move(cx.listener(Self::on_hover))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_release))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_release))
             .on_mouse_exit(cx.listener(Self::on_leave))
-            .on_scroll(cx.listener(Self::on_wheel))
-            .child(canvas);
+            .on_scroll(cx.listener(Self::on_wheel));
+        for button in BUTTONS {
+            graph = graph
+                .on_mouse_down(button, cx.listener(Self::on_press))
+                .on_mouse_up(button, cx.listener(Self::on_release))
+                .on_mouse_up_out(button, cx.listener(Self::on_release));
+        }
+        graph = graph.child(canvas);
 
         if self.loading {
             graph = graph.child(status(
@@ -339,12 +350,8 @@ impl Render for GraphView {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(paint::spinner(self.load_started, &palette))
+                    .child(ui::spinner(px(12.), palette.text_muted))
                     .child("Loading graph…"),
-            ));
-        } else if let Some(error) = &self.error {
-            graph = graph.child(status(
-                div().text_color(palette.danger).child(error.clone()),
             ));
         } else if self.empty {
             graph = graph.child(status(
