@@ -6,17 +6,16 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use gpui_kit::component::notification::Notification;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::AppContext as _;
 use gpui_kit::{
-    App, AsyncApp, AsyncWindowContext, Context, Entity, EventEmitter, SharedString, Subscription,
-    Task, WeakEntity, Window,
+    App, AsyncApp, Context, Entity, EventEmitter, SharedString, Subscription, Task, WeakEntity,
+    Window,
 };
 
 use crate::api::{Api, ApiError, ApiResult, Call, Kind, Note, SavedNote};
 use crate::app::Otake;
 use crate::paths;
+use crate::ui::{show_toast, ToastKind};
 use crate::workspace::{Target, Workspace};
 
 /// A save waits this long after the last keystroke.
@@ -673,7 +672,7 @@ impl Docs {
     }
 
     /// The open notes at `path` or below it.
-    fn under(&self, path: &str) -> Vec<Entity<Doc>> {
+    pub(crate) fn under(&self, path: &str) -> Vec<Entity<Doc>> {
         self.open
             .iter()
             .filter(|(open, _)| paths::is_within(open, path))
@@ -737,8 +736,8 @@ impl Workspace {
     }
 
     /// Renames or moves the file or folder at `path` to `typed`; a note keeps
-    /// its `.md`. Unsaved text goes to disk first, then the move happens and
-    /// the tabs and open notes follow it.
+    /// its `.md`. The move itself, with its unsaved text and its links, is
+    /// `Workspace::move_to`.
     pub fn rename_path(
         &mut self,
         path: &str,
@@ -747,57 +746,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let is_note = self.kind_of(path) == Some(Kind::Note);
-        let to = match renamed_path(path, is_note, typed) {
-            Ok(Some(to)) => to,
-            Ok(None) => return,
-            Err(message) => {
-                window.push_notification(Notification::error(message), cx);
-                return;
-            }
-        };
-        let api = self.api().clone();
-        let workspace = self.id().to_owned();
-        let open = self.docs.under(path);
-        let from = path.to_owned();
-        cx.spawn_in(
-            window,
-            async move |this: WeakEntity<Workspace>, cx: &mut AsyncWindowContext| {
-                let mut writes = Vec::new();
-                for doc in open {
-                    if let Some((text, call)) = doc.update(cx, |doc, _| doc.start_write(false)) {
-                        writes.push((doc, text, call));
-                    }
-                }
-                for (doc, text, call) in writes {
-                    let answer = call.await;
-                    doc.update(cx, |doc, cx| doc.finish_write(text, answer, cx));
-                }
-                match api.move_entry(&workspace, &from, &to).await {
-                    Ok(result) => {
-                        let _ = this.update_in(cx, |workspace, window, cx| {
-                            workspace.moved(&from, &to, cx);
-                            workspace.load_tree(cx);
-                            if result.updated_notes > 0 {
-                                let count = result.updated_notes;
-                                let plural = if count == 1 { "" } else { "s" };
-                                window.push_notification(
-                                    Notification::success(format!(
-                                        "Updated links in {count} note{plural}."
-                                    )),
-                                    cx,
-                                );
-                            }
-                        });
-                    }
-                    Err(error) => {
-                        let _ = cx.update(|window, cx| {
-                            window.push_notification(Notification::error(error.message), cx);
-                        });
-                    }
-                }
-            },
-        )
-        .detach();
+        match renamed_path(path, is_note, typed) {
+            Ok(Some(to)) => self.move_to(path, &to, window, cx),
+            Ok(None) => {}
+            Err(message) => show_toast(window, cx, ToastKind::Error, message),
+        }
     }
 
     /// A tab closed: when no other tab shows the note, it is released.

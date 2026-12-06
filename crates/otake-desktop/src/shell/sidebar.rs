@@ -2,12 +2,15 @@
 //! of the engine. Measures follow `LeftSidebar.svelte`, `FilesPanel.svelte`
 //! and `SidebarFooter.svelte` of the web UI.
 
+use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, uniform_list, ClickEvent, Context, Div, FontWeight, Hsla, SharedString, Stateful,
+    div, px, uniform_list, ClickEvent, Context, Div, Entity, ExternalPaths, FontWeight, Hsla,
+    KeyDownEvent, MouseButton, MouseDownEvent, Render, SharedString, Stateful, StyleRefinement,
     Window,
 };
 
@@ -16,9 +19,10 @@ use crate::api::Kind;
 use crate::assets::IconName;
 use crate::paths::{self, TreeRow};
 use crate::theme::{self, ActivePalette as _, Palette};
-use crate::ui;
+use crate::ui::{self, Menu, Opens};
 use crate::workspace::Workspace;
 
+use super::file_menu;
 use super::Frame;
 
 /// A sidebar row inside the 8 px gutter: 30 px high, 6 px corners.
@@ -139,9 +143,9 @@ fn head(name: &str, palette: &Palette, cx: &mut Context<Frame>) -> impl IntoElem
                 .group_hover("sidebar-head", |style| style.visible())
                 .child(
                     ui::icon_button(
-                        "hide-sidebar",
+                        "collapse-sidebar",
                         IconName::PanelLeft,
-                        "Hide sidebar",
+                        "Collapse sidebar",
                         px(24.),
                         cx,
                     )
@@ -154,15 +158,114 @@ fn head(name: &str, palette: &Palette, cx: &mut Context<Frame>) -> impl IntoElem
         )
 }
 
-fn tree_row(
-    index: usize,
-    item: &TreeRow,
-    active: bool,
+/// What the rows of the file tree draw from, taken when the frame draws.
+#[derive(Clone)]
+struct TreeState {
+    palette: Palette,
+    workspace: Entity<Workspace>,
+    active: Option<String>,
+    cursor: Option<String>,
+    focused: bool,
+    renaming: Option<(String, Entity<InputState>)>,
+    menu_row: Rc<RefCell<Option<String>>>,
+}
+
+/// The path of a row that is dragged.
+#[derive(Clone)]
+pub(super) struct DragRow(pub(super) String);
+
+/// The label that follows the pointer while a row is dragged.
+struct DragPreview(SharedString);
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = cx.palette().clone();
+        div()
+            .h(theme::ROW_H)
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .rounded(theme::RADIUS)
+            .bg(palette.bg_elev)
+            .shadow(palette.shadow())
+            .text_size(theme::TEXT_UI)
+            .text_color(palette.text)
+            .child(self.0.clone())
+    }
+}
+
+/// The look of a folder row while something is dragged over it: the accent
+/// tint and a border in the accent color.
+fn drop_style<S: 'static>(
+    palette: &Palette,
+) -> impl Fn(StyleRefinement, &S, &mut Window, &mut gpui_kit::App) -> StyleRefinement + 'static {
+    let (tint, edge) = (palette.accent_soft, palette.accent);
+    move |style, _, _, _| style.bg(tint).border_1().border_color(edge)
+}
+
+/// The field a row is renamed in: a 24 px box with an accent border.
+fn rename_field(
+    input: Entity<InputState>,
     palette: &Palette,
     cx: &mut Context<Frame>,
 ) -> impl IntoElement {
+    div()
+        .id("rename-field")
+        .flex_1()
+        .min_w_0()
+        .h(px(24.))
+        .border_1()
+        .border_color(palette.accent)
+        .rounded(theme::RADIUS_SM)
+        .bg(palette.bg_input)
+        .text_color(palette.text)
+        .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
+        .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key == "escape" {
+                this.cancel_rename(window, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .on_key_down(|_: &KeyDownEvent, _, cx| cx.stop_propagation())
+        .child(Input::new(&input).appearance(false).flex_1().min_w_0())
+}
+
+/// A 20 px button on a row, shown while the row is hovered.
+fn row_button(
+    id: impl Into<gpui_kit::ElementId>,
+    icon: IconName,
+    name: &'static str,
+    cx: &Context<Frame>,
+) -> Stateful<Div> {
+    ui::icon_button(id, icon, name, px(20.), cx).on_click(|_, _, cx| cx.stop_propagation())
+}
+
+/// A row of the file tree: its indent, its chevron, its icon, its name or
+/// its rename field, and the buttons that show when it is hovered.
+fn tree_row(
+    index: usize,
+    item: &TreeRow,
+    state: &TreeState,
+    cx: &mut Context<Frame>,
+) -> impl IntoElement {
+    let palette = &state.palette;
     let folder = item.kind == Kind::Folder;
     let path = item.path.clone();
+    let dir = if folder {
+        path.clone()
+    } else {
+        paths::dirname(&path).to_owned()
+    };
+    let selected = state.active.as_deref() == Some(path.as_str());
+    let cursor = state.focused && state.cursor.as_deref() == Some(path.as_str());
+    let renaming = state
+        .renaming
+        .as_ref()
+        .filter(|(renamed, _)| *renamed == path)
+        .map(|(_, input)| input.clone());
+    let accent = palette.accent;
+    let hover = palette.bg_hover;
+
     let chevron = if folder {
         div()
             .w(px(16.))
@@ -175,53 +278,247 @@ fn tree_row(
                 } else {
                     IconName::ChevronRight
                 },
-                px(14.),
+                px(12.),
                 palette.icon,
             ))
     } else {
         div().w(px(16.)).flex_none()
     };
-    row(("tree-row", index), palette)
+
+    let mut row = div()
+        .id(("tree-row", index))
+        .group("tree-row")
+        .h(theme::ROW_H)
+        .w_full()
+        .flex_none()
+        .flex()
+        .items_center()
         .gap(px(6.))
         .pl(px(4. + item.depth as f32 * 12.))
         .pr(px(4.))
-        .when(active, |row| {
+        .rounded(theme::RADIUS)
+        .text_size(theme::TEXT_UI)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(palette.text_sidebar)
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover))
+        .when(selected, |row| {
             row.bg(palette.bg_active).text_color(palette.text)
         })
-        .child(chevron)
-        .child(ui::icon(
-            ui::kind_icon(item.kind, item.expanded),
-            px(16.),
-            palette.icon,
-        ))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(SharedString::from(item.name.clone())),
-        )
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.workspace.update(cx, |workspace, cx| {
-                if folder {
-                    workspace.toggle_folder(&path, cx);
-                } else {
-                    workspace.open_path(&path, cx);
-                }
-            });
+        .when(cursor, |row| {
+            row.border_1().border_color(accent.opacity(0.57))
+        })
+        .on_click(cx.listener({
+            let path = path.clone();
+            move |this, _: &ClickEvent, window, cx| this.activate_row(&path, window, cx)
         }))
+        .on_mouse_down(MouseButton::Right, {
+            let menu_row = state.menu_row.clone();
+            let path = path.clone();
+            move |_: &MouseDownEvent, _, _| *menu_row.borrow_mut() = Some(path.clone())
+        })
+        .on_drop::<DragRow>({
+            let workspace = state.workspace.clone();
+            let dir = dir.clone();
+            move |drag, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.move_into(&drag.0, &dir, window, cx)
+                });
+                cx.stop_propagation();
+            }
+        })
+        .on_drop::<ExternalPaths>({
+            let workspace = state.workspace.clone();
+            let dir = dir.clone();
+            move |files, window, cx| {
+                let files = files.0.to_vec();
+                workspace.update(cx, |workspace, cx| {
+                    workspace.upload_files(files, Some(dir.clone()), window, cx)
+                });
+                cx.stop_propagation();
+            }
+        });
+    if renaming.is_none() {
+        row = row.on_drag(DragRow(path.clone()), |drag, _, _, cx| {
+            cx.new(|_| DragPreview(drag.0.clone().into()))
+        });
+    }
+    if folder {
+        row = row
+            .drag_over::<DragRow>(drop_style(palette))
+            .drag_over::<ExternalPaths>(drop_style(palette));
+    }
+
+    row = row.child(chevron).child(ui::icon(
+        ui::kind_icon(item.kind, item.expanded),
+        px(16.),
+        palette.icon,
+    ));
+    match renaming {
+        Some(input) => row.child(rename_field(input, palette, cx)),
+        None => {
+            let actions = div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .invisible()
+                .group_hover("tree-row", |style| style.visible())
+                .when(folder, |actions| {
+                    let workspace = state.workspace.clone();
+                    let dir = dir.clone();
+                    actions.child(
+                        row_button(("row-new-note", index), IconName::FilePlus, "New note", cx)
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                workspace.update(cx, |workspace, cx| {
+                                    workspace.create_note(&dir, window, cx)
+                                });
+                            }),
+                    )
+                })
+                .child({
+                    let workspace = state.workspace.clone();
+                    let path = path.clone();
+                    Menu::new(("row-more", index))
+                        .trigger(row_button(
+                            ("row-more-btn", index),
+                            IconName::Ellipsis,
+                            "More",
+                            cx,
+                        ))
+                        .items(move |window, cx| file_menu::entries(&workspace, &path, window, cx))
+                });
+            row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(SharedString::from(item.name.clone())),
+            )
+            .child(actions)
+        }
+    }
 }
 
-fn files(frame: &mut Frame, palette: &Palette, cx: &mut Context<Frame>) -> impl IntoElement {
-    let workspace = frame.workspace.read(cx);
-    let rows = Rc::new(workspace.tree_rows());
-    let active: Option<String> = workspace
-        .active()
-        .and_then(|tab| tab.path())
-        .map(str::to_owned);
+fn files(
+    frame: &mut Frame,
+    palette: &Palette,
+    window: &Window,
+    cx: &mut Context<Frame>,
+) -> impl IntoElement {
+    let workspace = frame.workspace.clone();
+    let (rows, loaded, active) = {
+        let workspace = workspace.read(cx);
+        (
+            Rc::new(workspace.tree_rows()),
+            workspace.loaded,
+            workspace
+                .active()
+                .and_then(|tab| tab.path())
+                .map(str::to_owned),
+        )
+    };
+    let cursor = frame
+        .cursor
+        .clone()
+        .filter(|cursor| rows.iter().any(|row| &row.path == cursor))
+        .or_else(|| rows.first().map(|row| row.path.clone()));
+    let state = Rc::new(TreeState {
+        palette: palette.clone(),
+        workspace: workspace.clone(),
+        active,
+        cursor,
+        focused: frame.tree_focus.is_focused(window),
+        renaming: frame
+            .rename
+            .as_ref()
+            .map(|rename| (rename.path.clone(), rename.state.clone())),
+        menu_row: frame.menu_row.clone(),
+    });
+    let message = if loaded {
+        "This workspace is empty. Create a note to start."
+    } else {
+        "Loading files…"
+    };
     let empty = rows.is_empty();
-    let palette_for_rows = palette.clone();
 
+    let list = {
+        let rows = rows.clone();
+        let state = state.clone();
+        uniform_list(
+            "tree",
+            rows.len(),
+            cx.processor(move |_: &mut Frame, range: Range<usize>, _, cx| {
+                range
+                    .map(|index| tree_row(index, &rows[index], &state, cx))
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&frame.tree_scroll)
+        .flex_1()
+        .min_h_0()
+    };
+
+    // The empty part of the tree is a target too: a drop there lands at the root.
+    let body = div()
+        .id("tree")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .px_2()
+        .pb(px(24.))
+        .track_focus(&frame.tree_focus)
+        .tab_stop(true)
+        .capture_key_down(
+            cx.listener(|this, event: &KeyDownEvent, window, cx| this.tree_key(event, window, cx)),
+        )
+        .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+            if event.button == MouseButton::Right {
+                *this.menu_row.borrow_mut() = None;
+            }
+        }))
+        .on_drop::<DragRow>({
+            let workspace = workspace.clone();
+            move |drag, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.move_into(&drag.0, "", window, cx)
+                });
+            }
+        })
+        .on_drop::<ExternalPaths>({
+            let workspace = workspace.clone();
+            move |files, window, cx| {
+                let files = files.0.to_vec();
+                workspace.update(cx, |workspace, cx| {
+                    workspace.upload_files(files, Some(String::new()), window, cx)
+                });
+            }
+        })
+        .child(list);
+
+    let menu_row = frame.menu_row.clone();
+    let tree = Menu::new("tree-menu")
+        .opens(Opens::AtPointer)
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .trigger(body)
+        .items({
+            let workspace = workspace.clone();
+            move |window, cx| {
+                let row = menu_row.borrow().clone();
+                match row {
+                    Some(path) => file_menu::entries(&workspace, &path, window, cx),
+                    None => file_menu::root_entries(&workspace),
+                }
+            }
+        });
+
+    let new_folder = workspace.clone();
+    let collapse = workspace.clone();
     div()
         .group("files")
         .flex_1()
@@ -262,24 +559,23 @@ fn files(frame: &mut Frame, palette: &Palette, cx: &mut Context<Frame>) -> impl 
                                 px(24.),
                                 cx,
                             )
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(NewFolder), cx)
+                            .on_click(move |_, window, cx| {
+                                new_folder.update(cx, |workspace, cx| {
+                                    workspace.create_folder("", window, cx)
+                                });
                             }),
                         )
                         .child(
                             ui::icon_button(
                                 "collapse-all",
                                 IconName::ChevronsDownUp,
-                                "Collapse all folders",
+                                "Collapse all",
                                 px(24.),
                                 cx,
                             )
-                            .on_click(cx.listener(
-                                |this, _: &ClickEvent, _, cx| {
-                                    this.workspace
-                                        .update(cx, |workspace, cx| workspace.collapse_all(cx));
-                                },
-                            )),
+                            .on_click(move |_, _, cx| {
+                                collapse.update(cx, |workspace, cx| workspace.collapse_all(cx));
+                            }),
                         ),
                 ),
         )
@@ -290,29 +586,10 @@ fn files(frame: &mut Frame, palette: &Palette, cx: &mut Context<Frame>) -> impl 
                     .py_2()
                     .text_size(theme::TEXT_SMALL)
                     .text_color(palette.text_muted)
-                    .child("No files yet."),
+                    .child(message),
             )
         })
-        .child(
-            uniform_list(
-                "tree",
-                rows.len(),
-                cx.processor(move |_: &mut Frame, range: Range<usize>, _, cx| {
-                    range
-                        .map(|index| {
-                            let item = &rows[index];
-                            let is_active = active.as_deref() == Some(item.path.as_str());
-                            tree_row(index, item, is_active, &palette_for_rows, cx)
-                        })
-                        .collect::<Vec<_>>()
-                }),
-            )
-            .track_scroll(&frame.tree_scroll)
-            .flex_1()
-            .min_h_0()
-            .px_2()
-            .pb(px(24.)),
-        )
+        .child(tree)
 }
 
 /// A dot in the color of a state.
@@ -462,14 +739,14 @@ fn footer(workspace: &Workspace, palette: &Palette) -> impl IntoElement {
 
 pub(super) fn render(
     frame: &mut Frame,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<Frame>,
 ) -> impl IntoElement {
     let palette = cx.palette().clone();
     let workspace_entity = frame.workspace.clone();
     let name = workspace_entity.read(cx).info.name.clone();
     let head = head(&name, &palette, cx);
-    let files = files(frame, &palette, cx);
+    let files = files(frame, &palette, window, cx);
     let workspace = workspace_entity.read(cx);
     let graph = workspace_entity.clone();
 

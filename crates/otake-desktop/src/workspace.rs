@@ -15,6 +15,13 @@ use crate::prefs::SavedTab;
 /// The key of the graph's tab. No file has this path.
 pub const GRAPH_KEY: &str = "\u{0}graph";
 
+/// A row of the file tree to show and, with `rename`, to rename in place.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TreeRequest {
+    pub path: String,
+    pub rename: bool,
+}
+
 /// What a tab shows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
@@ -100,10 +107,14 @@ pub struct Workspace {
     /// The tabs of the last run, until the first file list says which of
     /// them still exist.
     restore: Option<(Vec<SavedTab>, Option<String>)>,
-    api: Api,
+    pub(crate) api: Api,
     _changes: Task<()>,
     /// The notes open in this workspace, with their unsaved text.
     pub docs: Docs,
+    /// Whether the file list has come in at least once.
+    pub loaded: bool,
+    /// A row the file tree shows, and renames, the next time it draws.
+    pub tree_request: Option<TreeRequest>,
 }
 
 impl EventEmitter<Changed> for Workspace {}
@@ -142,6 +153,8 @@ impl Workspace {
             api,
             _changes: listening,
             docs: Docs::default(),
+            loaded: false,
+            tree_request: None,
         };
         workspace.load_settings(cx);
         workspace.load_tree(cx);
@@ -200,6 +213,7 @@ impl Workspace {
                 Ok(tree) => {
                     this.entries = tree.entries;
                     this.error = None;
+                    this.loaded = true;
                     this.info.name = tree.name;
                     this.reconcile_tabs(cx);
                 }
