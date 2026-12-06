@@ -189,19 +189,26 @@ impl RenderOnce for Header {
                 let workspace = workspace.clone();
                 let (name, tip) = (folder.name, folder.path.clone());
                 let target = folder.path;
+                let edge = ui::focus_border(&palette);
                 trail = trail
                     .child(
                         div()
                             .id(SharedString::from(format!("crumb:{tip}")))
+                            .focusable()
+                            .tab_stop(true)
                             .flex_none()
                             .max_w(px(160.))
-                            .px(px(6.))
-                            .py(px(2.))
+                            // The transparent border is the ring's place: it keeps the crumb's size.
+                            .border_1()
+                            .border_color(gpui_kit::hsla(0., 0., 0., 0.))
+                            .px(px(5.))
+                            .py(px(1.))
                             .rounded(theme::RADIUS_SM)
                             .truncate()
                             .text_color(palette.text_muted)
                             .cursor_pointer()
                             .hover(move |style| style.bg(hover).text_color(text))
+                            .focus_visible(move |style| style.border_color(edge))
                             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                             .on_click(move |_: &ClickEvent, _, cx| {
                                 reveal(&workspace, &target, cx);
@@ -273,13 +280,15 @@ impl RenderOnce for Header {
             let menu_path = path.clone();
             bar = bar.child(
                 ui::Menu::new(SharedString::from(format!("more:{path}")))
-                    .trigger(ui::icon_button(
-                        "more-button",
-                        IconName::Ellipsis,
-                        "More",
-                        px(28.),
-                        cx,
-                    ))
+                    .trigger_with(move |open, _, cx| {
+                        ui::icon_glyph_button("more-button", IconName::Ellipsis, px(28.), cx)
+                            .when(!open, |button| {
+                                button.tooltip(|window, cx| {
+                                    Tooltip::new(SharedString::from("More")).build(window, cx)
+                                })
+                            })
+                            .into_any_element()
+                    })
                     .items(move |window, cx| {
                         file_menu::entries(&workspace, &menu_path, window, cx)
                     }),

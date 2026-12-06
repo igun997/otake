@@ -178,7 +178,7 @@ fn colors(variant: ButtonVariant, p: &Palette) -> Colors {
 /// The border of a focused control: the accent at the web UI's ring opacity.
 /// It is the focus ring: GPUI paints a box shadow over a transparent box, so the
 /// outer halo of the web UI cannot be drawn without filling the control.
-pub(super) fn focus_border(p: &Palette) -> Hsla {
+pub fn focus_border(p: &Palette) -> Hsla {
     p.accent.opacity(0.57)
 }
 
@@ -202,8 +202,7 @@ impl RenderOnce for Button {
         let (hover, pressed) = (c.hover, c.pressed);
         let icon_size = if small { px(14.) } else { px(16.) };
 
-        let halo = focus
-            .is_focused(window)
+        let halo = super::focus_visible(&focus, window)
             .then(|| super::focus_halo(theme::RADIUS, &palette));
         let mut button = div()
             .id(self.id)
@@ -224,7 +223,7 @@ impl RenderOnce for Button {
             .text_size(theme::TEXT_UI)
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
-            .focus(move |style| style.border_color(focus_edge));
+            .focus_visible(move |style| style.border_color(focus_edge));
 
         if disabled {
             button = button.opacity(0.5);
@@ -234,16 +233,9 @@ impl RenderOnce for Button {
                 .tab_stop(true)
                 .hover(move |style| style.bg(hover))
                 .active(move |style| style.bg(pressed));
+            // GPUI turns Enter and Space on a focused element into a click, so the handler needs no key listener.
             if let Some(handler) = self.on_click {
-                let key_handler = handler.clone();
-                button = button
-                    .on_click(move |_, window, cx| handler(window, cx))
-                    .on_key_down(move |event, window, cx| {
-                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            cx.stop_propagation();
-                            key_handler(window, cx);
-                        }
-                    });
+                button = button.on_click(move |_, window, cx| handler(window, cx));
             }
         }
 
@@ -267,10 +259,23 @@ pub fn icon_button(
     size: Pixels,
     cx: &App,
 ) -> Stateful<Div> {
-    let palette = cx.palette();
-    let hover = palette.bg_hover;
-    let pressed = palette.bg_active;
     let name: SharedString = name.into();
+    icon_glyph_button(id, icon_name, size, cx)
+        .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+}
+
+/// An icon button without its tooltip. A control whose menu is open drops the tooltip
+/// while the menu shows, since the tooltip would cover the menu's first row.
+/// It is a tab stop: Enter and Space press it, and it shows the keyboard focus ring.
+pub fn icon_glyph_button(
+    id: impl Into<ElementId>,
+    icon_name: IconName,
+    size: Pixels,
+    cx: &App,
+) -> Stateful<Div> {
+    let palette = cx.palette();
+    let (hover, pressed) = (palette.bg_hover, palette.bg_active);
+    let edge = focus_border(palette);
     let glyph = if size >= px(28.) { px(18.) } else { px(16.) };
     div()
         .id(id)
@@ -280,9 +285,14 @@ pub fn icon_button(
         .items_center()
         .justify_center()
         .rounded(theme::RADIUS)
+        // A transparent border keeps the glyph in place when the ring shows.
+        .border_1()
+        .border_color(hsla(0., 0., 0., 0.))
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
         .active(move |style| style.bg(pressed))
-        .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+        .focusable()
+        .tab_stop(true)
+        .focus_visible(move |style| style.border_color(edge))
         .child(icon(icon_name, glyph, palette.icon))
 }
