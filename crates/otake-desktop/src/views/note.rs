@@ -6,14 +6,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    canvas, div, px, AnyElement, App, AsyncApp, ClickEvent, Context, Div, Entity, FontWeight,
-    KeyDownEvent, SharedString, Stateful, Subscription, Window,
+    canvas, div, point, px, AnyElement, App, AsyncApp, ClickEvent, Context, Div, Entity,
+    FontWeight, KeyDownEvent, ScrollHandle, SharedString, Stateful, Subscription, Window,
 };
 
 use crate::api::ApiError;
@@ -23,13 +21,19 @@ use crate::docs::{Doc, DocEvent};
 use crate::paths;
 use crate::shell::header::Header;
 use crate::theme::{self, ActivePalette as _};
-use crate::ui;
+use crate::ui::{self, ToastKind};
 use crate::views::editor::NoteEditor;
 use crate::views::reader::{Reader, ReaderEvent};
 use crate::workspace::{Changed, Workspace};
 
 /// Below this width of the page area the page margins shrink.
 const NARROW: f32 = 900.;
+
+/// How many frames a reveal waits for the reader to paint the line it wants.
+const REVEAL_FRAMES: u32 = 120;
+
+/// The scroll area of the page: the kit's scrollable keeps its handle under this key.
+const PAGE_SCROLL: &str = "note-scroll";
 
 /// The title as the user is typing it, in a field that replaces the title.
 struct Rename {
@@ -44,8 +48,10 @@ pub struct NoteView {
     editor: Option<Entity<NoteEditor>>,
     reader: Option<(Entity<Reader>, Subscription)>,
     rename: Option<Rename>,
-    /// A line to bring into view once the note is shown.
-    reveal: Option<u32>,
+    /// A line to bring into view. Shared with the paint that scrolls to it.
+    reveal: Rc<Cell<Option<u32>>>,
+    /// Frames the pending reveal has waited for the reader to paint.
+    reveal_frames: Rc<Cell<u32>>,
     /// The page area is narrower than [`NARROW`]: set while painting.
     narrow: Rc<Cell<bool>>,
     /// The editor's content height last drawn, to size the editor once it is known.
@@ -69,7 +75,8 @@ impl NoteView {
                         cx.notify();
                     }
                     Changed::Reveal { path, line } if *path == this.path => {
-                        this.reveal = Some(*line);
+                        this.reveal.set(Some(*line));
+                        this.reveal_frames.set(0);
                         cx.notify();
                     }
                     _ => {}
@@ -82,7 +89,7 @@ impl NoteView {
         });
         let failures = cx.subscribe_in(&doc, window, |_, _, event: &DocEvent, window, cx| {
             if let DocEvent::Failed(message) = event {
-                window.push_notification(Notification::error(message.clone()), cx);
+                ui::show_toast(window, cx, ToastKind::Error, message.clone());
             }
         });
         NoteView {
@@ -92,7 +99,8 @@ impl NoteView {
             editor: None,
             reader: None,
             rename: None,
-            reveal: None,
+            reveal: Rc::new(Cell::new(None)),
+            reveal_frames: Rc::new(Cell::new(0)),
             narrow: Rc::new(Cell::new(false)),
             content_height: 0.,
             _subscriptions: [changes, following, failures],
@@ -186,8 +194,11 @@ impl NoteView {
                     .update(cx, |workspace, cx| workspace.open_path(&path, cx));
             }
             ReaderEvent::Create(name) => {
-                create_linked_note(&self.workspace, name, cx);
+                let name = name.clone();
+                self.workspace
+                    .update(cx, |workspace, cx| workspace.create_linked_note(&name, cx));
             }
+            ReaderEvent::Link(target) => open_link(&self.workspace, target, &self.path, cx),
             // The tags dialog lists the notes of every tag.
             ReaderEvent::Tag(_) => window.dispatch_action(Box::new(crate::actions::OpenTags), cx),
             ReaderEvent::ToggleTask { line, checked } => {
@@ -208,6 +219,46 @@ impl NoteView {
             .when(!editing, |button| button.bg(palette.bg_active))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_editing(false, cx)));
         div().flex().gap(px(2.)).child(edit).child(read)
+    }
+
+    /// Brings the pending line into view in reading mode. It is a paint of a
+    /// sibling of the page, so that the page's scroll handle is found under the
+    /// same element path as the page's own. A line the reader has not placed
+    /// yet waits for the next frames, up to a limit.
+    fn reveal_canvas(&self, reader: Entity<Reader>) -> AnyElement {
+        let reveal = self.reveal.clone();
+        let frames = self.reveal_frames.clone();
+        canvas(
+            move |_, window, cx| {
+                let Some(line) = reveal.get() else {
+                    return;
+                };
+                let top = reader.read(cx).top_of_line(line as usize);
+                let scroll = page_scroll(window, cx);
+                let viewport = scroll.bounds();
+                match top {
+                    Some(top) if viewport.size.height > px(0.) => {
+                        let local = f32::from(top - viewport.origin.y).max(0.);
+                        let max = f32::from(scroll.max_offset().y).max(0.);
+                        scroll.set_offset(point(px(0.), px(-local.min(max))));
+                        reveal.set(None);
+                        frames.set(0);
+                    }
+                    _ if frames.get() < REVEAL_FRAMES => {
+                        frames.set(frames.get() + 1);
+                        window.refresh();
+                    }
+                    _ => {
+                        reveal.set(None);
+                        frames.set(0);
+                    }
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
     }
 }
 
@@ -294,9 +345,6 @@ impl Render for NoteView {
             if let Some(line) = self.reveal.take() {
                 editor.update(cx, |editor, cx| editor.go_to_line(line, window, cx));
             }
-        } else {
-            // Reading mode scrolls to a line once the reader can say where a line is.
-            self.reveal = None;
         }
 
         let body: AnyElement = match &self.editor {
@@ -313,6 +361,10 @@ impl Render for NoteView {
                 Some((reader, _)) => reader.clone().into_any_element(),
                 None => div().into_any_element(),
             },
+        };
+        let reveal = match &self.reader {
+            Some((reader, _)) if self.editor.is_none() => Some(self.reveal_canvas(reader.clone())),
+            _ => None,
         };
 
         let narrow = self.narrow.get();
@@ -415,10 +467,10 @@ impl Render for NoteView {
 
         let page_height = f32::from(viewport.height);
         let page = div()
-            .id("note-scroll")
             .flex_1()
             .min_h_0()
             .overflow_y_scrollbar()
+            .id(PAGE_SCROLL)
             .child(
                 div()
                     .mx_auto()
@@ -464,6 +516,7 @@ impl Render for NoteView {
                     .flex()
                     .flex_col()
                     .child(measure)
+                    .when_some(reveal, |column, reveal| column.child(reveal))
                     .child(page),
             )
             .into_any_element()
@@ -482,8 +535,7 @@ impl NoteView {
             .text_size(theme::TEXT_TITLE)
             .font_weight(FontWeight::BOLD)
             .line_height(gpui_kit::relative(1.2))
-            .mb(px(16.))
-            .overflow_hidden();
+            .mb(px(16.));
         if let Some(rename) = &self.rename {
             return row
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
@@ -522,6 +574,15 @@ impl NoteView {
         )
         .into_any_element()
     }
+}
+
+/// The scroll handle of the page. The kit's scrollable keeps it under the page's
+/// id, in the element path of the page; this must be asked from that same place.
+fn page_scroll(window: &mut Window, cx: &mut App) -> ScrollHandle {
+    window
+        .use_keyed_state(PAGE_SCROLL, cx, |_, _| ScrollHandle::default())
+        .read(cx)
+        .clone()
 }
 
 /// A button on a banner: 32 px, a hairline border, danger in red.
@@ -593,7 +654,7 @@ pub fn open_link(workspace: &Entity<Workspace>, target: &str, from: &str, cx: &m
                     workspace.update(cx, |workspace, cx| workspace.open_path(&target, cx));
                 }
                 None => {
-                    create_note(&workspace, &api, &id, &base, cx).await;
+                    workspace.update(cx, |workspace, cx| workspace.create_linked_note(&base, cx));
                     return;
                 }
             }
@@ -614,64 +675,17 @@ pub fn open_link(workspace: &Entity<Workspace>, target: &str, from: &str, cx: &m
                         workspace
                             .update(cx, |workspace, cx| workspace.reveal_line(&path, line, cx));
                     }
-                    None => notify(cx, format!("No heading “{heading}” in this note."), false),
+                    None => toast(
+                        cx,
+                        ToastKind::Info,
+                        format!("No heading “{heading}” in this note."),
+                    ),
                 }
             }
             Err(error) => report(cx, &error),
         }
     })
     .detach();
-}
-
-/// A wikilink the reader found to a note that does not exist: it is created
-/// at the workspace root, unless it has appeared meanwhile.
-fn create_linked_note(workspace: &Entity<Workspace>, target: &str, cx: &mut App) {
-    let base = target.split('#').next().unwrap_or("").trim().to_owned();
-    if base.is_empty() {
-        return;
-    }
-    let (api, id) = {
-        let workspace = workspace.read(cx);
-        (workspace.api().clone(), workspace.id().to_owned())
-    };
-    let workspace = workspace.clone();
-    cx.spawn(async move |cx: &mut AsyncApp| {
-        create_note(&workspace, &api, &id, &base, cx).await;
-    })
-    .detach();
-}
-
-/// Creates the note for a link target (`.md` added when missing) and opens
-/// it with its text ready for typing. An existing file is opened instead.
-async fn create_note(
-    workspace: &Entity<Workspace>,
-    api: &crate::api::Api,
-    id: &str,
-    base: &str,
-    cx: &mut AsyncApp,
-) {
-    let path = if base.to_lowercase().ends_with(".md") {
-        base.to_owned()
-    } else {
-        format!("{base}.md")
-    };
-    let exists = workspace.read_with(cx, |workspace, _| workspace.entry(&path).is_some());
-    if exists {
-        let target = path.clone();
-        workspace.update(cx, |workspace, cx| workspace.open_path(&target, cx));
-        return;
-    }
-    match api.create_note(id, &path, Some("")).await {
-        Ok(_) => {
-            let target = path.clone();
-            workspace.update(cx, |workspace, cx| {
-                workspace.open_new_note(&target, false, cx);
-                workspace.reveal(&target, cx);
-                workspace.load_tree(cx);
-            });
-        }
-        Err(error) => report(cx, &error),
-    }
 }
 
 /// `Note#Heading` gives `Note` and `Heading`.
@@ -691,21 +705,17 @@ fn heading_key(text: &str) -> String {
 }
 
 fn report(cx: &mut AsyncApp, error: &ApiError) {
-    notify(cx, error.message.clone(), true);
+    toast(cx, ToastKind::Error, error.message.clone());
 }
 
-fn notify(cx: &mut AsyncApp, message: String, failed: bool) {
+/// Shows a toast in the window that is active, if any.
+fn toast(cx: &mut AsyncApp, kind: ToastKind, message: String) {
     cx.update(|cx| {
         let Some(handle) = cx.active_window() else {
             return;
         };
         let _ = handle.update(cx, |_, window, cx| {
-            let note = if failed {
-                Notification::error(message)
-            } else {
-                Notification::success(message)
-            };
-            window.push_notification(note, cx);
+            ui::show_toast(window, cx, kind, message)
         });
     });
 }

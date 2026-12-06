@@ -20,6 +20,7 @@ pub fn parse(content: &str) -> Note {
         return Note {
             properties: split.properties,
             blocks: vec![Block::Paragraph(vec![Inline::plain(split.body)])],
+            starts: vec![split.body_line],
         };
     };
     let children: &[Node] = match &root {
@@ -27,10 +28,21 @@ pub fn parse(content: &str) -> Note {
         _ => &[],
     };
     let mut walk = Walk::new(split.body_line, children);
-    let blocks = walk.blocks(children);
+    let mut blocks = Vec::with_capacity(children.len());
+    let mut starts = Vec::with_capacity(children.len());
+    for node in children {
+        if let Some(block) = walk.block(node) {
+            let line = node
+                .position()
+                .map_or(0, |at| walk.line(Some(at.start.line)));
+            starts.push(line);
+            blocks.push(block);
+        }
+    }
     Note {
         properties: split.properties,
         blocks,
+        starts,
     }
 }
 
@@ -48,7 +60,6 @@ fn options() -> ParseOptions {
 struct Walk {
     body_line: usize,
     definitions: HashMap<String, String>,
-    headings: usize,
 }
 
 impl Walk {
@@ -65,7 +76,6 @@ impl Walk {
         Walk {
             body_line,
             definitions,
-            headings: 0,
         }
     }
 
@@ -82,13 +92,10 @@ impl Walk {
         Some(match node {
             Node::Heading(heading) => {
                 let text = self.inlines(&heading.children);
-                let index = self.headings;
-                self.headings += 1;
                 Block::Heading {
                     level: heading.depth,
                     plain: super::plain_text(&text),
                     text,
-                    index,
                     hidden: false,
                 }
             }
@@ -316,6 +323,7 @@ fn image_piece(url: &str, alt: &str) -> Inline {
         }
     } else {
         Inline::RemoteImage {
+            src: url.to_owned(),
             alt: alt.to_owned(),
         }
     }

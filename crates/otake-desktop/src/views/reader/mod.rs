@@ -18,14 +18,14 @@ use gpui_kit::base::TextSelectionHandle;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     canvas, div, App, AsyncApp, Context, Entity, EventEmitter, Image, ImageFormat, Pixels,
-    SharedString, WeakEntity, Window,
+    SharedString, Subscription, WeakEntity, Window,
 };
 
-use crate::api::{Api, Resolved};
+use crate::api::{Api, Call, Kind, Resolved};
 use crate::markdown::{self, Block, Inline, Link, Note};
 use crate::theme::{self, ActivePalette as _, Palette};
 use crate::workspace::Workspace;
-use blocks::Flow;
+use blocks::{stack, Flow};
 
 /// What the workspace says each link target is, as the resolve call answers.
 type Resolutions = BTreeMap<String, Option<Resolved>>;
@@ -47,15 +47,11 @@ struct Loaded {
 /// Where the blocks of the note sit on the page, from the last paint.
 #[derive(Default)]
 struct Layout {
-    origin: Option<Pixels>,
-    headings: HashMap<usize, Pixels>,
-}
-
-impl Layout {
-    fn clear(&mut self) {
-        self.origin = None;
-        self.headings.clear();
-    }
+    /// The top of each top-level block, by its index in the note. Positions
+    /// are as if the page were not scrolled, so that the host can scroll to them.
+    blocks: HashMap<usize, Pixels>,
+    /// The width of the body, in px: diagrams fit it. Kept across paints.
+    width: f32,
 }
 
 /// What the reader tells its host.
@@ -66,6 +62,9 @@ pub enum ReaderEvent {
     /// A link to a note that does not exist yet was followed: the name it
     /// was written with.
     Create(String),
+    /// A link to a heading of a note (`Note#Heading` or `#Heading`), as it is
+    /// written. The host finds the note and the heading.
+    Link(String),
     /// A `#tag` was clicked: its name, without the `#`.
     Tag(String),
     /// A task box was clicked: the line of the source it is on (from 0)
@@ -85,6 +84,9 @@ pub struct Reader {
     images: HashMap<String, Slot<Arc<Image>>>,
     notes: HashMap<String, Slot<Rc<Loaded>>>,
     diagrams: HashMap<u64, Slot<diagram::Diagram>>,
+    media: HashMap<String, embed::Media>,
+    /// Keeps the players of the media in view redrawn while they play.
+    watching: Vec<Subscription>,
     selection: TextSelectionHandle,
     layout: Rc<RefCell<Layout>>,
     /// Counts the notes shown, so that a resolve answer for an older note is dropped.
@@ -94,8 +96,9 @@ pub struct Reader {
 impl EventEmitter<ReaderEvent> for Reader {}
 
 /// What one paint needs: the palette, the selection document the text joins,
-/// the link targets in scope (the note's, or an embedded note's), and the
-/// counters that keep element ids and reading order unique.
+/// the link targets in scope (the note's, or an embedded note's), the width of
+/// the page and the window's height, and the counters that keep element ids
+/// and reading order unique.
 pub(super) struct Pass {
     palette: Palette,
     selection: TextSelectionHandle,
@@ -104,6 +107,10 @@ pub(super) struct Pass {
     depth: u8,
     /// Inside a task that is done: its text is struck through and muted.
     done: bool,
+    /// The width of the page's body, in px, from the last paint (0 before the first).
+    width: f32,
+    /// The height of the window, in px.
+    view_height: f32,
     order: u64,
     ids: u64,
 }
@@ -137,6 +144,8 @@ impl Reader {
             images: HashMap::new(),
             notes: HashMap::new(),
             diagrams: HashMap::new(),
+            media: HashMap::new(),
+            watching: Vec::new(),
             selection: TextSelectionHandle::new(String::new(), cx),
             layout: Rc::new(RefCell::new(Layout::default())),
             generation: 0,
@@ -161,14 +170,12 @@ impl Reader {
         cx.notify();
     }
 
-    /// The top of the `index`-th heading (from 0, in the order of the note's
-    /// headings) relative to the top of this view, from the last paint. None
-    /// when the heading is not shown (the title) or the view was not painted.
-    #[allow(dead_code)] // The note host scrolls to outline headings with it.
-    pub fn heading_top(&self, index: usize) -> Option<Pixels> {
-        let layout = self.layout.borrow();
-        let top = *layout.headings.get(&index)?;
-        Some(top - layout.origin?)
+    /// The top of the block that holds source line `line` (from 0), as the
+    /// page places it when it is not scrolled. None when that block has not
+    /// been painted yet, or the line is in the front matter.
+    pub fn top_of_line(&self, line: usize) -> Option<Pixels> {
+        let index = markdown::block_at_line(&self.note.starts, line)?;
+        self.layout.borrow().blocks.get(&index).copied()
     }
 
     /// Asks the workspace what every link of the note points at.
@@ -209,7 +216,7 @@ impl Reader {
     }
 
     /// Starts the fetches that the blocks on screen need: pictures, embedded
-    /// notes and diagrams. Each one is asked for once.
+    /// notes, media and diagrams. Each one is asked for once.
     fn request_assets(&mut self, cx: &mut Context<Self>) {
         let note = self.note.clone();
         let resolved = self.resolved.clone();
@@ -236,16 +243,23 @@ impl Reader {
     ) {
         let mut images = Vec::new();
         let mut notes = Vec::new();
-        markdown::each_inline(blocks, &mut |inline| {
-            if let Inline::Embed { target, .. } = inline {
+        let mut media = Vec::new();
+        let mut remote = Vec::new();
+        markdown::each_inline(blocks, &mut |inline| match inline {
+            Inline::Embed { target, .. } => {
                 if let Some(Some(hit)) = resolved.get(target) {
                     match hit.kind {
-                        crate::api::Kind::Image => images.push(hit.path.clone()),
-                        crate::api::Kind::Note if depth == 0 => notes.push(hit.path.clone()),
+                        Kind::Image => images.push(hit.path.clone()),
+                        Kind::Note if depth == 0 => notes.push(hit.path.clone()),
+                        Kind::Audio | Kind::Video | Kind::Pdf => {
+                            media.push((hit.path.clone(), hit.kind))
+                        }
                         _ => {}
                     }
                 }
             }
+            Inline::RemoteImage { src, .. } => remote.push(src.clone()),
+            _ => {}
         });
         let diagrams: Vec<String> = {
             let mut found = Vec::new();
@@ -255,8 +269,14 @@ impl Reader {
         for path in images {
             self.request_image(&path, cx);
         }
+        for src in remote {
+            self.request_remote(&src, cx);
+        }
         for path in notes {
             self.request_note(&path, cx);
+        }
+        for (path, kind) in media {
+            self.request_media(&path, kind, cx);
         }
         for source in diagrams {
             self.request_diagram(&source, cx);
@@ -277,15 +297,46 @@ impl Reader {
         self.images.insert(path.to_owned(), Slot::Loading);
         let workspace = self.workspace.read(cx);
         let call = workspace.api().raw(workspace.id(), path);
-        let path = path.to_owned();
+        self.load_picture(path.to_owned(), Some(format), call, cx);
+    }
+
+    /// A picture on the web, from its address: only http and https are read.
+    fn request_remote(&mut self, url: &str, cx: &mut Context<Self>) {
+        if self.images.contains_key(url) {
+            return;
+        }
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            self.images.insert(
+                url.to_owned(),
+                Slot::Failed("Only web addresses can be shown.".into()),
+            );
+            return;
+        }
+        self.images.insert(url.to_owned(), Slot::Loading);
+        let call = self.api(cx).fetch_url(url);
+        self.load_picture(url.to_owned(), image_format(url), call, cx);
+    }
+
+    /// Stores the picture a call brings. The bytes say what they are; the
+    /// address only decides when they say nothing.
+    fn load_picture(
+        &mut self,
+        key: String,
+        format: Option<ImageFormat>,
+        call: Call<Vec<u8>>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let answer = call.await;
             this.update(cx, |this, cx| {
                 let slot = match answer {
-                    Ok(bytes) => Slot::Ready(Arc::new(Image::from_bytes(format, bytes))),
+                    Ok(bytes) => match sniff(&bytes).or(format) {
+                        Some(format) => Slot::Ready(Arc::new(Image::from_bytes(format, bytes))),
+                        None => Slot::Failed("This picture type is not supported.".into()),
+                    },
                     Err(error) => Slot::Failed(error.message),
                 };
-                this.images.insert(path, slot);
+                this.images.insert(key, slot);
                 cx.notify();
             })
             .ok();
@@ -344,16 +395,22 @@ impl Reader {
             resolved: self.resolved.clone(),
             depth: 0,
             done: false,
+            width: self.layout.borrow().width,
+            view_height: 0.,
             order: 0,
             ids: 0,
         }
     }
 
-    /// Follows a link of the text: a note opens (or is created), a web address
-    /// goes to the browser, a tag is passed to the host.
+    /// Follows a link of the text: a note opens (or is created), a heading
+    /// goes to the host, a web address goes to the browser, a tag is passed on.
     fn follow(&mut self, link: &Link, resolved: &Resolutions, cx: &mut Context<Self>) {
         match link {
             Link::Note(target) => {
+                if target.contains('#') {
+                    cx.emit(ReaderEvent::Link(target.clone()));
+                    return;
+                }
                 let base = markdown::link_base(target);
                 if base.is_empty() {
                     return;
@@ -370,13 +427,15 @@ impl Reader {
 }
 
 impl Render for Reader {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.request_assets(cx);
-        self.layout.borrow_mut().clear();
+        self.layout.borrow_mut().blocks.clear();
         let mut pass = self.pass(cx);
+        pass.view_height = f32::from(window.viewport_size().height);
         let palette = pass.palette.clone();
         let note = self.note.clone();
         let layout = self.layout.clone();
+        let measure = self.layout.clone();
         let mut page = div()
             .relative()
             .w_full()
@@ -385,7 +444,9 @@ impl Render for Reader {
             .text_color(palette.text)
             .child(
                 canvas(
-                    move |bounds, _, _| layout.borrow_mut().origin = Some(bounds.origin.y),
+                    move |bounds, _, _| {
+                        measure.borrow_mut().width = f32::from(bounds.size.width);
+                    },
                     |_, _, _, _| {},
                 )
                 .absolute()
@@ -397,11 +458,42 @@ impl Render for Reader {
         if let Some(properties) = &note.properties {
             page = page.child(self.properties(properties, &mut pass, cx));
         }
-        page.child(self.blocks(&note.blocks, &mut pass, cx, Flow::default()))
+        let mut parts = Vec::with_capacity(note.blocks.len());
+        for (index, block) in note.blocks.iter().enumerate() {
+            if let Some((gap, element)) = self.block(block, &mut pass, cx, Flow::default()) {
+                parts.push((gap, track(index, element, layout.clone())));
+            }
+        }
+        page.child(stack(parts, false))
     }
 }
 
+/// Records where a top-level block is painted, so that the host can scroll to it.
+fn track(
+    index: usize,
+    element: gpui_kit::AnyElement,
+    layout: Rc<RefCell<Layout>>,
+) -> gpui_kit::AnyElement {
+    div()
+        .relative()
+        .w_full()
+        .child(
+            canvas(
+                move |bounds, window, _| {
+                    let top = bounds.origin.y - window.element_offset().y;
+                    layout.borrow_mut().blocks.insert(index, top);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
+        .child(element)
+        .into_any_element()
+}
+
 fn image_format(path: &str) -> Option<ImageFormat> {
+    let path = path.split(['?', '#']).next().unwrap_or(path);
     let extension = path.rsplit('.').next()?.to_ascii_lowercase();
     Some(match extension.as_str() {
         "png" => ImageFormat::Png,
@@ -414,4 +506,41 @@ fn image_format(path: &str) -> Option<ImageFormat> {
         "ico" => ImageFormat::Ico,
         _ => return None,
     })
+}
+
+/// The format of a picture by its first bytes, for an address that does not
+/// say what it is.
+fn sniff(bytes: &[u8]) -> Option<ImageFormat> {
+    Some(match bytes {
+        [0x89, b'P', b'N', b'G', ..] => ImageFormat::Png,
+        [0xFF, 0xD8, 0xFF, ..] => ImageFormat::Jpeg,
+        [b'G', b'I', b'F', b'8', ..] => ImageFormat::Gif,
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => ImageFormat::Webp,
+        [b'B', b'M', ..] => ImageFormat::Bmp,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_is_read_by_its_bytes_before_its_name() {
+        assert_eq!(
+            sniff(&[0x89, b'P', b'N', b'G', 0, 0]),
+            Some(ImageFormat::Png)
+        );
+        assert_eq!(sniff(&[0xFF, 0xD8, 0xFF, 0xE0]), Some(ImageFormat::Jpeg));
+        assert_eq!(sniff(b"<svg>"), None);
+    }
+
+    #[test]
+    fn a_picture_address_keeps_its_format_before_the_query() {
+        assert_eq!(
+            image_format("https://example.com/a.webp?size=2"),
+            Some(ImageFormat::Webp)
+        );
+        assert_eq!(image_format("https://example.com/page"), None);
+    }
 }

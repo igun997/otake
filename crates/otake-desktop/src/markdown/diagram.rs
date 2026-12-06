@@ -25,11 +25,12 @@ pub struct Colors {
     pub font: String,
 }
 
-/// A diagram drawn: its SVG document, and the width it is drawn at when it has
-/// room, in px (0 when the SVG does not say).
+/// A diagram drawn: its SVG document, and the size its viewBox gives, in px
+/// (0 when the SVG does not say).
 pub struct Drawing {
     pub svg: String,
     pub width: f32,
+    pub height: f32,
 }
 
 /// Draws the diagram of `source`. The error is the renderer's message for
@@ -49,8 +50,8 @@ pub fn render(source: &str, colors: &Colors) -> Result<Drawing, String> {
     options.theme = theme;
     let svg = mermaid_rs_renderer::render_with_options(&unquote_edge_labels(source), options)
         .map_err(|error| error.to_string())?;
-    let width = natural_width(&svg).unwrap_or(0.);
-    Ok(Drawing { svg, width })
+    let (width, height) = natural_size(&svg).unwrap_or((0., 0.));
+    Ok(Drawing { svg, width, height })
 }
 
 /// Mermaid reads `|"text"|` as the label `text`; the renderer would draw the
@@ -59,15 +60,18 @@ fn unquote_edge_labels(source: &str) -> String {
     source.replace("|\"", "|").replace("\"|", "|")
 }
 
-/// The width of the drawing: the third number of its `viewBox`.
-fn natural_width(svg: &str) -> Option<f32> {
+/// The size of the drawing: the third and fourth numbers of its `viewBox`.
+fn natural_size(svg: &str) -> Option<(f32, f32)> {
     let start = svg.find("viewBox=\"")? + "viewBox=\"".len();
     let end = svg[start..].find('"')?;
     let values: Vec<f32> = svg[start..start + end]
         .split(|c: char| c.is_whitespace() || c == ',')
         .filter_map(|part| part.parse().ok())
         .collect();
-    values.get(2).copied()
+    match values.as_slice() {
+        [_, _, width, height, ..] => Some((*width, *height)),
+        _ => None,
+    }
 }
 
 /// The web's `themeVariables`, on the renderer's theme.
@@ -183,11 +187,11 @@ mod tests {
     }
 
     #[test]
-    fn the_width_is_read_from_the_view_box() {
+    fn the_size_is_read_from_the_view_box() {
         assert_eq!(
-            natural_width("<svg viewBox=\"0 0 640.5 120\" width=\"1\">"),
-            Some(640.5)
+            natural_size("<svg viewBox=\"0 0 640.5 120\" width=\"1\">"),
+            Some((640.5, 120.))
         );
-        assert_eq!(natural_width("<svg>"), None);
+        assert_eq!(natural_size("<svg>"), None);
     }
 }

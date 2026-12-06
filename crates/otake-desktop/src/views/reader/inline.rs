@@ -76,19 +76,25 @@ impl Reader {
     ) -> AnyElement {
         let embeds = inlines
             .iter()
-            .any(|inline| matches!(inline, Inline::Embed { .. }));
+            .any(|inline| matches!(inline, Inline::Embed { .. } | Inline::RemoteImage { .. }));
         if !embeds {
             return self.flow(inlines, pass, cx);
         }
         let mut column = div().flex().flex_col().w_full();
         let mut start = 0;
         for (index, inline) in inlines.iter().enumerate() {
-            if let Inline::Embed { target, alias, alt } = inline {
+            let block = match inline {
+                Inline::Embed { target, alias, alt } => {
+                    Some(self.embed(target, alias.as_deref(), alt.as_deref(), pass, cx))
+                }
+                Inline::RemoteImage { src, alt } => Some(self.picture(src, None, alt, pass)),
+                _ => None,
+            };
+            if let Some(block) = block {
                 if start < index {
                     column = column.child(self.flow(&inlines[start..index], pass, cx));
                 }
-                column =
-                    column.child(self.embed(target, alias.as_deref(), alt.as_deref(), pass, cx));
+                column = column.child(block);
                 start = index + 1;
             }
         }
@@ -168,9 +174,6 @@ impl Reader {
                 )]
             }
             Inline::Tag(name) => vec![self.tag(name, pass, cx)],
-            Inline::RemoteImage { alt } if !alt.is_empty() => {
-                vec![self.token(alt, Style::default(), None, pass, cx)]
-            }
             Inline::Break => vec![div().w_full().h(px(0.)).into_any_element()],
             Inline::RemoteImage { .. } | Inline::Embed { .. } => Vec::new(),
         }
