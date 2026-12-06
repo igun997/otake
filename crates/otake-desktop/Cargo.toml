@@ -13,6 +13,7 @@ name = "otake-desktop"
 path = "src/main.rs"
 
 [dependencies]
+chrono.workspace = true
 gpui-kit = "0.12.0"
 markdown = "1.0.0"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
