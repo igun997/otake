@@ -13,6 +13,7 @@ name = "otake-desktop"
 path = "src/main.rs"
 
 [dependencies]
+chrono.workspace = true
 gpui-kit = "0.12.0"
 otake.workspace = true
 reqwest.workspace = true
