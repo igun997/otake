@@ -8,6 +8,7 @@
 
 pub mod clock;
 pub mod decode;
+pub mod download;
 pub mod external;
 pub mod format;
 pub mod output;

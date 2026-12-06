@@ -545,7 +545,7 @@ impl AiPanel {
                             this.cancel_rename(cx);
                         }
                     }))
-                    .child(TextField::new(&rename.input))
+                    .child(TextField::new(&rename.input).height(px(28.)))
                     .into_any_element(),
                 _ => {
                     let id = speaker.id.clone();

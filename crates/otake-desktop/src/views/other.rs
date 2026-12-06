@@ -1,12 +1,13 @@
 //! A file Otake has no view for: its name, its size, and a way to get it.
 //! Follows `OtherView.svelte`: the empty state with a download button. The
-//! download asks where to save the file, then writes it as it arrives.
+//! download asks where to save the file, or saves it to Downloads where no
+//! dialog can open.
 
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, AsyncApp, Context, Entity, FontWeight, SharedString, WeakEntity, Window};
+use gpui_kit::{div, px, Context, Entity, FontWeight, SharedString, WeakEntity, Window};
 
 use crate::assets::IconName;
-use crate::media::external;
+use crate::media::download;
 use crate::media::format::format_bytes;
 use crate::paths;
 use crate::shell::header::Header;
@@ -39,31 +40,18 @@ impl OtherView {
 
     /// Ask where to save the file, then write it there as it arrives. A
     /// cancelled dialog saves nothing and leaves the last note as it was.
-    fn download(&mut self, cx: &mut Context<Self>) {
+    fn download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.downloading {
             return;
         }
-        let name = paths::basename(&self.path).to_owned();
-        let picked = cx.prompt_for_new_path(&external::downloads_dir(), Some(&name));
-        let workspace = self.workspace.read(cx);
-        let api = workspace.api().clone();
-        let (id, path) = (workspace.id().to_owned(), self.path.clone());
         self.downloading = true;
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let outcome: Option<Result<String, String>> = match picked.await {
-                Ok(Ok(Some(chosen))) => {
-                    Some(match api.save_raw(&id, &path, chosen.clone()).await {
-                        Ok(_) => Ok(chosen.display().to_string()),
-                        Err(e) => Err(e.message),
-                    })
-                }
-                Ok(Ok(None)) | Err(_) => None,
-                Ok(Err(e)) => Some(Err(format!("The save dialog could not be opened: {e}"))),
-            };
+        let task = download::save(&self.workspace, &self.path, window, cx);
+        cx.spawn_in(window, async move |this: WeakEntity<Self>, cx| {
+            let outcome = task.await;
             this.update(cx, |this, cx| {
                 this.downloading = false;
-                if outcome.is_some() {
-                    this.saved = outcome;
+                if let Some(outcome) = outcome {
+                    this.saved = Some(outcome.map(|path| path.display().to_string()));
                 }
                 cx.notify();
             })
@@ -105,8 +93,8 @@ impl Render for OtherView {
             .primary()
             .busy(self.downloading)
             .disabled(self.downloading)
-            .on_click(move |_, cx| {
-                view.update(cx, |this, cx| this.download(cx)).ok();
+            .on_click(move |window, cx| {
+                view.update(cx, |this, cx| this.download(window, cx)).ok();
             });
 
         let mut empty = div()

@@ -408,8 +408,17 @@ impl PdfPages {
     /// The pages in a column, each as its picture or, until it is drawn, as
     /// a blank of the same size.
     fn pages_column(&self, sizes: &[(f32, f32)], palette: &Palette) -> Stateful<gpui_kit::Div> {
-        let mut column = div().flex().flex_col().gap(px(PAGE_GAP)).py(px(PAGE_GAP));
-        let view_width = f32::from(self.scroll.bounds().size.width);
+        // The column is as wide as the widest page, or the view when that is wider: a page
+        // wider than the view scrolls sideways in its own stage and never runs under the panel.
+        let widest = sizes.iter().map(|(width, _)| *width).fold(0.0, f32::max);
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(PAGE_GAP))
+            .py(px(PAGE_GAP))
+            .min_w_full()
+            .w(px(widest));
         for (index, (width, height)) in sizes.iter().enumerate() {
             // A sheet of paper, drawn as a blank until its picture comes.
             let mut sheet = div()
@@ -418,8 +427,7 @@ impl PdfPages {
                 .flex_none()
                 .overflow_hidden()
                 .bg(palette.bg_elev)
-                .shadow(palette.shadow())
-                .ml(px(((view_width - *width) / 2.0).max(0.0)));
+                .shadow(palette.shadow());
             if let Some(picture) = self.images.get(&index) {
                 sheet = sheet.child(img(picture.clone()).size_full());
             }
