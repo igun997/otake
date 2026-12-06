@@ -42,6 +42,8 @@ pub struct MediaView {
     /// Where the scrub bar and the volume bar are on screen, for clicks.
     scrub_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     volume_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The image stage's size, measured at each layout.
+    stage_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     drag: Drag,
     _subscriptions: Vec<Subscription>,
 }
@@ -104,6 +106,7 @@ impl MediaView {
             focus: cx.focus_handle(),
             scrub_bounds: Rc::new(Cell::new(None)),
             volume_bounds: Rc::new(Cell::new(None)),
+            stage_bounds: Rc::new(Cell::new(None)),
             drag: Drag::None,
             _subscriptions: vec![changes],
         };
@@ -356,14 +359,21 @@ impl Render for MediaView {
 impl MediaView {
     fn render_image(&self, image: Arc<Image>, cx: &mut Context<Self>) -> Div {
         let palette = cx.palette().clone();
+        let natural = picture_size(&image);
         let picture = img(image).object_fit(ObjectFit::Contain);
-        // Fitted, the picture fills the stage and is letterboxed by its own
-        // ratio; at its own size it is centred while it fits, and an oversized
-        // one starts at the edge, where the stage scrolls to the rest.
-        let picture = if self.fit {
-            picture.size_full().min_w_0().min_h_0()
-        } else {
-            picture.m_auto()
+        // Fitted, the picture takes the largest size with its own ratio that
+        // fits the measured stage, so it is never stretched. Until the stage is
+        // measured it fills the stage. At its own size it is centred while it
+        // fits, and an oversized one starts at the edge, where the stage scrolls.
+        let picture = match (self.fit, natural, self.stage_bounds.get()) {
+            (true, Some(natural), Some(bounds)) => {
+                let width = f32::from(bounds.size.width) - 2. * STAGE_PAD;
+                let height = f32::from(bounds.size.height) - 2. * STAGE_PAD;
+                let (w, h) = fitted_size(natural, width, height);
+                picture.flex_none().w(px(w)).h(px(h))
+            }
+            (true, _, _) => picture.size_full(),
+            (false, _, _) => picture.m_auto(),
         };
         let label = if self.fit {
             "Actual size"
@@ -371,6 +381,7 @@ impl MediaView {
             "Fit to view"
         };
         let view = cx.entity().downgrade();
+        let stage_bounds = self.stage_bounds.clone();
         div()
             .flex_1()
             .min_h_0()
@@ -379,11 +390,26 @@ impl MediaView {
             .child(
                 div()
                     .id("image-stage")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .p(px(16.))
+                    .p(px(STAGE_PAD))
                     .flex()
                     .overflow_scrollbar()
+                    .when(self.fit, |stage| stage.items_center().justify_center())
+                    .child(
+                        canvas(
+                            move |now, window, _| {
+                                if stage_bounds.get() != Some(now) {
+                                    stage_bounds.set(Some(now));
+                                    window.refresh();
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
                     .child(picture),
             )
             .child(
@@ -494,14 +520,17 @@ impl MediaView {
         };
 
         let play = ui::icon_button(
-            "play-pause",
+            if playing {
+                "pause-button"
+            } else {
+                "play-button"
+            },
             if playing {
                 IconName::Pause
             } else {
                 IconName::Play
             },
-            // One label for both states: the control keeps its tooltip while it plays.
-            "Play",
+            if playing { "Pause" } else { "Play" },
             px(28.),
             cx,
         )
@@ -655,6 +684,24 @@ fn image_format(path: &str) -> Option<ImageFormat> {
         "ico" => ImageFormat::Ico,
         _ => return None,
     })
+}
+
+/// Inner padding of the image stage, in pixels.
+const STAGE_PAD: f32 = 16.;
+
+/// The natural size of a picture, read from its header alone.
+fn picture_size(image: &Image) -> Option<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(image.bytes()))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+}
+
+/// The largest size with the picture's ratio that fits `width` by `height`.
+fn fitted_size((w, h): (u32, u32), width: f32, height: f32) -> (f32, f32) {
+    let scale = (width / w as f32).min(height / h as f32).max(0.0);
+    (w as f32 * scale, h as f32 * scale)
 }
 
 /// Where `x` is across `bounds`: 0 at the left edge, 1 at the right.

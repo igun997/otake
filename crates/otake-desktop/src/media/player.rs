@@ -55,6 +55,8 @@ pub struct Player {
     /// The wall clock, for a file without sound.
     clock: Clock,
     playing: bool,
+    /// Play was pressed while the file was still being read.
+    play_requested: bool,
     /// A picture is due after a seek, and has not come yet.
     awaiting_picture: bool,
     frame: Option<Arc<RenderImage>>,
@@ -84,6 +86,7 @@ impl Player {
             audio: None,
             clock: Clock::new(0.0),
             playing: false,
+            play_requested: false,
             awaiting_picture: false,
             frame: None,
             retired: Vec::new(),
@@ -124,6 +127,9 @@ impl Player {
                 } else if self.awaiting_picture {
                     // The first picture is due at once; nothing else would bring it.
                     self.spawn_ticker(cx);
+                }
+                if std::mem::take(&mut self.play_requested) {
+                    self.play(cx);
                 }
             }
         }
@@ -191,6 +197,10 @@ impl Player {
 
     /// Play from here, or from the start when the file has ended.
     pub fn play(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.load, Load::Loading) {
+            self.play_requested = true;
+            return;
+        }
         if !self.is_ready() || self.playing {
             return;
         }
