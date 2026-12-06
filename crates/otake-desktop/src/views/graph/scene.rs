@@ -2,11 +2,14 @@
 //! layout, the zoom and pan, and what the pointer is doing. Pure state
 //! and geometry; the canvas draws it and the view feeds it events.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use gpui_kit::SharedString;
+use gpui_kit::{Hsla, ShapedLine, SharedString};
 
 use super::force::Simulation;
+use super::stepper::{Command, Stepper};
 use crate::api::{Graph, Kind};
 
 pub const MIN_ZOOM: f64 = 0.2;
@@ -166,13 +169,22 @@ impl Layout {
 /// Graphs with more notes than this are drawn thinner while they move (see `Scene::thinned`).
 const THIN_NODES: usize = 800;
 
+/// A label as shaped for one look (lit or dimmed), with the colour it was shaped in.
+pub type Label = (Hsla, ShapedLine);
+
 pub struct Scene {
     pub nodes: Vec<NodeInfo>,
     pub links: Vec<LinkInfo>,
     neighbours: Vec<Vec<usize>>,
     /// Marks the neighbours of the hovered note.
     neighbour_mask: Vec<bool>,
-    pub sim: Simulation,
+    /// Where each note is, in graph units. The layout publishes them once a
+    /// frame; a drag moves its note here at once.
+    pub positions: Arc<Vec<(f64, f64)>>,
+    /// What the pointer asked the layout to do since the view last sent it.
+    pub outbox: Vec<Command>,
+    /// Each note's label shaped for its lit and its dimmed look, shaped when first drawn.
+    pub labels: RefCell<Vec<[Option<Label>; 2]>>,
     pub view: View,
     /// Where the canvas is in the window, and how big it is, in pixels.
     pub origin: (f64, f64),
@@ -181,7 +193,7 @@ pub struct Scene {
     pub pointer: Pointer,
     /// Whether the first fit to the view is still to come.
     pub fit_pending: bool,
-    /// Whether the layout moved on its last step.
+    /// Whether the layout is still moving, as the task last reported.
     moving: bool,
 }
 
@@ -192,7 +204,9 @@ impl Default for Scene {
             links: Vec::new(),
             neighbours: Vec::new(),
             neighbour_mask: Vec::new(),
-            sim: Simulation::new(Vec::new(), &[]),
+            positions: Arc::new(Vec::new()),
+            outbox: Vec::new(),
+            labels: RefCell::new(Vec::new()),
             view: View::default(),
             origin: (0.0, 0.0),
             size: (0.0, 0.0),
@@ -205,15 +219,25 @@ impl Default for Scene {
 }
 
 impl Scene {
-    /// Shows a laid-out graph. The view (zoom, pan, pointer) stays where it is.
-    pub fn install(&mut self, layout: Layout) {
+    /// Shows a laid-out graph and hands its layout to `stepper`. The view
+    /// (zoom, pan, pointer) stays where it is.
+    pub fn install(&mut self, layout: Layout, stepper: &Stepper) {
         self.neighbour_mask = vec![false; layout.nodes.len()];
+        self.labels = RefCell::new((0..layout.nodes.len()).map(|_| [None, None]).collect());
         self.nodes = layout.nodes;
         self.links = layout.links;
         self.neighbours = layout.neighbours;
-        self.sim = layout.sim;
+        stepper.install(layout.sim);
+        self.positions = stepper.positions();
         self.hovered = None;
         self.pointer = Pointer::Idle;
+        self.outbox.clear();
+    }
+
+    /// Takes the positions the layout published, and whether it still moves.
+    pub fn show(&mut self, positions: Arc<Vec<(f64, f64)>>, moving: bool) {
+        self.positions = positions;
+        self.moving = moving;
     }
 
     /// Where the canvas is now. The first fit happens here, once the
@@ -235,12 +259,12 @@ impl Scene {
         }
         let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
         let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for (node, body) in self.nodes.iter().zip(self.sim.bodies()) {
+        for (node, &(x, y)) in self.nodes.iter().zip(self.positions.iter()) {
             let r = node.radius();
-            min_x = min_x.min(body.x - r);
-            max_x = max_x.max(body.x + r);
-            min_y = min_y.min(body.y - r);
-            max_y = max_y.max(body.y + r);
+            min_x = min_x.min(x - r);
+            max_x = max_x.max(x + r);
+            min_y = min_y.min(y - r);
+            max_y = max_y.max(y + r);
         }
         let fit_x = (width - 2.0 * FIT_PADDING - LABEL_ROOM) / (max_x - min_x).max(1.0);
         let fit_y = (height - 2.0 * FIT_PADDING) / (max_y - min_y).max(1.0);
@@ -298,12 +322,12 @@ impl Scene {
         let reach_slop = HIT_SLOP / self.view.scale;
         self.nodes
             .iter()
-            .zip(self.sim.bodies())
+            .zip(self.positions.iter())
             .enumerate()
             .rev()
-            .find(|(_, (node, body))| {
+            .find(|&(_, (node, &(x, y)))| {
                 let reach = node.radius() + reach_slop;
-                let (dx, dy) = (body.x - world.0, body.y - world.1);
+                let (dx, dy) = (x - world.0, y - world.1);
                 dx * dx + dy * dy <= reach * reach
             })
             .map(|(i, _)| i)
@@ -360,9 +384,9 @@ impl Scene {
     pub fn press(&mut self, local: (f64, f64)) {
         self.pointer = match self.hit(self.to_world(local)) {
             Some(node) => {
-                let body = self.sim.bodies()[node];
-                self.sim.pin(node, body.x, body.y);
-                self.sim.set_alpha_target(DRAG_ENERGY);
+                let (x, y) = self.positions[node];
+                self.outbox.push(Command::Pin { node, x, y });
+                self.outbox.push(Command::Energy(DRAG_ENERGY));
                 Pointer::Drag { node, travel: 0.0 }
             }
             None => Pointer::Pan {
@@ -377,7 +401,8 @@ impl Scene {
         match self.pointer {
             Pointer::Drag { node, travel } => {
                 let (x, y) = self.to_world(local);
-                self.sim.pin(node, x, y);
+                self.outbox.push(Command::Pin { node, x, y });
+                Arc::make_mut(&mut self.positions)[node] = (x, y);
                 self.pointer = Pointer::Drag {
                     node,
                     travel: travel + 1.0,
@@ -400,8 +425,8 @@ impl Scene {
     pub fn release(&mut self) -> Option<usize> {
         let opened = match self.pointer {
             Pointer::Drag { node, travel } => {
-                self.sim.unpin(node);
-                self.sim.set_alpha_target(0.0);
+                self.outbox.push(Command::Unpin(node));
+                self.outbox.push(Command::Energy(0.0));
                 (travel < CLICK_TRAVEL).then_some(node)
             }
             Pointer::Pan { .. } | Pointer::Idle => None,
@@ -430,12 +455,6 @@ impl Scene {
     /// note and the labels that are lit are drawn. Once it rests, the whole picture comes back.
     pub fn thinned(&self) -> bool {
         self.busy() && self.nodes.len() > THIN_NODES
-    }
-
-    /// Advances the layout by one frame. Returns whether it still moves.
-    pub fn step(&mut self) -> bool {
-        self.moving = self.sim.step();
-        self.moving
     }
 }
 
@@ -469,11 +488,8 @@ mod tests {
             edges,
         };
         let mut scene = Scene::default();
-        scene.install(Layout::compute(graph));
-        for (i, &(x, y)) in points.iter().enumerate() {
-            scene.sim.pin(i, x, y);
-        }
-        scene.sim.tick_n(1);
+        scene.install(Layout::compute(graph), &Stepper::default());
+        scene.positions = Arc::new(points.to_vec());
         scene.size = size;
         scene
     }
@@ -483,8 +499,8 @@ mod tests {
         let points = [(-300.0, -120.0), (40.0, 90.0), (250.0, -80.0), (10.0, 10.0)];
         let mut scene = placed(&points, vec![edge("n0", "n1")], (900.0, 700.0));
         assert!(scene.fit());
-        for (node, body) in scene.nodes.iter().zip(scene.sim.bodies()) {
-            let (x, y) = scene.to_local((body.x, body.y));
+        for (node, &(x, y)) in scene.nodes.iter().zip(points.iter()) {
+            let (x, y) = scene.to_local((x, y));
             let r = node.radius() * scene.view.scale;
             assert!(x - r >= FIT_PADDING - 1e-6, "left edge {}", x - r);
             assert!(
@@ -530,17 +546,21 @@ mod tests {
     }
 
     #[test]
-    fn a_dragged_note_follows_and_is_not_opened() {
+    fn a_dragged_note_follows_the_pointer_and_is_not_opened() {
         let mut scene = placed(&[(0.0, 0.0), (200.0, 0.0)], vec![], (800.0, 600.0));
         scene.view = View::default();
         scene.press(scene.to_local((200.0, 0.0)));
         for step in 1..=6 {
             scene.drag(scene.to_local((200.0 + f64::from(step) * 10.0, 30.0)));
         }
-        let pin = scene.sim.bodies()[1];
-        assert_eq!((pin.fx, pin.fy), (Some(260.0), Some(30.0)));
+        assert_eq!(scene.positions[1], (260.0, 30.0));
         assert_eq!(scene.release(), None);
-        assert!(scene.sim.bodies()[1].fx.is_none());
+        assert_eq!(
+            scene.outbox.last(),
+            Some(&Command::Energy(0.0)),
+            "the layout is let go of when the drag ends"
+        );
+        assert!(scene.outbox.contains(&Command::Unpin(1)));
     }
 
     #[test]
@@ -613,7 +633,7 @@ mod tests {
             edges: vec![edge("a", "Courier contract.md"), edge("a", "gone")],
         };
         let mut scene = Scene::default();
-        scene.install(Layout::compute(graph));
+        scene.install(Layout::compute(graph), &Stepper::default());
         assert_eq!(scene.links.len(), 1);
         assert_eq!(scene.nodes[0].degree, 2);
         assert_eq!(scene.nodes[1].degree, 1);

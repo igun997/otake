@@ -6,10 +6,10 @@ mod force;
 mod paint;
 mod quadtree;
 mod scene;
+mod stepper;
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -24,9 +24,8 @@ use crate::theme::{self, ActivePalette as _};
 use crate::ui::{self, show_toast, ToastKind};
 use crate::workspace::{Changed, Target, Workspace};
 use scene::{Layout, Pointer, Scene};
+use stepper::{Stepper, FRAME};
 
-/// One frame of the layout, as d3 runs it from its timer.
-const FRAME: Duration = Duration::from_millis(16);
 /// GPUI reports a wheel notch as three lines. A notch is worth 100 pixels, as in a browser on Windows.
 const LINE_PIXELS: f32 = 100.0 / 3.0;
 /// The buttons that press, drag and pan the canvas. Only the left one opens a note.
@@ -38,12 +37,14 @@ pub struct GraphView {
     window: AnyWindowHandle,
     /// Shared with the canvas, which reads it while painting.
     scene: Rc<RefCell<Scene>>,
+    /// The layout, stepped by a task off the UI thread.
+    stepper: Stepper,
     loading: bool,
     /// The last load found no notes and no links.
     empty: bool,
     /// Counts the loads, so that an old answer does not overwrite a newer one.
     generation: u64,
-    /// Whether a task is stepping the layout.
+    /// Whether the view is following the layout frame by frame.
     ticking: bool,
     _ticker: Option<Task<()>>,
     _changes: Subscription,
@@ -65,6 +66,7 @@ impl GraphView {
             workspace,
             window: window.window_handle(),
             scene: Rc::new(RefCell::new(Scene::default())),
+            stepper: Stepper::default(),
             loading: true,
             empty: false,
             generation: 0,
@@ -105,7 +107,7 @@ impl GraphView {
                 match laid_out {
                     Ok((empty, layout)) => {
                         this.empty = empty;
-                        this.scene.borrow_mut().install(layout);
+                        this.scene.borrow_mut().install(layout, &this.stepper);
                         this.kick(cx);
                     }
                     Err(message) => this.report(message, cx),
@@ -117,8 +119,8 @@ impl GraphView {
         .detach();
     }
 
-    /// Starts stepping the layout, one step per frame, until it settles.
-    /// Like d3's timer, it takes one step before it checks whether to go on.
+    /// Follows the layout while it moves: each frame, the commands of the
+    /// pointer go to the layout, and its positions are drawn.
     fn kick(&mut self, cx: &mut Context<Self>) {
         if self.ticking {
             return;
@@ -128,7 +130,11 @@ impl GraphView {
             async move |this: WeakEntity<Self>, cx: &mut AsyncApp| loop {
                 cx.background_executor().timer(FRAME).await;
                 let moving = this.update(cx, |this, cx| {
-                    let moving = this.scene.borrow_mut().step();
+                    this.send(cx);
+                    let moving = this.stepper.running();
+                    this.scene
+                        .borrow_mut()
+                        .show(this.stepper.positions(), moving);
                     if !moving {
                         this.ticking = false;
                     }
@@ -140,6 +146,21 @@ impl GraphView {
                 }
             },
         ));
+    }
+
+    /// Hands the pointer's commands to the layout, starting its task when it rests.
+    fn send(&mut self, cx: &mut Context<Self>) {
+        let commands = std::mem::take(&mut self.scene.borrow_mut().outbox);
+        if commands.is_empty() {
+            return;
+        }
+        if let Some(generation) = self.stepper.send(commands) {
+            let stepper = self.stepper.clone();
+            let executor = cx.background_executor().clone();
+            cx.background_spawn(stepper.run(generation, executor))
+                .detach();
+        }
+        self.kick(cx);
     }
 
     /// Opens a note. A link to a note that does not exist creates it.
@@ -211,14 +232,12 @@ impl GraphView {
 
     fn on_press(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let position = pair_of(event.position);
-        let mut scene = self.scene.borrow_mut();
-        let local = scene.local(position);
-        scene.press(local);
-        let dragging = matches!(scene.pointer, Pointer::Drag { .. });
-        drop(scene);
-        if dragging {
-            self.kick(cx);
+        {
+            let mut scene = self.scene.borrow_mut();
+            let local = scene.local(position);
+            scene.press(local);
         }
+        self.send(cx);
         cx.notify();
     }
 
@@ -236,6 +255,7 @@ impl GraphView {
 
     fn on_release(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let opened = self.scene.borrow_mut().release();
+        self.send(cx);
         if let (Some(node), MouseButton::Left) = (opened, event.button) {
             self.open(node, cx);
         }
