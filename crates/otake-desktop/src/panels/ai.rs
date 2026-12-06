@@ -425,7 +425,7 @@ impl AiPanel {
             body = body.child(progress_row(percent, palette));
         }
         if let Some(error) = &media.error {
-            body = body.child(ui::notice(error.clone(), Tone::Danger, None, cx));
+            body = body.child(ui::notice(error.clone(), Tone::Danger, None, cx).w_full());
         }
         if matches!(meta.kind, Kind::Audio | Kind::Video) {
             body = body.child(self.minutes_block(meta.minutes.as_ref(), palette, cx));
@@ -456,7 +456,7 @@ impl AiPanel {
             let message = minutes
                 .and_then(|minutes| minutes.error.clone())
                 .unwrap_or_else(|| "The minutes could not be created.".into());
-            block = block.child(ui::notice(message, Tone::Danger, None, cx));
+            block = block.child(ui::notice(message, Tone::Danger, None, cx).w_full());
         }
         if running {
             let step = minutes

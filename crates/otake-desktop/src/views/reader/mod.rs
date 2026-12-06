@@ -7,6 +7,7 @@ mod blocks;
 mod diagram;
 mod embed;
 mod inline;
+mod passage;
 mod properties;
 
 use std::cell::RefCell;
@@ -14,10 +15,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::actions::SelectAll;
+use gpui_kit::base::{TextSelection, TextSelectionHandle};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    canvas, div, App, AsyncApp, Context, Entity, EventEmitter, Image, ImageFormat, Pixels,
-    SharedString, Subscription, WeakEntity, Window,
+    canvas, div, App, AsyncApp, Context, Entity, EventEmitter, FocusHandle, Image, ImageFormat,
+    MouseButton, MouseDownEvent, Pixels, SharedString, Subscription, WeakEntity, Window,
 };
 
 use crate::api::{Api, Call, Kind, Resolved};
@@ -89,6 +92,12 @@ pub struct Reader {
     layout: Rc<RefCell<Layout>>,
     /// Counts the notes shown, so that a resolve answer for an older note is dropped.
     generation: u64,
+    /// Every run of text on the page as the last render drew it: Select All reaches them.
+    selectable: Rc<RefCell<Vec<TextSelectionHandle>>>,
+    /// The reader as a weak handle, for the clicks of its runs.
+    this: WeakEntity<Reader>,
+    /// Holds the keyboard while the page is clicked, so that Select All reaches it.
+    focus: FocusHandle,
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -110,25 +119,11 @@ pub(super) struct Pass {
     view_height: f32,
     order: u64,
     ids: u64,
-    /// Inside a row of words and pieces that wraps: how many runs of text it
-    /// has so far. `None` outside such a row.
-    row_runs: Option<usize>,
     /// How many lists the pass is inside: a nested list has another marker.
     list_depth: u8,
-}
-
-/// Starts every run of a wrapping row but its first, and ends a run that ends in a
-/// space. It has no width; in copied text it tells a new run of the same line from a
-/// new block (see [`joined`]), and marks the space a selection would not paint.
-pub const RUN_JOIN: char = '\u{200B}';
-
-/// Text copied from a note as it reads: the selection gives every run on a
-/// line of its own, and the runs of one wrapping row are put back together.
-pub fn joined(copied: &str) -> String {
-    copied
-        .replace(&format!("\n{RUN_JOIN}"), "")
-        .replace(RUN_JOIN, "")
-        .replace(" \n", "\n")
+    /// The reader, and the runs of the page, for clicks and for Select All.
+    reader: WeakEntity<Reader>,
+    selectable: Rc<RefCell<Vec<TextSelectionHandle>>>,
 }
 
 impl Pass {
@@ -148,7 +143,7 @@ impl Reader {
         workspace: Entity<Workspace>,
         path: String,
         _window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Reader {
         Reader {
             workspace,
@@ -164,6 +159,9 @@ impl Reader {
             watching: Vec::new(),
             layout: Rc::new(RefCell::new(Layout::default())),
             generation: 0,
+            selectable: Rc::default(),
+            this: cx.weak_entity(),
+            focus: cx.focus_handle(),
         }
     }
 
@@ -413,9 +411,20 @@ impl Reader {
             view_height: 0.,
             order: 0,
             ids: 0,
-            row_runs: None,
+            reader: self.this.clone(),
+            selectable: self.selectable.clone(),
             list_depth: 0,
         }
+    }
+
+    /// Selects the whole text of the page, as Select All does in a text: the window's
+    /// selection is cleared, then every run of the page is selected.
+    fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        TextSelection::clear(window, cx);
+        for handle in self.selectable.borrow().iter() {
+            handle.set_local_selection(true, cx);
+        }
+        window.refresh();
     }
 
     /// Follows a link of the text: a note opens (or is created), a heading
@@ -445,6 +454,7 @@ impl Reader {
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.request_assets(cx);
+        self.selectable.borrow_mut().clear();
         self.layout.borrow_mut().blocks.clear();
         let mut pass = self.pass(cx);
         pass.view_height = f32::from(window.viewport_size().height);
@@ -458,6 +468,12 @@ impl Render for Reader {
             .text_size(theme::TEXT_PAGE)
             .line_height(gpui_kit::relative(1.5))
             .text_color(palette.text)
+            .track_focus(&self.focus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| window.focus(&this.focus, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SelectAll, window, cx| this.select_all(window, cx)))
             .child(
                 canvas(
                     move |bounds, _, _| {
@@ -540,22 +556,6 @@ fn sniff(bytes: &[u8]) -> Option<ImageFormat> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn copied_runs_of_one_row_are_one_line_again() {
-        let copied = format!(
-            "See \n{RUN_JOIN}Returns policy\n{RUN_JOIN} for what \n{RUN_JOIN}happens.\nNext block"
-        );
-        assert_eq!(
-            joined(&copied),
-            "See Returns policy for what happens.\nNext block"
-        );
-        // A selection that starts inside a row keeps its first run as it is.
-        assert_eq!(
-            joined(&format!("{RUN_JOIN}tail\n{RUN_JOIN} end")),
-            "tail end"
-        );
-    }
 
     #[test]
     fn a_picture_is_read_by_its_bytes_before_its_name() {
