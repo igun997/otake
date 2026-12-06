@@ -224,12 +224,6 @@ pub enum Kind {
     Other,
 }
 
-impl Kind {
-    pub fn is_media(self) -> bool {
-        matches!(self, Kind::Image | Kind::Audio | Kind::Video)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Entry {
     pub path: String,
@@ -554,10 +548,6 @@ impl ApiError {
             message: format!("The file could not be written: {error}"),
         }
     }
-
-    pub fn is(&self, code: &str) -> bool {
-        self.code == code
-    }
 }
 
 impl fmt::Display for ApiError {
@@ -601,11 +591,6 @@ impl Api {
             token: token.into(),
             runtime,
         }
-    }
-
-    /// The address of the app, for the things that are told it (MCP setup).
-    pub fn base_url(&self) -> &str {
-        &self.base
     }
 
     fn send(
@@ -1052,16 +1037,6 @@ impl Api {
         let mut query = Self::at(path);
         query.push(("format", format.to_owned()));
         Box::pin(self.send(Method::GET, Self::of(ws, "/export"), query, Body::None))
-    }
-
-    /// Writes a Word, PDF or Excel document into the workspace: the body of `POST /documents`.
-    pub fn create_document(&self, ws: &str, body: Value) -> Call<Entry> {
-        self.call(
-            Method::POST,
-            Self::of(ws, "/documents"),
-            Vec::new(),
-            Body::Json(body),
-        )
     }
 
     pub fn meta(&self, ws: &str, path: &str) -> Call<FileMeta> {
