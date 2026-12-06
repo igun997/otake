@@ -47,13 +47,16 @@ pub fn field_error(text: impl Into<SharedString>, cx: &App) -> Div {
 
 /// A setting: its name and a line of what it does on the left, the control
 /// on the right. The control moves under the text when the row is narrow.
+/// Without a description the name is the only line, as on the web.
 pub fn setting(
     label: impl Into<SharedString>,
     description: impl Into<SharedString>,
     control: impl IntoElement,
     cx: &App,
 ) -> Div {
-    setting_with(label, description.into(), control, cx)
+    let description: SharedString = description.into();
+    let line = (!description.is_empty()).then(|| description_line(description, cx));
+    setting_frame(label, line, control, cx)
 }
 
 /// [`setting`] whose description is an element: a colored line, a note with
@@ -65,38 +68,54 @@ pub fn setting_with(
     control: impl IntoElement,
     cx: &App,
 ) -> Div {
+    setting_frame(label, Some(description_line(description, cx)), control, cx)
+}
+
+/// The description under the name of a setting: 12 px, muted, 18 px lines.
+fn description_line(description: impl IntoElement, cx: &App) -> Div {
+    div()
+        .min_w_0()
+        .text_size(theme::TEXT_SMALL)
+        .line_height(px(18.))
+        .text_color(cx.palette().text_muted)
+        .child(description)
+}
+
+/// The text and the control of a setting. The columns are 24 px apart and the
+/// lines of a wrapped row 8 px apart, as the web's `.setting`.
+fn setting_frame(
+    label: impl Into<SharedString>,
+    description: Option<Div>,
+    control: impl IntoElement,
+    cx: &App,
+) -> Div {
     let p = cx.palette();
+    let mut text = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w(px(200.))
+        .gap(px(2.))
+        .min_w_0()
+        .child(
+            div()
+                .text_size(theme::TEXT_UI)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.text)
+                .child(label.into()),
+        );
+    if let Some(description) = description {
+        text = text.child(description);
+    }
     div()
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(8.))
+        .gap_x(px(24.))
+        .gap_y(px(8.))
         .min_w_0()
         .py(px(10.))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(200.))
-                .gap(px(2.))
-                .min_w_0()
-                .child(
-                    div()
-                        .text_size(theme::TEXT_UI)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.text)
-                        .child(label.into()),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_size(theme::TEXT_SMALL)
-                        .line_height(px(18.))
-                        .text_color(p.text_muted)
-                        .child(description),
-                ),
-        )
+        .child(text)
         .child(
             div()
                 .flex()

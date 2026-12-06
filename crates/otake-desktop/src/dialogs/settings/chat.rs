@@ -398,7 +398,7 @@ impl Render for ChatForm {
         };
         let test_control = Button::new("llm-test")
             .label("Test connection")
-            .icon(IconName::Check)
+            // The web's button has no icon; the spinner shows while it runs.
             .busy(testing)
             .disabled(!editable || testing)
             .on_click({
