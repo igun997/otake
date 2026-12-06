@@ -9,8 +9,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::Focusable as _;
 use gpui_kit::{
-    div, px, svg, AnyView, App, Context, Entity, FocusHandle, FontWeight, KeyDownEvent,
-    ScrollStrategy, Subscription, UniformListScrollHandle, Window,
+    div, px, svg, AnyView, App, Bounds, Context, Entity, FocusHandle, FontWeight, KeyDownEvent,
+    Pixels, Point, ScrollStrategy, Subscription, UniformListScrollHandle, Window,
 };
 
 use crate::actions::*;
@@ -20,7 +20,7 @@ use crate::assets;
 use crate::dialogs;
 use crate::ops;
 use crate::paths::{self, TreeRow};
-use crate::theme::{ActivePalette as _, Palette};
+use crate::theme::{self, ActivePalette as _, Palette};
 use crate::ui::{self, show_toast, ToastKind};
 use crate::views;
 use crate::workspace::{Changed, Target, Workspace};
@@ -54,6 +54,8 @@ pub struct Frame {
     pub(super) menu_open: Option<String>,
     /// Whether the pointer is over the sidebar: its head then shows the collapse and new note buttons.
     pub(super) sidebar_hovered: bool,
+    /// Whether a dragged row is over the empty part of the tree, below its rows: that drop lands at the root.
+    pub(super) drop_root: bool,
     /// The file the tree last scrolled to, so that it scrolls only when the active tab changes.
     followed: Option<String>,
     details: Entity<Details>,
@@ -88,6 +90,7 @@ impl Frame {
             rename: None,
             menu_open: None,
             sidebar_hovered: false,
+            drop_root: false,
             followed: None,
             details,
             focus,
@@ -165,6 +168,25 @@ impl Frame {
         }
     }
 
+    /// Follows a dragged row over the tree: the root takes the drop when the
+    /// pointer is below the last row, where no row is.
+    pub(super) fn drag_moved(
+        &mut self,
+        pointer: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = self.workspace.read(cx).tree_rows().len();
+        let scrolled = self.tree_scroll.0.borrow().base_handle.offset().y;
+        let below = f32::from(pointer.y - bounds.origin.y - scrolled);
+        let index = (below / f32::from(theme::ROW_H)).floor();
+        let over_root = index < 0. || index >= rows as f32;
+        if self.drop_root != over_root {
+            self.drop_root = over_root;
+            cx.notify();
+        }
+    }
+
     /// Scrolls the tree so that the row at `path` is in view.
     fn scroll_to_row(&self, path: &str, cx: &App) {
         let index = self
@@ -228,14 +250,6 @@ impl Frame {
             InputState::new(window, cx)
                 .default_value(name)
                 .submit_on_enter(true)
-        });
-        // On the next frame: the field is drawn then, and the key that asked for the rename is done.
-        let focusing = state.clone();
-        window.on_next_frame(move |window, cx| {
-            focusing.update(cx, |state, cx| {
-                state.focus(window, cx);
-                state.select_all(window, cx);
-            });
         });
         let submitted = cx.subscribe_in(
             &state,

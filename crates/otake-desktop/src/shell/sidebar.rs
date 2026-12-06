@@ -7,10 +7,9 @@ use std::rc::Rc;
 
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
-use gpui_kit::Focusable as _;
 use gpui_kit::{
-    div, px, uniform_list, ClickEvent, Context, Div, Entity, ExternalPaths, FontWeight, Hsla,
-    KeyDownEvent, Render, SharedString, Stateful, StyleRefinement, Window,
+    div, px, uniform_list, ClickEvent, Context, Div, DragMoveEvent, Entity, ExternalPaths,
+    FontWeight, Hsla, KeyDownEvent, Render, SharedString, Stateful, StyleRefinement, Window,
 };
 
 use crate::actions::*;
@@ -482,6 +481,7 @@ fn files(
     cx: &mut Context<Frame>,
 ) -> impl IntoElement {
     let workspace = frame.workspace.clone();
+    let drop_root = frame.drop_root && cx.has_active_drag();
     let (rows, loaded, active) = {
         let workspace = workspace.read(cx);
         (
@@ -524,10 +524,14 @@ fn files(
             "tree",
             rows.len(),
             cx.processor(move |frame: &mut Frame, range: Range<usize>, window, cx| {
+                // The field is focused and its name selected in the frame it is first drawn in:
+                // a selection made before the field is drawn does not show.
                 if let Some(rename) = frame.rename.as_mut().filter(|rename| rename.focus_pending) {
                     rename.focus_pending = false;
-                    let handle = rename.state.read(cx).focus_handle(cx);
-                    window.focus(&handle, cx);
+                    rename.state.update(cx, |state, cx| {
+                        state.focus(window, cx);
+                        state.select_all(window, cx);
+                    });
                 }
                 range
                     .map(|index| tree_row(index, &rows[index], &state, cx))
@@ -550,18 +554,24 @@ fn files(
         .pb(px(24.))
         .track_focus(&frame.tree_focus)
         .tab_stop(true)
-        .drag_over::<DragRow>(drop_root_style(palette))
+        // A row drag tints the tree only where it is over no row (the web's `.drop-root`):
+        // `drag_moved` says where the pointer is, since a row's hover also covers the tree.
+        .when(drop_root, |tree| tree.bg(palette.accent_soft))
+        .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DragRow>, _, cx| {
+            this.drag_moved(event.event.position, event.bounds, cx)
+        }))
         .drag_over::<ExternalPaths>(drop_root_style(palette))
         .capture_key_down(
             cx.listener(|this, event: &KeyDownEvent, window, cx| this.tree_key(event, window, cx)),
         )
         .on_drop::<DragRow>({
             let workspace = workspace.clone();
-            move |drag, window, cx| {
+            cx.listener(move |this, drag: &DragRow, window, cx| {
+                this.drop_root = false;
                 workspace.update(cx, |workspace, cx| {
                     workspace.move_into(&drag.0, "", window, cx)
                 });
-            }
+            })
         })
         .on_drop::<ExternalPaths>({
             let workspace = workspace.clone();
