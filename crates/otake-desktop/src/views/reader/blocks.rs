@@ -3,7 +3,7 @@
 //! margins CSS collapses between them.
 
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, AnyElement, Context, FontWeight, Pixels, TextStyleRefinement};
+use gpui_kit::{div, px, relative, AnyElement, Context, FontWeight, Pixels, TextStyleRefinement};
 
 use crate::assets::IconName;
 use crate::markdown::{Align, Block, Family, List, Table};
@@ -365,6 +365,7 @@ impl Reader {
     fn table(&self, table: &Table, pass: &mut Pass, cx: &mut Context<Self>) -> AnyElement {
         let palette = pass.palette.clone();
         let columns = table.rows.iter().map(Vec::len).max().unwrap_or(0);
+        let shares = column_shares(table, columns);
         let mut grid = div()
             .flex()
             .flex_col()
@@ -375,11 +376,11 @@ impl Reader {
             .border_color(palette.border_table);
         for (row_index, row) in table.rows.iter().enumerate() {
             let mut line = div().flex().flex_row();
-            for column in 0..columns {
+            for (column, share) in shares.iter().enumerate() {
                 let cell = row.get(column).map_or(&[][..], Vec::as_slice);
                 let align = table.align.get(column).copied().unwrap_or(Align::None);
                 let mut cell_el = div()
-                    .flex_1()
+                    .w(relative(*share))
                     .min_w(px(CELL_MIN))
                     .px(px(9.))
                     .py(px(7.))
@@ -410,4 +411,23 @@ impl Reader {
             .child(grid)
             .into_any_element()
     }
+}
+
+/// The share of the row each column takes: its longest text, as a browser's
+/// automatic table layout sizes columns, and at least a few characters.
+fn column_shares(table: &Table, columns: usize) -> Vec<f32> {
+    let weights: Vec<f32> = (0..columns)
+        .map(|column| {
+            let longest = table
+                .rows
+                .iter()
+                .filter_map(|row| row.get(column))
+                .map(|cell| crate::markdown::plain_text(cell).chars().count())
+                .max()
+                .unwrap_or(0);
+            longest.max(3) as f32
+        })
+        .collect();
+    let total: f32 = weights.iter().sum();
+    weights.into_iter().map(|weight| weight / total).collect()
 }

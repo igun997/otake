@@ -18,6 +18,17 @@ use crate::ui;
 use super::blocks::mono_style;
 use super::{Pass, Reader, Slot};
 
+/// A diagram drawn: its SVG, and the width it wants, in px. A figure shows it
+/// at that width when the column has room, and shrinks it to 60% at most, then
+/// scrolls sideways, as the web's Mermaid figure does.
+pub(super) struct Diagram {
+    image: Arc<Image>,
+    width: f32,
+}
+
+/// The narrowest a diagram shrinks to, as a share of its own width.
+const MIN_SCALE: f32 = 0.6;
+
 /// The key of a diagram in the cache: its source, drawn for one colour scheme.
 fn diagram_key(source: &str, dark: bool) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -71,17 +82,17 @@ impl Reader {
         let colors = colors(cx.palette());
         let source = source.to_owned();
         let drawing = cx.background_spawn(async move {
-            let svg = diagram::render(&source, &colors)?;
-            Ok::<_, String>(Arc::new(Image::from_bytes(
-                ImageFormat::Svg,
-                svg.into_bytes(),
-            )))
+            let drawn = diagram::render(&source, &colors)?;
+            Ok::<_, String>(Diagram {
+                image: Arc::new(Image::from_bytes(ImageFormat::Svg, drawn.svg.into_bytes())),
+                width: drawn.width,
+            })
         });
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let answer = drawing.await;
             this.update(cx, |this, cx| {
                 let slot = match answer {
-                    Ok(image) => Slot::Ready(image),
+                    Ok(diagram) => Slot::Ready(diagram),
                     Err(message) => Slot::Failed(message),
                 };
                 this.diagrams.insert(key, slot);
@@ -102,19 +113,25 @@ impl Reader {
     ) -> AnyElement {
         let key = diagram_key(source, pass.palette.dark);
         let body = match self.diagrams.get(&key) {
-            Some(Slot::Ready(image)) => div()
-                .id(pass.next_id())
-                .min_h(px(96.))
-                .p(px(16.))
-                .flex()
-                .justify_center()
-                .overflow_x_scroll()
-                .child(
-                    img(image.clone())
-                        .object_fit(ObjectFit::Contain)
-                        .max_w(relative(1.)),
-                )
-                .into_any_element(),
+            Some(Slot::Ready(diagram)) => {
+                let mut picture = img(diagram.image.clone())
+                    .object_fit(ObjectFit::Contain)
+                    .max_w(relative(1.));
+                if diagram.width > 0. {
+                    picture = picture
+                        .w(px(diagram.width))
+                        .min_w(px(diagram.width * MIN_SCALE));
+                }
+                div()
+                    .id(pass.next_id())
+                    .min_h(px(96.))
+                    .p(px(16.))
+                    .flex()
+                    .justify_center()
+                    .overflow_x_scroll()
+                    .child(picture)
+                    .into_any_element()
+            }
             Some(Slot::Failed(message)) => self.diagram_error(source, message, pass),
             Some(Slot::Loading) | None => div()
                 .h(px(64.))
@@ -165,12 +182,7 @@ impl Reader {
             .justify_center()
             .rounded(theme::RADIUS_SM)
             .cursor_pointer()
-            .text_color(pass.palette.icon)
-            .hover(|style| {
-                style
-                    .bg(pass.palette.bg_hover)
-                    .text_color(pass.palette.text)
-            })
+            .hover(|style| style.bg(pass.palette.bg_hover))
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(source.clone()));
             }))

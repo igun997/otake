@@ -25,12 +25,49 @@ pub struct Colors {
     pub font: String,
 }
 
-/// Draws the diagram of `source` as an SVG document. The error is the
-/// renderer's message for source it cannot read.
-pub fn render(source: &str, colors: &Colors) -> Result<String, String> {
+/// A diagram drawn: its SVG document, and the width it is drawn at when it has
+/// room, in px (0 when the SVG does not say).
+pub struct Drawing {
+    pub svg: String,
+    pub width: f32,
+}
+
+/// Draws the diagram of `source`. The error is the renderer's message for
+/// source it cannot read.
+pub fn render(source: &str, colors: &Colors) -> Result<Drawing, String> {
     let mut options = RenderOptions::mermaid_default();
-    options.theme = theme(colors);
-    mermaid_rs_renderer::render_with_options(source, options).map_err(|error| error.to_string())
+    let mut theme = theme(colors);
+    // The renderer draws Gantt bars in the border colour; the web draws them in
+    // the accent, while flowchart nodes keep the hairline border.
+    if source
+        .trim_start()
+        .to_ascii_lowercase()
+        .starts_with("gantt")
+    {
+        theme.primary_border_color = colors.accent.clone();
+    }
+    options.theme = theme;
+    let svg = mermaid_rs_renderer::render_with_options(&unquote_edge_labels(source), options)
+        .map_err(|error| error.to_string())?;
+    let width = natural_width(&svg).unwrap_or(0.);
+    Ok(Drawing { svg, width })
+}
+
+/// Mermaid reads `|"text"|` as the label `text`; the renderer would draw the
+/// quotes, so they are taken off first.
+fn unquote_edge_labels(source: &str) -> String {
+    source.replace("|\"", "|").replace("\"|", "|")
+}
+
+/// The width of the drawing: the third number of its `viewBox`.
+fn natural_width(svg: &str) -> Option<f32> {
+    let start = svg.find("viewBox=\"")? + "viewBox=\"".len();
+    let end = svg[start..].find('"')?;
+    let values: Vec<f32> = svg[start..start + end]
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter_map(|part| part.parse().ok())
+        .collect();
+    values.get(2).copied()
 }
 
 /// The web's `themeVariables`, on the renderer's theme.
@@ -122,18 +159,35 @@ mod tests {
     }
 
     #[test]
-    fn a_flowchart_renders_to_an_svg_document() {
-        let svg = render(
+    fn a_flowchart_renders_to_an_svg_document_with_its_width() {
+        let drawing = render(
             "flowchart LR\n  A[Order placed] --> B{In stock?}\n",
             &colors(),
         )
         .expect("a flowchart renders");
-        assert!(svg.starts_with("<svg"), "{}", &svg[..svg.len().min(80)]);
-        assert!(svg.contains("Order placed"));
+        assert!(drawing.svg.starts_with("<svg"));
+        assert!(drawing.svg.contains("Order placed"));
+        assert!(drawing.width > 0.);
+    }
+
+    #[test]
+    fn edge_label_quotes_are_not_drawn() {
+        let drawing = render("flowchart LR\n  A -->|\"Yes\"| B\n", &colors())
+            .expect("a labelled flowchart renders");
+        assert!(drawing.svg.contains(">Yes<"), "{}", drawing.svg);
     }
 
     #[test]
     fn source_that_is_not_a_diagram_is_an_error_message() {
         assert!(render("this is not a diagram at all", &colors()).is_err());
+    }
+
+    #[test]
+    fn the_width_is_read_from_the_view_box() {
+        assert_eq!(
+            natural_width("<svg viewBox=\"0 0 640.5 120\" width=\"1\">"),
+            Some(640.5)
+        );
+        assert_eq!(natural_width("<svg>"), None);
     }
 }

@@ -84,7 +84,7 @@ pub struct Reader {
     error: Option<SharedString>,
     images: HashMap<String, Slot<Arc<Image>>>,
     notes: HashMap<String, Slot<Rc<Loaded>>>,
-    diagrams: HashMap<u64, Slot<Arc<Image>>>,
+    diagrams: HashMap<u64, Slot<diagram::Diagram>>,
     selection: TextSelectionHandle,
     layout: Rc<RefCell<Layout>>,
     /// Counts the notes shown, so that a resolve answer for an older note is dropped.
