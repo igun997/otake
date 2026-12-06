@@ -32,7 +32,6 @@ pub fn probe(ffprobe: &Path, source: &Source) -> Result<Probe, String> {
         .args([
             "-v",
             "error",
-            "-nostdin",
             "-print_format",
             "json",
             "-show_format",

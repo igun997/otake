@@ -119,6 +119,9 @@ impl Player {
                 }
                 if let Err(reason) = self.restart(0.0, false) {
                     self.load = Load::Failed(reason);
+                } else if self.awaiting_picture {
+                    // The first picture is due at once; nothing else would bring it.
+                    self.spawn_ticker(cx);
                 }
             }
         }

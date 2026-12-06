@@ -410,18 +410,18 @@ impl PdfPages {
             .gap(px(PAGE_GAP))
             .py(px(PAGE_GAP));
         for (index, (width, height)) in sizes.iter().enumerate() {
-            let page = match self.images.get(&index) {
-                Some(picture) => img(picture.clone())
-                    .w(px(*width))
-                    .h(px(*height))
-                    .into_any_element(),
-                None => div()
-                    .w(px(*width))
-                    .h(px(*height))
-                    .bg(palette.bg)
-                    .into_any_element(),
-            };
-            column = column.child(page);
+            // A sheet of paper, drawn as a blank until its picture comes.
+            let mut sheet = div()
+                .w(px(*width))
+                .h(px(*height))
+                .flex_none()
+                .overflow_hidden()
+                .bg(palette.bg_elev)
+                .shadow(palette.shadow());
+            if let Some(picture) = self.images.get(&index) {
+                sheet = sheet.child(img(picture.clone()).size_full());
+            }
+            column = column.child(sheet);
         }
         div()
             .id("pdf-pages")
@@ -429,7 +429,7 @@ impl PdfPages {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .bg(palette.bg_elev)
+            .bg(palette.bg_sidebar)
             .child(column)
     }
 }
