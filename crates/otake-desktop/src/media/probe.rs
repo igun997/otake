@@ -37,7 +37,6 @@ pub fn probe(ffprobe: &Path, source: &Source) -> Result<Probe, String> {
             "-show_format",
             "-show_streams",
         ])
-        .args(["-headers", &source.headers()])
         .arg("-i")
         .arg(source.url())
         .stdin(Stdio::null())

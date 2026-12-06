@@ -21,6 +21,8 @@ use super::source::{Source, Tools};
 /// How often the view is redrawn while the file plays: a little faster than
 /// a 60 Hz screen, so that a picture is never shown a frame late.
 const TICK: Duration = Duration::from_millis(16);
+/// How close to the end the clock may stop and still count as the end.
+const END_SLACK: f64 = 0.1;
 
 /// What the file is, once it is known.
 pub enum Load {
@@ -192,10 +194,7 @@ impl Player {
         if !self.is_ready() || self.playing {
             return;
         }
-        if self
-            .duration()
-            .is_some_and(|duration| self.position() >= duration)
-        {
+        if self.at_end() {
             self.seek(0.0, cx);
         }
         self.playing = true;
@@ -368,5 +367,13 @@ impl Player {
             (None, None) => None,
             (sound, picture) => Some(sound.unwrap_or(true) && picture.unwrap_or(true)),
         }
+    }
+
+    /// Whether playback has run to the end: the length is reached, or the
+    /// streams have run out, which can leave the clock a hair short of it.
+    fn at_end(&self) -> bool {
+        self.duration()
+            .is_some_and(|duration| self.position() >= duration - END_SLACK)
+            || self.streams_done() == Some(true)
     }
 }

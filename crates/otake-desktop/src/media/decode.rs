@@ -199,8 +199,7 @@ fn read_samples(mut stdout: ChildStdout, tx: mpsc::SyncSender<Vec<f32>>) {
 fn decoder(ffmpeg: &Path, source: &Source, from: f64) -> Command {
     let mut command = Command::new(ffmpeg);
     command
-        .args(["-v", "error", "-nostdin", "-headers"])
-        .arg(source.headers())
+        .args(["-v", "error", "-nostdin"])
         .arg("-ss")
         .arg(format!("{:.3}", from.max(0.0)))
         .arg("-i")
