@@ -225,7 +225,7 @@ impl Render for NoteView {
                 "Saved"
             }
         });
-        let header = Header::for_path(&self.path, title.clone())
+        let header = Header::for_path(&self.workspace, &self.path, title.clone())
             .status(header_status.unwrap_or(""))
             .action(self.mode_buttons(editing, cx));
 

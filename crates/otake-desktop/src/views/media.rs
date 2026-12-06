@@ -301,8 +301,12 @@ impl Render for MediaView {
             Some(size) => format!("{} · {}", kind_label(self.kind), format_bytes(size)),
             None => kind_label(self.kind).to_owned(),
         };
-        let header =
-            Header::for_path(&self.path, paths::basename(&self.path).to_owned()).status(status);
+        let header = Header::for_path(
+            &self.workspace,
+            &self.path,
+            paths::basename(&self.path).to_owned(),
+        )
+        .status(status);
 
         let viewer = match &self.body {
             Body::Loading => div().flex_1().into_any_element(),

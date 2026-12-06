@@ -7,16 +7,27 @@ use std::collections::HashSet;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, relative, AsyncApp, ClickEvent, Context, Div, Entity, FontWeight, SharedString,
-    Stateful, Subscription, WeakEntity, Window,
+    div, px, relative, AnyWindowHandle, AsyncApp, ClickEvent, Context, Div, Entity, FontWeight,
+    SharedString, Stateful, Subscription, WeakEntity, Window,
 };
 
+use crate::actions::ToggleDetails;
 use crate::api::{Backlink, FileMeta, Hit, Kind, Link};
 use crate::assets::IconName;
 use crate::paths;
 use crate::theme::{self, ActivePalette as _, Palette};
-use crate::ui;
+use crate::ui::{self, ToastKind};
 use crate::workspace::{Changed, Workspace};
+
+/// Below this window width the panel lies over the page instead of beside
+/// it (web: `max-width: 1100px`).
+const OVER_PAGE_BELOW: gpui_kit::Pixels = px(1100.);
+
+/// Whether the details panel lies over the page: then it is not a column
+/// of its own, and the page keeps the width.
+pub(super) fn over_page(window: &Window) -> bool {
+    window.viewport_size().width < OVER_PAGE_BELOW
+}
 
 pub struct Details {
     workspace: Entity<Workspace>,
@@ -29,6 +40,8 @@ pub struct Details {
     /// Counts the questions asked, so that a late answer to an old one is
     /// not shown.
     asked: u64,
+    /// The window the panel is in, for the toasts of its late answers.
+    window: Option<AnyWindowHandle>,
     _following: Subscription,
 }
 
@@ -99,6 +112,7 @@ impl Details {
             similar: Vec::new(),
             folded: HashSet::new(),
             asked: 0,
+            window: None,
             _following: following,
         };
         details.follow(cx);
@@ -146,7 +160,8 @@ impl Details {
         .detach();
     }
 
-    /// Notes like this one, when the engine can tell.
+    /// Notes like this one, when the engine can tell. A failed question is
+    /// a toast, as on the web.
     fn load_similar(&mut self, cx: &mut Context<Self>) {
         let workspace = self.workspace.read(cx);
         let able = workspace
@@ -167,10 +182,23 @@ impl Details {
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let answer = call.await;
             this.update(cx, |this, cx| {
-                if this.path.as_deref() == Some(path.as_str()) {
-                    this.similar = answer.unwrap_or_default();
-                    cx.notify();
+                if this.path.as_deref() != Some(path.as_str()) {
+                    return;
                 }
+                match answer {
+                    Ok(hits) => this.similar = hits,
+                    Err(error) => {
+                        this.similar.clear();
+                        if let Some(window) = this.window {
+                            let message = error.to_string();
+                            cx.update_window(window, |_, window, cx| {
+                                ui::show_toast(window, cx, ToastKind::Error, message);
+                            })
+                            .ok();
+                        }
+                    }
+                }
+                cx.notify();
             })
             .ok();
         })
@@ -292,8 +320,11 @@ fn quiet(text: &'static str, palette: &Palette) -> Div {
 }
 
 impl Render for Details {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.window = Some(window.window_handle());
         let palette = cx.palette().clone();
+        let narrow = over_page(window);
+        let window_w = window.viewport_size().width;
         let frame = div()
             .id("details")
             .w(theme::RIGHT_W)
@@ -307,21 +338,41 @@ impl Render for Details {
             .border_l_1()
             .border_color(palette.border)
             .bg(palette.bg)
-            .overflow_y_scrollbar();
+            // Over a narrow window the panel keeps its width and lies over the page,
+            // with 48 px of the page left in view.
+            .when(narrow, |frame| {
+                frame
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .bottom_0()
+                    .max_w(window_w - px(48.))
+                    .shadow(palette.shadow())
+            });
+        let mut frame = frame.overflow_y_scrollbar();
+        // The top bar's toggle is under the panel there, so the panel closes itself.
+        if narrow {
+            frame = frame.child(
+                ui::icon_button("close-details", IconName::X, "Close details", px(28.), cx)
+                    .self_end()
+                    .mr(px(4.))
+                    .mb(px(4.))
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleDetails), cx)),
+            );
+        }
 
         let Some(path) = self.path.clone() else {
-            return frame.child(
-                div()
-                    .p(px(12.))
-                    .text_color(palette.text_muted)
-                    .child("No file open."),
-            );
+            return frame.child(quiet("No file open.", &palette).p(px(12.)));
         };
         let Some(meta) = self.meta.clone() else {
             return frame.child(
                 div()
                     .p(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
                     .text_color(palette.text_muted)
+                    .child(ui::spinner(px(12.), palette.accent))
                     .child("Loading…"),
             );
         };
@@ -411,9 +462,17 @@ impl Render for Details {
             rows = rows.child(quiet("No backlinks.", &palette));
         }
         let hover = palette.bg_hover;
+        let last_group = groups.len().saturating_sub(1);
         for (group_index, (from, items)) in groups.iter().enumerate() {
             let to = (*from).to_owned();
-            let mut group = div().flex().flex_col().gap(px(1.)).mb_2().child(
+            // Groups are 8 px apart on the web, plus the 2 px gap of the section;
+            // the rows here are 1 px apart, so a group that is not the last adds 1 px.
+            let gap_below = if group_index == last_group {
+                px(8.)
+            } else {
+                px(9.)
+            };
+            let mut group = div().flex().flex_col().gap(px(1.)).mb(gap_below).child(
                 div()
                     .id(("backlink-note", group_index))
                     .min_h(px(28.))
