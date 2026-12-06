@@ -5653,7 +5653,7 @@ dependencies = [
 
 [[package]]
 name = "otake"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -5681,7 +5681,7 @@ dependencies = [
 
 [[package]]
 name = "otake-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5716,7 +5716,7 @@ dependencies = [
 
 [[package]]
 name = "otake-desktop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "cpal",
@@ -5737,7 +5737,7 @@ dependencies = [
 
 [[package]]
 name = "otake-uteke"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "dirs 6.0.0",

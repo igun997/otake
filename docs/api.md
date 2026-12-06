@@ -38,7 +38,7 @@ answer 403 `forbidden`. The desktop app's own token is an admin token.
 
 | Route | Body | Answer |
 |---|---|---|
-| `GET /api/session` | | `{"authenticated": bool, "admin": bool, "mode": "desktop" \| "server", "version": "0.2.0"}` |
+| `GET /api/session` | | `{"authenticated": bool, "admin": bool, "mode": "desktop" \| "server", "version": "0.3.0"}` |
 | `POST /api/login` | `{"token": "..."}` | 204 and the cookie; 401 `unauthorized` |
 | `POST /api/logout` | | 204, cookie cleared |
 

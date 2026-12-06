@@ -411,7 +411,7 @@ impl Render for Gallery {
                     .into_any_element(),
                 key_values(
                     &[
-                        ("Version", "0.2.0".into()),
+                        ("Version", "0.3.0".into()),
                         ("Workspace", "Product Notes".into()),
                         ("Path", "/home/you/Notes/Product Notes".into()),
                     ],
