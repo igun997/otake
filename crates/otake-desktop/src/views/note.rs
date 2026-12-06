@@ -178,7 +178,7 @@ impl NoteView {
         cx.notify();
     }
 
-    fn reader_event(&mut self, event: &ReaderEvent, cx: &mut Context<Self>) {
+    fn reader_event(&mut self, event: &ReaderEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             ReaderEvent::Open(path) => {
                 let path = path.clone();
@@ -188,6 +188,8 @@ impl NoteView {
             ReaderEvent::Create(name) => {
                 create_linked_note(&self.workspace, name, cx);
             }
+            // The tags dialog lists the notes of every tag.
+            ReaderEvent::Tag(_) => window.dispatch_action(Box::new(crate::actions::OpenTags), cx),
             ReaderEvent::ToggleTask { line, checked } => {
                 let (line, checked) = (*line, *checked);
                 let doc = self.doc.clone();
@@ -266,9 +268,13 @@ impl Render for NoteView {
             self.editor = None;
             let (workspace, path) = (self.workspace.clone(), self.path.clone());
             let reader = cx.new(|cx| Reader::new(workspace, path, window, cx));
-            let following = cx.subscribe(&reader, |this: &mut Self, _, event: &ReaderEvent, cx| {
-                this.reader_event(event, cx);
-            });
+            let following = cx.subscribe_in(
+                &reader,
+                window,
+                |this: &mut Self, _, event: &ReaderEvent, window, cx| {
+                    this.reader_event(event, window, cx);
+                },
+            );
             self.reader = Some((reader, following));
             self.sync_reader(cx);
         }
