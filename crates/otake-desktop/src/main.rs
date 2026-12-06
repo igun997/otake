@@ -68,6 +68,7 @@ fn run_window(hosted: Hosted, runtime: tokio::runtime::Handle) {
         .with_assets(assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            ui::init(cx);
             let appearance = Appearance::from_name(&prefs.appearance);
             cx.set_global(Otake { api, prefs });
             theme::init(appearance, cx);

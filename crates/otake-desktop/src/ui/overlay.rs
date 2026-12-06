@@ -1,0 +1,385 @@
+//! The overlay layer of a window: the dialog, the prompt over it and the
+//! toasts. It is a presentation plugin of the window's root, registered by
+//! [`init`], so every window opened with `gpui_kit::open_window` has one.
+//!
+//! The dialog and the prompt keep the focus inside themselves (the kit's focus
+//! trap), close on Escape and on a click outside, and give the focus back to
+//! where it was when they close.
+
+use std::time::Duration;
+
+use gpui_kit::base::{FocusTrapElement as _, Root, RootPlugin};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::prelude::*;
+use gpui_kit::FontWeight;
+use gpui_kit::{
+    div, px, AnyElement, App, AsyncApp, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent,
+    MouseDownEvent, Pixels, Render, SharedString, WeakEntity, Window,
+};
+
+use super::icon;
+use super::modal::Modal;
+use super::toast::ToastKind;
+use crate::assets::IconName;
+use crate::theme::{self, ActivePalette as _, Palette};
+
+/// Registers the overlay layer. Call once, after `gpui_kit::init` and before
+/// the first window opens.
+pub fn init(cx: &mut App) {
+    Root::register_plugin::<Overlays>(cx, Overlays::new);
+}
+
+/// The layer of the window that holds the overlays, for the functions of
+/// this module and of `modal`, `prompt` and `toast`.
+pub(crate) fn layer(window: &Window, cx: &App) -> Entity<Overlays> {
+    Root::read(window, cx)
+        .plugin::<Overlays>()
+        .expect("the window has an overlay layer: open it with gpui_kit::open_window")
+}
+
+/// Which of the two stacked overlays something is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Slot {
+    /// A dialog: one at a time, replaced when another is opened.
+    Dialog,
+    /// A prompt: drawn over the dialog, so that a confirm can ask from inside it.
+    Prompt,
+}
+
+/// An overlay on screen: what it shows, its focus and where the focus goes
+/// back to when it closes.
+struct Open {
+    modal: Modal,
+    panel: FocusHandle,
+    returned: Option<FocusHandle>,
+}
+
+struct Toast {
+    id: u64,
+    kind: ToastKind,
+    message: SharedString,
+}
+
+/// The overlays of one window. Opened and closed through [`crate::ui`].
+pub(crate) struct Overlays {
+    dialog: Option<Open>,
+    prompt: Option<Open>,
+    toasts: Vec<Toast>,
+    next_toast: u64,
+}
+
+impl Overlays {
+    fn new(_: &mut Window, _: &mut Context<Self>) -> Self {
+        Self {
+            dialog: None,
+            prompt: None,
+            toasts: Vec::new(),
+            next_toast: 1,
+        }
+    }
+
+    /// Shows `modal` in `slot`, replacing what was there. The focus goes to
+    /// the modal's focus handle, or to its panel.
+    pub(crate) fn open(
+        &mut self,
+        slot: Slot,
+        modal: Modal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = match slot {
+            Slot::Dialog => self.dialog.take(),
+            Slot::Prompt => self.prompt.take(),
+        };
+        // A replaced overlay gives back the focus it was given, not the one
+        // it took from the overlay it replaces.
+        let returned = previous
+            .and_then(|previous| previous.returned)
+            .or_else(|| window.focused(cx));
+        let panel = cx.focus_handle();
+        let target = modal.focus.clone().unwrap_or_else(|| panel.clone());
+        let open = Open {
+            modal,
+            panel,
+            returned,
+        };
+        match slot {
+            Slot::Dialog => self.dialog = Some(open),
+            Slot::Prompt => self.prompt = Some(open),
+        }
+        window.focus(&target, cx);
+        cx.notify();
+    }
+
+    /// Closes what is in `slot` and gives the focus back. The body is dropped
+    /// after this call, so a body that is closing itself is not freed under
+    /// its own event.
+    pub(crate) fn close(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
+        let closed = match slot {
+            Slot::Dialog => self.dialog.take(),
+            Slot::Prompt => self.prompt.take(),
+        };
+        let Some(closed) = closed else {
+            return;
+        };
+        cx.notify();
+        if let Some(returned) = &closed.returned {
+            window.focus(returned, cx);
+        }
+        cx.defer(move |_| drop(closed));
+    }
+
+    /// Shows a toast. It leaves by itself: errors after 7 seconds, the rest
+    /// after 3.5, or when its close button is pressed.
+    pub(crate) fn push_toast(&mut self, kind: ToastKind, message: SharedString, cx: &mut Context<Self>) {
+        let id = self.next_toast;
+        self.next_toast += 1;
+        self.toasts.push(Toast { id, kind, message });
+        cx.notify();
+        let lifetime = match kind {
+            ToastKind::Error => Duration::from_secs(7),
+            ToastKind::Info | ToastKind::Ok => Duration::from_millis(3500),
+        };
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            cx.background_executor().timer(lifetime).await;
+            this.update(cx, |this, cx| this.dismiss_toast(id, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+        let before = self.toasts.len();
+        self.toasts.retain(|toast| toast.id != id);
+        if self.toasts.len() != before {
+            cx.notify();
+        }
+    }
+}
+
+impl RootPlugin for Overlays {
+    fn has_open_layers(&self, _cx: &App) -> bool {
+        self.dialog.is_some() || self.prompt.is_some() || !self.toasts.is_empty()
+    }
+}
+
+impl Render for Overlays {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = cx.palette().clone();
+        let viewport = window.viewport_size();
+        let mut layer = div();
+        if let Some(open) = &self.dialog {
+            layer = layer.child(render_overlay(Slot::Dialog, open, &palette, viewport, cx));
+        }
+        if let Some(open) = &self.prompt {
+            layer = layer.child(render_overlay(Slot::Prompt, open, &palette, viewport, cx));
+        }
+        layer.child(render_toasts(&self.toasts, &palette, cx))
+    }
+}
+
+/// The backdrop, the card of a modal and its header, body and close button.
+fn render_overlay(
+    slot: Slot,
+    open: &Open,
+    palette: &Palette,
+    viewport: gpui_kit::Size<Pixels>,
+    cx: &mut Context<Overlays>,
+) -> AnyElement {
+    let modal = &open.modal;
+    let width = modal.size.width(viewport);
+    let height = modal.size.height(viewport);
+    let key = match slot {
+        Slot::Dialog => "dialog",
+        Slot::Prompt => "prompt",
+    };
+    let close_header = cx.listener(move |this: &mut Overlays, _: &ClickEvent, window, cx| {
+        this.close(slot, window, cx);
+    });
+    let close_bare = cx.listener(move |this: &mut Overlays, _: &ClickEvent, window, cx| {
+        this.close(slot, window, cx);
+    });
+    let dismiss = cx.listener(move |this: &mut Overlays, _: &MouseDownEvent, window, cx| {
+        this.close(slot, window, cx);
+    });
+    let escape = cx.listener(move |this: &mut Overlays, event: &KeyDownEvent, window, cx| {
+        if event.keystroke.key == "escape" {
+            cx.stop_propagation();
+            this.close(slot, window, cx);
+        }
+    });
+
+    let mut card = div()
+        .id(key)
+        .track_focus(&open.panel)
+        .occlude()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .w(width)
+        .max_h(viewport.height - px(48.))
+        .bg(palette.bg_modal)
+        .rounded(theme::RADIUS_XL)
+        .shadow(palette.shadow_modal())
+        .overflow_hidden()
+        .on_key_down(escape)
+        .on_mouse_down_out(dismiss);
+    if let Some(height) = height {
+        card = card.h(height);
+    }
+
+    let body = div()
+        .id((key, 1usize))
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .flex_1()
+        .when_some(modal.body.clone(), |body, view| body.child(view));
+    // A dialog's body scrolls; a bare one lays out its own panes.
+    let body: AnyElement = if modal.bare {
+        body.overflow_hidden().into_any_element()
+    } else {
+        body.gap(px(12.))
+            .px(px(20.))
+            .pt(px(8.))
+            .pb(px(20.))
+            .overflow_y_scrollbar()
+            .into_any_element()
+    };
+
+    if !modal.bare {
+        let mut header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .pl(px(20.))
+            .pr(px(12.))
+            .pt(px(14.))
+            .pb(px(6.))
+            .child(
+                div()
+                    .min_w_0()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(modal.title.clone()),
+            );
+        if modal.closable {
+            header = header.child(close_button(key, palette, close_header));
+        }
+        card = card.child(header);
+    }
+    card = card.child(body);
+
+    let card = card.when(modal.bare && modal.closable, |card| {
+        card.child(
+            div()
+                .absolute()
+                .top(px(12.))
+                .right(px(12.))
+                .child(close_button(key, palette, close_bare)),
+        )
+    });
+
+    let mut backdrop = div()
+        .id((key, 0usize))
+        .absolute()
+        .inset_0()
+        .occlude()
+        .flex()
+        .justify_center()
+        .bg(palette.bg_overlay);
+    backdrop = if modal.top {
+        backdrop.items_start().pt(viewport.height * 0.12)
+    } else {
+        backdrop.items_center()
+    };
+    backdrop.child(card.focus_trap(key, &open.panel)).into_any_element()
+}
+
+/// The X of a modal, 28 px, in the top right corner of its header.
+fn close_button(
+    key: &'static str,
+    palette: &Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let hover = palette.bg_hover;
+    let pressed = palette.bg_active;
+    div()
+        .id((key, 2usize))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(28.))
+        .rounded(theme::RADIUS)
+        .cursor_pointer()
+        .tab_stop(true)
+        .hover(move |style| style.bg(hover))
+        .active(move |style| style.bg(pressed))
+        .on_click(on_click)
+        .child(icon(IconName::X, px(16.), palette.text_muted))
+}
+
+/// The toasts, bottom center, the newest last.
+fn render_toasts(toasts: &[Toast], palette: &Palette, cx: &mut Context<Overlays>) -> impl IntoElement {
+    div()
+        .absolute()
+        .bottom(px(16.))
+        .left_0()
+        .right_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(8.))
+        .px(px(16.))
+        .children(toasts.iter().map(|toast| {
+            let id = toast.id;
+            let dismiss = cx.listener(move |this: &mut Overlays, _: &ClickEvent, _, cx| {
+                this.dismiss_toast(id, cx);
+            });
+            let dot = match toast.kind {
+                ToastKind::Ok => palette.ok,
+                ToastKind::Error => palette.danger,
+                ToastKind::Info => palette.text_faint,
+            };
+            let hover = palette.bg_hover;
+            div()
+                .id(("toast", toast.id as usize))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .max_w(px(560.))
+                .pl(px(12.))
+                .pr(px(6.))
+                .py(px(8.))
+                .rounded(theme::RADIUS)
+                .bg(palette.bg_toast)
+                .text_color(palette.text_toast)
+                .text_size(theme::TEXT_UI)
+                .shadow(palette.shadow())
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(7.))
+                        .rounded_full()
+                        .bg(dot),
+                )
+                .child(div().min_w_0().child(toast.message.clone()))
+                .child(
+                    div()
+                        .id(("toast-dismiss", toast.id as usize))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(24.))
+                        .rounded(theme::RADIUS_SM)
+                        .opacity(0.7)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover).opacity(1.))
+                        .on_click(dismiss)
+                        .child(icon(IconName::X, px(14.), palette.text_toast)),
+                )
+        }))
+}
