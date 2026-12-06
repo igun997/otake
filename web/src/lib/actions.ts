@@ -1,5 +1,6 @@
 // Workspace operations shared by the tree, the palette, the ribbon, the editor and the views.
-import { api, type WorkspaceInfo } from './api';
+import { api, type ExportFormat, type WorkspaceInfo } from './api';
+import { downloadBlob } from './diagram/export';
 import { docs } from './stores/docs.svelte';
 import { meta } from './stores/meta.svelte';
 import { prompts } from './stores/prompts.svelte';
@@ -52,6 +53,16 @@ export async function createNoteAt(path: string, rename: boolean): Promise<void>
 export function createNote(dir: string): Promise<void> {
   const name = nextUntitled(workspace.entries, dir, 'Untitled', '.md');
   return createNoteAt(joinPath(dir, name), true);
+}
+
+/** Downloads a note as a Word or PDF file, or as an Excel workbook of its tables. */
+export async function exportNote(path: string, format: ExportFormat): Promise<void> {
+  try {
+    const { blob, name } = await api.exportNote(path, format);
+    downloadBlob(blob, name);
+  } catch (err) {
+    toasts.error(err);
+  }
 }
 
 export async function createFolder(dir: string): Promise<void> {

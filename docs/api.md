@@ -231,7 +231,18 @@ type Status = {
 
 ```ts
 type Kind = "folder" | "note" | "image" | "pdf" | "audio" | "video" | "other";
-type Entry = { path: string; name: string; kind: Kind; size: number; mtime: number };
+type Entry = { path: string; name: string; kind: Kind; size: number; mtime: number; tables?: number };
+// tables: notes only, when the note holds at least one table
+type Sheet = {
+  name: string;                 // at most 31 characters; no []:*?/\\
+  columns?: number[];           // column widths in characters
+  rows: Cell[][];               // the first row is the header
+  bold_header?: boolean;        // default true
+  freeze_header?: boolean;      // default true
+  number_format?: string;       // e.g. "#,##0.00", for numbers and formulas
+};
+// a Cell is a number, a boolean, a string (a formula when it starts with "="), null,
+// {"date": "YYYY-MM-DD"}, or {"formula": "=...", "format"?}, {"number" | "text", "format"?}
 type Link = {
   target: string;            // as written, without alias: "Note", "folder/Note#Heading", "pic.png"
   display: string | null;    // alias after "|"
@@ -283,6 +294,8 @@ type FileMeta = {
 | `DELETE /api/w/{id}/entry?path=` | | 204; moved to `.otake/trash/` |
 | `POST /api/w/{id}/upload?dir=&name=` | raw file bytes (any content type) | `Entry`; without `dir` the file goes to the attachments folder, an empty `dir` is the workspace root; an existing name gets a ` 1`, ` 2` suffix |
 | `GET /api/w/{id}/raw?path=` | | the file's bytes with its content type; `Range` supported |
+| `GET /api/w/{id}/export?path=&format=` | `format`: `docx`, `pdf` or `xlsx` | the note as a download: a Word or PDF file of all of it, or an Excel workbook of its tables (one sheet each, named after the heading above). Nothing is written to the workspace; a note without tables is 400 for `xlsx` |
+| `POST /api/w/{id}/documents` | `{"path": string, "format": "docx" \| "pdf", "markdown": string, "overwrite"?: bool}` or `{"path", "format": "xlsx", "sheets": Sheet[], "overwrite"?: bool}` | `Entry`; writes a document into the workspace. The extension of `path` must match `format` (added when missing); an existing file is 409 unless `overwrite` is set |
 | `GET /api/w/{id}/meta?path=` | | `FileMeta`; any file |
 | `POST /api/w/{id}/resolve` | `{"from": path, "links": string[]}` | `{"resolved": {"<link>": {"path": string, "kind": Kind} \| null}}`; the same resolver as `Link.resolved` |
 | `POST /api/w/{id}/media/process` | `{"path": path}` | 202; processes one image, audio or video file now, whatever its mode |
@@ -416,3 +429,6 @@ out while exactly one workspace is registered):
 | `similar` | `path`, `limit`? | notes close in meaning |
 | `daily_note` | | today's daily note, created when missing |
 | `create_minutes` | `path` | meeting minutes of a recording; answers when the note exists |
+| `export_note` | `path`, `format` (`docx`, `pdf`, `xlsx`), `destination`?, `overwrite`? | writes a note as a Word or PDF file, or its tables as a workbook, beside the note or at `destination`; answers the path written |
+| `create_document` | `path`, `format` (`docx`, `pdf`), `markdown`, `overwrite`? | writes a document from Markdown given in the call |
+| `create_spreadsheet` | `path`, `sheets` (see `Sheet` above), `overwrite`? | writes an Excel workbook; formulas are calculated when it is opened |

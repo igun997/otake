@@ -17,7 +17,9 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use futures_util::StreamExt;
 use otake_core::adapter::SearchMode;
+use otake_core::export::Format;
 use otake_core::kind::Kind;
+use otake_core::paths;
 use otake_core::session::{Event, Session};
 use otake_core::Error;
 use serde::Deserialize;
@@ -33,6 +35,7 @@ use crate::state::{AppEvent, AppState, Caller, Mode, VERSION};
 const COOKIE: &str = "otake_session";
 const JSON_BODY_LIMIT: usize = 64 * 1024 * 1024;
 
+#[derive(Debug)]
 pub struct ApiError {
     status: StatusCode,
     code: &'static str,
@@ -679,6 +682,103 @@ async fn daily(Ws(session): Ws) -> Api {
     Ok(Json(json!({"path": path, "created": created})))
 }
 
+// ----- documents ----------------------------------------------------------
+
+#[derive(Deserialize)]
+struct ExportQuery {
+    path: String,
+    format: String,
+}
+
+/// `GET /api/w/{id}/export?path=&format=`: a note as a Word, PDF or Excel file (its
+/// tables), sent as a download. Nothing is written to the workspace.
+async fn export(Ws(session): Ws, Query(query): Query<ExportQuery>) -> Api<Response> {
+    let format = Format::parse(&query.format)?;
+    let bytes = session.export_note(&query.path, format).await?;
+    let name = format!("{}.{}", paths::stem(&query.path), format.extension());
+    Ok((
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static(format.content_type()),
+            ),
+            (header::CONTENT_DISPOSITION, content_disposition(&name)),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+/// `attachment` with the name twice: ASCII for old clients, UTF-8 for the rest.
+fn content_disposition(name: &str) -> HeaderValue {
+    let ascii: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii() && !c.is_control() && c != '"' && c != '\\' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut encoded = String::with_capacity(name.len());
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    HeaderValue::from_str(&format!(
+        "attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}"
+    ))
+    .unwrap_or_else(|_| HeaderValue::from_static("attachment"))
+}
+
+#[derive(Deserialize)]
+struct DocumentCreate {
+    path: String,
+    format: String,
+    /// Word and PDF: the document as Markdown.
+    markdown: Option<String>,
+    /// Excel: the sheets of the workbook, as described in `docs/api.md`.
+    sheets: Option<Value>,
+    #[serde(default)]
+    overwrite: bool,
+}
+
+/// `POST /api/w/{id}/documents`: writes a Word, PDF or Excel file into the workspace.
+async fn document_create(Ws(session): Ws, Json(body): Json<DocumentCreate>) -> Api {
+    let format = Format::parse(&body.format)?;
+    let entry = match (format, body.markdown, body.sheets) {
+        (Format::Xlsx, None, Some(sheets)) => {
+            session
+                .create_spreadsheet(&body.path, &sheets, body.overwrite)
+                .await?
+        }
+        (Format::Xlsx, _, _) => {
+            return Err(ApiError::invalid(
+                "an xlsx document takes `sheets` and no `markdown`",
+            ))
+        }
+        (_, Some(markdown), None) => {
+            session
+                .create_document(&body.path, format, &markdown, body.overwrite)
+                .await?
+        }
+        (_, _, _) => {
+            return Err(ApiError::invalid(
+                "a docx or pdf document takes `markdown` and no `sheets`",
+            ))
+        }
+    };
+    Ok(Json(json!(entry)))
+}
+
 // ----- knowledge ----------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -1042,7 +1142,9 @@ pub fn router(state: Arc<AppState>) -> Router {
                 .delete(sync_file_delete)
                 .layer(DefaultBodyLimit::disable()),
         )
-        .route("/sync/derived", get(sync_derived));
+        .route("/sync/derived", get(sync_derived))
+        .route("/export", get(export))
+        .route("/documents", post(document_create));
 
     let protected = Router::new()
         .route("/api/logout", post(logout))
@@ -1151,6 +1253,117 @@ mod tests {
         state.instance().revoke_token("laptop").unwrap();
         assert!(state.authenticate(&device).is_none());
         assert!(caller(&cookie(&value), &state).is_none());
+    }
+
+    async fn send(
+        app: &axum::Router,
+        method: axum::http::Method,
+        uri: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> Response {
+        let mut builder = axum::http::Request::builder().method(method).uri(uri);
+        if let Some(token) = token {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let request = match body {
+            Some(json) => builder
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json.to_string()))
+                .expect("a request"),
+            None => builder.body(Body::empty()).expect("a request"),
+        };
+        app.clone().oneshot(request).await.expect("a response")
+    }
+
+    async fn bytes_of(response: Response) -> Vec<u8> {
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("a body")
+            .to_vec()
+    }
+
+    #[tokio::test]
+    async fn exports_download_and_documents_are_written_into_the_workspace() {
+        use axum::http::Method;
+        let root = tempfile::tempdir().expect("a folder");
+        let (state, id, device) = crate::state::testing::served(root.path()).await;
+        let session = state.session(&id).await.expect("the session");
+        session
+            .create_note("Processes/Plan.md", "# Plan\n\nText **here**.\n")
+            .await
+            .expect("a note");
+        let app = router(state.clone());
+        let export = format!("/api/w/{id}/export?path=Processes%2FPlan.md&format=pdf");
+
+        let anonymous = send(&app, Method::GET, &export, None, None).await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+        let download = send(&app, Method::GET, &export, Some(&device), None).await;
+        assert_eq!(download.status(), StatusCode::OK);
+        assert_eq!(download.headers()[header::CONTENT_TYPE], "application/pdf");
+        let disposition = download.headers()[header::CONTENT_DISPOSITION]
+            .to_str()
+            .expect("text")
+            .to_string();
+        assert!(
+            disposition.contains("filename=\"Plan.pdf\""),
+            "{disposition}"
+        );
+        assert!(bytes_of(download).await.starts_with(b"%PDF"));
+        assert!(
+            !root.path().join("Notes/Processes/Plan.pdf").exists(),
+            "an export writes nothing"
+        );
+
+        let no_tables = send(
+            &app,
+            Method::GET,
+            &format!("/api/w/{id}/export?path=Processes%2FPlan.md&format=xlsx"),
+            Some(&device),
+            None,
+        )
+        .await;
+        assert_eq!(no_tables.status(), StatusCode::BAD_REQUEST);
+
+        let documents = format!("/api/w/{id}/documents");
+        let create = |body: Value| send(&app, Method::POST, &documents, Some(&device), Some(body));
+        let made =
+            create(json!({"path": "Reports/Plan", "format": "docx", "markdown": "# Report\n"}))
+                .await;
+        assert_eq!(made.status(), StatusCode::OK);
+        assert!(root.path().join("Notes/Reports/Plan.docx").is_file());
+        let again =
+            create(json!({"path": "Reports/Plan.docx", "format": "docx", "markdown": "x"})).await;
+        assert_eq!(again.status(), StatusCode::CONFLICT);
+        let replaced = create(json!({
+            "path": "Reports/Plan.docx", "format": "docx", "markdown": "x", "overwrite": true
+        }))
+        .await;
+        assert_eq!(replaced.status(), StatusCode::OK);
+
+        let outside =
+            create(json!({"path": "../Plan.pdf", "format": "pdf", "markdown": "x"})).await;
+        assert_eq!(outside.status(), StatusCode::BAD_REQUEST);
+        let wrong_ext =
+            create(json!({"path": "Reports/Plan.pdf", "format": "docx", "markdown": "x"})).await;
+        assert_eq!(wrong_ext.status(), StatusCode::BAD_REQUEST);
+        let no_markdown = create(json!({"path": "Reports/Other.pdf", "format": "pdf"})).await;
+        assert_eq!(no_markdown.status(), StatusCode::BAD_REQUEST);
+
+        let sheet = create(json!({
+            "path": "Finance/Budget.xlsx",
+            "format": "xlsx",
+            "sheets": [{"name": "Budget", "rows": [["Item", "Amount"], ["Rent", 1200], ["Total", "=SUM(B2:B2)"]]}],
+        }))
+        .await;
+        assert_eq!(sheet.status(), StatusCode::OK);
+        assert!(root.path().join("Notes/Finance/Budget.xlsx").is_file());
+        let mixed = create(
+            json!({"path": "Finance/B.xlsx", "format": "xlsx", "sheets": [], "markdown": "x"}),
+        )
+        .await;
+        assert_eq!(mixed.status(), StatusCode::BAD_REQUEST);
     }
 
     #[test]

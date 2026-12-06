@@ -166,6 +166,11 @@ impl Workspace {
     /// Write through a temporary file and a rename, so a crash never leaves
     /// half a note. Returns the new mtime.
     pub fn write_text(&self, rel: &str, content: &str) -> Result<i64> {
+        self.write_bytes(rel, content.as_bytes())
+    }
+
+    /// Like [`Workspace::write_text`], for any file.
+    pub fn write_bytes(&self, rel: &str, content: &[u8]) -> Result<i64> {
         let abs = self.abs(rel)?;
         let dir = abs.parent().unwrap_or(&self.root);
         std::fs::create_dir_all(dir)?;

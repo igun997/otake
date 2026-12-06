@@ -10,6 +10,7 @@ pub mod adapter;
 pub mod app;
 pub mod diarize;
 pub mod error;
+pub mod export;
 pub mod index;
 pub mod kind;
 mod linking;

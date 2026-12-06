@@ -101,7 +101,23 @@ otake mcp --url https://otake.example --token …  # stdio, bridged to a server
 or point an MCP client at `POST <address>/mcp` with `Authorization: Bearer <token>`. Settings,
 Connect shows the exact configuration. Tools: `list_workspaces`, `search`, `read`, `list`,
 `write_note`, `append_note`, `move`, `delete`, `tags`, `similar`, `daily_note`,
-`create_minutes`.
+`create_minutes`, `export_note`, `create_document`, `create_spreadsheet`.
+
+### Documents
+
+A note becomes a Word or PDF file, or its tables an Excel workbook. In the app, the More menu of
+a note has Export as Word (.docx), Export as PDF and Export tables as Excel (.xlsx). Over HTTP,
+`GET /api/w/{id}/export?path=Plan.md&format=pdf` downloads the file, and
+`POST /api/w/{id}/documents` writes a document or workbook into the workspace. Agents get the
+same through `export_note`, `create_document` and `create_spreadsheet`; a workbook can hold
+formulas such as `=SUM(B2:B5)`, which Excel and LibreOffice calculate when the file opens.
+
+Word and PDF files keep the front matter as a table, the headings, lists, task lists, tables,
+code, links and the images of the workspace; Mermaid diagrams appear as their source. Excel
+gets one sheet per table, named after the heading above it. The PDF embeds Inter and
+JetBrains Mono, so it looks the same everywhere; a Word file names those fonts and uses them
+where they are installed. Nothing else needs to be installed: the files are written by Otake
+itself.
 
 ### Models
 

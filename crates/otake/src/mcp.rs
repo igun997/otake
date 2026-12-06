@@ -12,6 +12,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use otake_core::adapter::SearchMode;
+use otake_core::export::Format;
 use otake_core::kind::Kind;
 use otake_core::session::{FileMeta, Hit, NoteDoc, Session};
 use otake_core::{paths, Error};
@@ -746,7 +747,94 @@ fn tools() -> Vec<ToolDef> {
             input: schema(true, vec![("path", text("Path of the audio or video recording."))], &["path"]),
             hints: APPEND,
         },
+        ToolDef {
+            name: "export_note",
+            title: "Export note",
+            description: "Write a note as a Word (docx) or PDF file of the whole note, or as an Excel (xlsx) workbook of its tables, one sheet each named after the heading above the table. Front matter becomes a table, images of the workspace are embedded. The file goes next to the note unless `destination` names another path; the answer gives the path written. An existing file is replaced only with overwrite: true.",
+            input: schema(
+                true,
+                vec![
+                    ("path", text(PATH)),
+                    ("format", format_property(&["docx", "pdf", "xlsx"])),
+                    (
+                        "destination",
+                        text("Where to write the file, e.g. \"Exports/Plan.pdf\". Its extension must match the format; left out, the file goes beside the note with the note's name."),
+                    ),
+                    ("overwrite", flag("Replace the file when it exists. Without it an existing file is refused.")),
+                ],
+                &["path", "format"],
+            ),
+            hints: REPLACE,
+        },
+        ToolDef {
+            name: "create_document",
+            title: "Create document",
+            description: "Create a Word (docx) or PDF document from Markdown given in the call. Headings, paragraphs with emphasis, nested and task lists, tables, code blocks, links and images of the workspace (relative to the document's folder) are kept; wikilinks become their label. The title is the first heading, or the file name. An existing file is replaced only with overwrite: true.",
+            input: schema(
+                true,
+                vec![
+                    ("path", text("Where to write the document, e.g. \"Reports/Plan.docx\". Its extension must match the format; it is added when missing.")),
+                    ("format", format_property(&["docx", "pdf"])),
+                    ("markdown", text("The document as Markdown.")),
+                    ("overwrite", flag("Replace the file when it exists. Without it an existing file is refused.")),
+                ],
+                &["path", "format", "markdown"],
+            ),
+            hints: REPLACE,
+        },
+        ToolDef {
+            name: "create_spreadsheet",
+            title: "Create spreadsheet",
+            description: "Create an Excel workbook (xlsx) in the workspace from sheets of cells. A cell is a number, true or false, text, null (empty), a date as {\"date\": \"2026-12-06\"}, or a formula: text starting with '=' such as \"=SUM(B2:B5)\", or {\"formula\": \"=...\", \"format\": \"0.00%\"} for a format of its own. Formulas are calculated when the file is opened. The first row is a bold, frozen header unless bold_header or freeze_header is false. An existing file is replaced only with overwrite: true.",
+            input: schema(
+                true,
+                vec![
+                    ("path", text("Where to write the workbook, e.g. \"Finance/Budget.xlsx\". Its extension is added when missing.")),
+                    ("sheets", sheets_property()),
+                    ("overwrite", flag("Replace the file when it exists. Without it an existing file is refused.")),
+                ],
+                &["path", "sheets"],
+            ),
+            hints: REPLACE,
+        },
     ]
+}
+
+fn format_property(formats: &[&str]) -> Value {
+    json!({
+        "type": "string",
+        "enum": formats,
+        "description": format!("One of: {}.", formats.join(", ")),
+    })
+}
+
+fn sheets_property() -> Value {
+    json!({
+        "type": "array",
+        "minItems": 1,
+        "description": "The sheets, in order. Sheet names are unique, at most 31 characters, and contain none of []:*?/\\.",
+        "items": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "maxLength": 31, "description": "The sheet's name."},
+                "columns": {
+                    "type": "array",
+                    "items": {"type": "number", "minimum": 0, "maximum": 255},
+                    "description": "Column widths in characters, from the first column.",
+                },
+                "rows": {
+                    "type": "array",
+                    "description": "The rows from the top. Each row is an array of cells.",
+                    "items": {"type": "array", "items": {}},
+                },
+                "bold_header": {"type": "boolean", "default": true, "description": "Bold the first row."},
+                "freeze_header": {"type": "boolean", "default": true, "description": "Keep the first row in view when scrolling."},
+                "number_format": {"type": "string", "description": "Excel number format for numbers and formulas, e.g. #,##0.00 or 0.0%."},
+            },
+            "required": ["name", "rows"],
+            "additionalProperties": false,
+        },
+    })
 }
 
 fn tool_catalogue() -> Value {
@@ -867,6 +955,23 @@ enum Action {
     CreateMinutes {
         path: String,
     },
+    ExportNote {
+        path: String,
+        format: Format,
+        destination: Option<String>,
+        overwrite: bool,
+    },
+    CreateDocument {
+        path: String,
+        format: Format,
+        markdown: String,
+        overwrite: bool,
+    },
+    CreateSpreadsheet {
+        path: String,
+        sheets: Value,
+        overwrite: bool,
+    },
 }
 
 impl Action {
@@ -945,6 +1050,27 @@ fn parse_call(name: &str, args: &Map<String, Value>) -> Result<Invocation, Strin
         "create_minutes" => in_workspace(Action::CreateMinutes {
             path: required_text(args, "path")?,
         }),
+        "export_note" => in_workspace(Action::ExportNote {
+            path: required_text(args, "path")?,
+            format: format_arg(args, &["docx", "pdf", "xlsx"])?,
+            destination: text_arg(args, "destination")?,
+            overwrite: flag_arg(args, "overwrite")?,
+        }),
+        "create_document" => in_workspace(Action::CreateDocument {
+            path: required_text(args, "path")?,
+            format: format_arg(args, &["docx", "pdf"])?,
+            markdown: required_text(args, "markdown")?,
+            overwrite: flag_arg(args, "overwrite")?,
+        }),
+        "create_spreadsheet" => in_workspace(Action::CreateSpreadsheet {
+            path: required_text(args, "path")?,
+            sheets: match args.get("sheets") {
+                Some(sheets @ Value::Array(_)) => sheets.clone(),
+                Some(_) => return Err("`sheets` must be an array of sheets".to_string()),
+                None => return Err("`sheets` is required".to_string()),
+            },
+            overwrite: flag_arg(args, "overwrite")?,
+        }),
         _ => Err(format!("unknown tool: {name}")),
     }?;
     Ok(Invocation { workspace, call })
@@ -995,6 +1121,15 @@ fn number_arg(
                 )
             }),
     }
+}
+
+/// The `format` argument, one of `allowed`.
+fn format_arg(args: &Map<String, Value>, allowed: &[&str]) -> Result<Format, String> {
+    let given = required_text(args, "format")?;
+    if !allowed.contains(&given.as_str()) {
+        return Err(format!("`format` must be one of: {}", allowed.join(", ")));
+    }
+    Format::parse(&given).map_err(|e| e.to_string())
 }
 
 fn mode_arg(args: &Map<String, Value>) -> Result<SearchMode, String> {
@@ -1105,6 +1240,47 @@ async fn session_tool(session: &Session, action: Action) -> Result<Output, ApiEr
         Action::CreateMinutes { path } => {
             let note = session.minutes(&checked(&path)?).await?;
             Output::text(format!("Meeting minutes are in {note}."))
+        }
+        Action::ExportNote {
+            path,
+            format,
+            destination,
+            overwrite,
+        } => {
+            let note = checked(&path)?;
+            let destination = destination.as_deref().map(checked).transpose()?;
+            let entry = session
+                .save_export(&note, format, destination.as_deref(), overwrite)
+                .await?;
+            Output::with(
+                format!(
+                    "Exported {note} as {} to {}.",
+                    format.extension(),
+                    entry.path
+                ),
+                to_json(&entry),
+            )
+        }
+        Action::CreateDocument {
+            path,
+            format,
+            markdown,
+            overwrite,
+        } => {
+            let entry = session
+                .create_document(&checked(&path)?, format, &markdown, overwrite)
+                .await?;
+            Output::with(format!("Created {}.", entry.path), to_json(&entry))
+        }
+        Action::CreateSpreadsheet {
+            path,
+            sheets,
+            overwrite,
+        } => {
+            let entry = session
+                .create_spreadsheet(&checked(&path)?, &sheets, overwrite)
+                .await?;
+            Output::with(format!("Created {}.", entry.path), to_json(&entry))
         }
     })
 }
@@ -1572,7 +1748,7 @@ mod tests {
         let reply =
             answer(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).expect("a reply");
         let tools = reply["result"]["tools"].as_array().expect("a tools array");
-        assert_eq!(tools.len(), 12);
+        assert_eq!(tools.len(), 15);
         for tool in tools {
             assert!(tool["name"].as_str().is_some_and(|name| !name.is_empty()));
             assert!(tool["title"].is_string());
@@ -1643,6 +1819,17 @@ mod tests {
             call("read", json!({})),
             call("read", json!({"path": 3})),
             call("list_workspaces", json!({"workspace": "Notes"})),
+            call("export_note", json!({"path": "a.md"})),
+            call("export_note", json!({"path": "a.md", "format": "odt"})),
+            call(
+                "create_document",
+                json!({"path": "a.pdf", "format": "xlsx", "markdown": "x"}),
+            ),
+            call(
+                "create_spreadsheet",
+                json!({"path": "a.xlsx", "sheets": "Budget"}),
+            ),
+            call("create_spreadsheet", json!({"path": "a.xlsx"})),
             json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "ping", "arguments": 3}}),
         ];
         for message in bad {
@@ -1686,6 +1873,78 @@ mod tests {
         assert_eq!(join_append("", "B"), "B\n");
         assert_eq!(join_append("A", ""), "A\n");
         assert_eq!(join_append("", ""), "");
+    }
+
+    #[tokio::test]
+    async fn export_and_document_tools_write_files_and_refuse_to_replace_them() {
+        let root = tempfile::tempdir().expect("a folder");
+        let (state, id, _) = crate::state::testing::served(root.path()).await;
+        let session = state.session(&id).await.expect("the session");
+        session
+            .create_note("Plan.md", "# Plan\n\n| A | B |\n|---|---|\n| x | 2 |\n")
+            .await
+            .expect("a note");
+        let workspace = root.path().join("Notes");
+
+        let exported = handle(
+            &state,
+            call("export_note", json!({"path": "Plan.md", "format": "xlsx"})),
+        )
+        .await
+        .expect("a reply");
+        assert_eq!(exported["result"]["isError"], false, "{exported}");
+        assert_eq!(exported["result"]["structuredContent"]["path"], "Plan.xlsx");
+        assert!(workspace.join("Plan.xlsx").is_file());
+
+        let pdf = handle(
+            &state,
+            call(
+                "export_note",
+                json!({"path": "Plan.md", "format": "pdf", "destination": "Exports/Plan"}),
+            ),
+        )
+        .await
+        .expect("a reply");
+        assert_eq!(
+            pdf["result"]["structuredContent"]["path"], "Exports/Plan.pdf",
+            "{pdf}"
+        );
+
+        let refused = handle(
+            &state,
+            call(
+                "export_note",
+                json!({"path": "Plan.md", "format": "pdf", "destination": "Exports/Plan.pdf"}),
+            ),
+        )
+        .await
+        .expect("a reply");
+        assert_eq!(refused["result"]["isError"], true);
+        assert!(refused["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("overwrite"));
+
+        let document = handle(
+            &state,
+            call("create_document", json!({"path": "Reports/Plan.docx", "format": "docx", "markdown": "# Plan\n\nHello.\n"})),
+        )
+        .await
+        .expect("a reply");
+        assert_eq!(document["result"]["isError"], false, "{document}");
+        assert!(workspace.join("Reports/Plan.docx").is_file());
+
+        let sheet = handle(
+            &state,
+            call(
+                "create_spreadsheet",
+                json!({"path": "Budget.xlsx", "sheets": [{"name": "Items", "rows": [["Item"], [1], ["=SUM(A2:A2)"]]}]}),
+            ),
+        )
+        .await
+        .expect("a reply");
+        assert_eq!(sheet["result"]["isError"], false, "{sheet}");
+        assert!(workspace.join("Budget.xlsx").is_file());
     }
 
     #[test]

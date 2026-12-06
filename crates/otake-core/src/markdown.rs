@@ -38,6 +38,8 @@ pub struct ParsedNote {
     pub aliases: Vec<String>,
     pub headings: Vec<Heading>,
     pub links: Vec<RawLink>,
+    /// Tables written in GFM form, outside code.
+    pub tables: usize,
 }
 
 const CONTEXT_MAX: usize = 240;
@@ -48,6 +50,7 @@ pub fn parse(src: &str) -> ParsedNote {
 
     let mut fence: Option<(char, usize)> = None;
     let mut offset = body_start;
+    let mut previous = "";
     for (line_no, raw) in (first_line..).zip(src[body_start..].split_inclusive('\n')) {
         let line = raw.trim_end_matches(['\n', '\r']);
         let trimmed = line.trim_start();
@@ -60,9 +63,14 @@ pub fn parse(src: &str) -> ParsedNote {
                 if let Some(heading) = heading(trimmed, line_no) {
                     note.headings.push(heading);
                 }
+                // A table's delimiter row sits under its header row, which has pipes too.
+                if previous.contains('|') && is_table_delimiter(trimmed) {
+                    note.tables += 1;
+                }
                 scan_line(line, line_no, offset, &mut note);
             }
         }
+        previous = if fence.is_none() { line } else { "" };
         offset += raw.len();
     }
     note
@@ -165,6 +173,15 @@ fn is_tag(tag: &str) -> bool {
     !tag.is_empty()
         && tag.chars().all(is_tag_char)
         && tag.chars().any(|c| !c.is_numeric() && c != '/')
+}
+
+/// `|---|:--:|`: a GFM table delimiter row.
+fn is_table_delimiter(trimmed: &str) -> bool {
+    trimmed.contains('|')
+        && trimmed.contains('-')
+        && trimmed
+            .chars()
+            .all(|c| matches!(c, '|' | ':' | '-' | ' ' | '\t'))
 }
 
 fn fence_marker(trimmed: &str) -> Option<(char, usize)> {

@@ -525,7 +525,21 @@ impl Session {
     // ----- files ------------------------------------------------------
 
     pub fn tree(&self) -> Value {
-        json!({"name": self.workspace.name(), "entries": self.index().entries()})
+        let index = self.index();
+        let entries: Vec<Value> = index
+            .entries()
+            .iter()
+            .map(|entry| {
+                let mut value = json!(entry);
+                // Notes say how many tables they hold, so the UI knows when Excel export applies.
+                let tables = index.note(&entry.path).map_or(0, |note| note.tables);
+                if tables > 0 {
+                    value["tables"] = json!(tables);
+                }
+                value
+            })
+            .collect();
+        json!({"name": self.workspace.name(), "entries": entries})
     }
 
     fn note_path(path: &str) -> Result<String> {
