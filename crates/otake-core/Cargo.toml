@@ -12,19 +12,31 @@ async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
 dirs.workspace = true
+docx-rs = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+miniz_oxide = "0.8"
 notify = "8"
 pdf-extract = "0.9"
+pdf-writer = "0.14"
+pulldown-cmark = { version = "0.13", default-features = false }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+subsetter = "0.2"
 tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 toml = "0.8"
 tracing.workspace = true
+ttf-parser = "0.25"
 uuid.workspace = true
 walkdir = "2"
+zip = { version = "8", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+lopdf = "0.36"
+roxmltree = "0.21"
 
 [lints]
 workspace = true

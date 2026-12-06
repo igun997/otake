@@ -639,3 +639,32 @@ impl AppState {
         self.workspace_info(&created.id).await
     }
 }
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    use crate::instance::testing::empty_instance;
+    use otake_core::app::AppStore;
+
+    /// A server rooted at `root` with one workspace, `Notes`, and a device token.
+    /// Returns the state, the workspace's id and the device token.
+    pub async fn served(root: &std::path::Path) -> (Arc<AppState>, String, String) {
+        let mut instance = empty_instance();
+        let (_, device) = instance
+            .add_token("laptop", Role::Device, None)
+            .expect("a device token");
+        let store = AppStore::at(&root.join("app.json"));
+        let state = Arc::new(AppState::new(
+            Mode::Server,
+            Some(root.to_path_buf()),
+            None,
+            instance,
+            store,
+        ));
+        let created = state
+            .create_workspace("Notes", None, false)
+            .await
+            .expect("a workspace");
+        (state, created.id, device)
+    }
+}

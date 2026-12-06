@@ -946,6 +946,18 @@ impl Api {
         ))
     }
 
+    /// A note as a Word, PDF or Excel file (`format`: `docx`, `pdf` or `xlsx`): the file's bytes.
+    pub fn export_note(&self, ws: &str, path: &str, format: &str) -> Call<Vec<u8>> {
+        let mut query = Self::at(path);
+        query.push(("format", format.to_owned()));
+        Box::pin(self.send(Method::GET, Self::of(ws, "/export"), query, Body::None))
+    }
+
+    /// Writes a Word, PDF or Excel document into the workspace: the body of `POST /documents`.
+    pub fn create_document(&self, ws: &str, body: Value) -> Call<Entry> {
+        self.call(Method::POST, Self::of(ws, "/documents"), Vec::new(), Body::Json(body))
+    }
+
     pub fn meta(&self, ws: &str, path: &str) -> Call<FileMeta> {
         self.get_with(Self::of(ws, "/meta"), Self::at(path))
     }

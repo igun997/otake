@@ -113,7 +113,13 @@ export type Status = {
 };
 
 export type Kind = 'folder' | 'note' | 'image' | 'pdf' | 'audio' | 'video' | 'other';
-export type Entry = { path: string; name: string; kind: Kind; size: number; mtime: number };
+/** `tables` is set on notes that hold at least one table. */
+export type Entry = { path: string; name: string; kind: Kind; size: number; mtime: number; tables?: number };
+
+export type ExportFormat = 'docx' | 'pdf' | 'xlsx';
+
+/** A file the server built for a download, with the name it gave it. */
+export type Download = { blob: Blob; name: string };
 
 export type Link = {
   target: string;
@@ -232,6 +238,40 @@ type RequestOptions = {
   expectAuth?: boolean;
 };
 
+/** The error an answer with a failure status stands for. */
+async function failure(res: Response, expectAuth: boolean): Promise<ApiError> {
+  let code = 'internal';
+  let message = `Request failed (${res.status})`;
+  try {
+    const data = (await res.json()) as { error?: string; message?: string };
+    if (data.error) code = data.error;
+    if (data.message) message = data.message;
+  } catch {
+    // Non-JSON error body: keep the generic message.
+  }
+  if (res.status === 401 && !expectAuth) unauthorizedHandler?.();
+  return new ApiError(res.status, code, message);
+}
+
+/** The name in a `Content-Disposition` header: the UTF-8 form when there is one. */
+function fileName(disposition: string | null): string {
+  const encoded = disposition?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded);
+    } catch {
+      // Not valid percent-encoding: fall back to the plain name.
+    }
+  }
+  return disposition?.match(/filename="([^"]+)"/i)?.[1] ?? 'download';
+}
+
+async function download(url: string): Promise<Download> {
+  const res = await fetch(url, { credentials: 'same-origin' });
+  if (!res.ok) throw await failure(res, false);
+  return { blob: await res.blob(), name: fileName(res.headers.get('Content-Disposition')) };
+}
+
 async function request<T>(url: string, opts: RequestOptions = {}): Promise<T> {
   const headers: Record<string, string> = {};
   let body: BodyInit | undefined;
@@ -250,19 +290,7 @@ async function request<T>(url: string, opts: RequestOptions = {}): Promise<T> {
     credentials: 'same-origin',
   });
 
-  if (!res.ok) {
-    let code = 'internal';
-    let message = `Request failed (${res.status})`;
-    try {
-      const data = (await res.json()) as { error?: string; message?: string };
-      if (data.error) code = data.error;
-      if (data.message) message = data.message;
-    } catch {
-      // Non-JSON error body: keep the generic message.
-    }
-    if (res.status === 401 && !opts.expectAuth) unauthorizedHandler?.();
-    throw new ApiError(res.status, code, message);
-  }
+  if (!res.ok) throw await failure(res, opts.expectAuth ?? false);
 
   if (res.status === 204) return undefined as T;
   const text = await res.text();
@@ -363,4 +391,6 @@ export const api = {
   tags: () => request<TagCount[]>(wsUrl('/tags')),
   tag: (name: string) => request<TagNote[]>(wsUrl(`/tag${qs({ name })}`)),
   graph: () => request<GraphResponse>(wsUrl('/graph')),
+  /** A note as a Word or PDF file, or as a workbook of its tables. Nothing is written to the workspace. */
+  exportNote: (path: string, format: ExportFormat) => download(wsUrl(`/export${qs({ path, format })}`)),
 };
