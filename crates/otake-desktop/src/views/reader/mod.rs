@@ -113,11 +113,13 @@ pub(super) struct Pass {
     /// Inside a row of words and pieces that wraps: how many runs of text it
     /// has so far. `None` outside such a row.
     row_runs: Option<usize>,
+    /// How many lists the pass is inside: a nested list has another marker.
+    list_depth: u8,
 }
 
-/// Starts every run of a wrapping row but its first. It has no width; in
-/// copied text it tells a new run of the same line from a new block (see
-/// [`joined`]).
+/// Starts every run of a wrapping row but its first, and ends a run that ends in a
+/// space. It has no width; in copied text it tells a new run of the same line from a
+/// new block (see [`joined`]), and marks the space a selection would not paint.
 pub const RUN_JOIN: char = '\u{200B}';
 
 /// Text copied from a note as it reads: the selection gives every run on a
@@ -126,6 +128,7 @@ pub fn joined(copied: &str) -> String {
     copied
         .replace(&format!("\n{RUN_JOIN}"), "")
         .replace(RUN_JOIN, "")
+        .replace(" \n", "\n")
 }
 
 impl Pass {
@@ -411,6 +414,7 @@ impl Reader {
             order: 0,
             ids: 0,
             row_runs: None,
+            list_depth: 0,
         }
     }
 

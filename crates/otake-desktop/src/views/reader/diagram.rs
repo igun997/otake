@@ -237,7 +237,8 @@ impl Render for Viewer {
                 let origin = this.viewport.get().origin;
                 let local = event.position - origin;
                 let dy = f32::from(event.delta.pixel_delta(px(20.)).y);
-                this.zoom_at(f32::from(local.x), f32::from(local.y), (-dy * 0.0015).exp());
+                // A wheel step up zooms in, as the web's wheel listener does (about 15 % a notch).
+                this.zoom_at(f32::from(local.x), f32::from(local.y), (dy * 0.0025).exp());
                 cx.notify();
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {

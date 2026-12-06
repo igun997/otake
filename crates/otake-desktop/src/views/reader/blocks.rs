@@ -228,15 +228,27 @@ impl Reader {
                         .child(label)
                         .into_any_element()
                 }
-                None => div()
-                    .w(px(24.))
-                    .h(px(24.))
-                    .flex()
-                    .items_center()
-                    .pl(px(12.))
-                    .child(div().size(px(5.)).rounded_full().bg(pass.palette.text))
-                    .into_any_element(),
+                None => {
+                    let dot = div().size(px(5.)).flex_none();
+                    let dot = match pass.list_depth % 3 {
+                        0 => dot.rounded_full().bg(pass.palette.text),
+                        1 => dot
+                            .rounded_full()
+                            .border_1()
+                            .border_color(pass.palette.text),
+                        _ => dot.bg(pass.palette.text),
+                    };
+                    div()
+                        .w(px(24.))
+                        .h(px(24.))
+                        .flex()
+                        .items_center()
+                        .pl(px(12.))
+                        .child(dot)
+                        .into_any_element()
+                }
             };
+            pass.list_depth += 1;
             let content = self.blocks(
                 &item.blocks,
                 pass,
@@ -247,6 +259,7 @@ impl Reader {
                 },
             );
             pass.done = outer_done;
+            pass.list_depth -= 1;
             items = items.child(
                 div()
                     .flex()
