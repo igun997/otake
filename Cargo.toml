@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/otake-core", "crates/otake-uteke", "crates/otake"]
+members = ["crates/otake-core", "crates/otake-uteke", "crates/otake", "crates/otake-desktop"]
 
 [workspace.package]
 version = "0.2.0"
@@ -12,6 +12,7 @@ rust-version = "1.82"
 [workspace.dependencies]
 otake-core = { path = "crates/otake-core" }
 otake-uteke = { path = "crates/otake-uteke" }
+otake = { path = "crates/otake" }
 
 async-trait = "0.1"
 base64 = "0.22"
@@ -37,3 +38,10 @@ strip = true
 
 [profile.dev]
 debug = "line-tables-only"
+
+# For looking at the desktop app while working on it: quick to build, small
+# to copy from the build machine, fast enough to draw.
+[profile.look]
+inherits = "dev"
+debug = false
+opt-level = 1

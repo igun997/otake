@@ -1,0 +1,437 @@
+//! One open workspace as the window knows it: its files, its state, its
+//! tabs. Views read it and subscribe to [`Changed`]; they never talk to
+//! each other.
+
+use std::collections::HashSet;
+
+use gpui_kit::{App, AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
+
+use crate::api::{Api, ApiError, Entry, Kind, Live, RemoteStatus, Settings, Status, WorkspaceInfo};
+use crate::app::Otake;
+use crate::paths::{self, TreeRow};
+use crate::prefs::SavedTab;
+
+/// The key of the graph's tab. No file has this path.
+pub const GRAPH_KEY: &str = "\u{0}graph";
+
+/// What a tab shows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Target {
+    File { path: String, kind: Kind },
+    Graph,
+}
+
+impl Target {
+    /// What tells this tab from the others: the path, or [`GRAPH_KEY`].
+    pub fn key(&self) -> &str {
+        match self {
+            Target::File { path, .. } => path,
+            Target::Graph => GRAPH_KEY,
+        }
+    }
+
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            Target::File { path, .. } => Some(path),
+            Target::Graph => None,
+        }
+    }
+
+    pub fn title(&self) -> SharedString {
+        match self {
+            Target::File { path, kind } => paths::entry_name(paths::basename(path), *kind)
+                .to_owned()
+                .into(),
+            Target::Graph => "Graph view".into(),
+        }
+    }
+}
+
+/// Something about the workspace changed. Views that show it look again.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Changed {
+    /// Files were added, removed or renamed.
+    Tree,
+    /// The content of a file changed, here or elsewhere.
+    File {
+        path: String,
+        mtime: i64,
+    },
+    /// Backlinks, generated text or minutes of a file changed.
+    Meta {
+        path: String,
+    },
+    /// Engine, index or media queue state.
+    Status,
+    /// The link to a server.
+    Remote,
+    Settings,
+    /// The open tabs or the active one.
+    Tabs,
+    /// A file or folder moved: what was at `from` is at `to`.
+    Moved {
+        from: String,
+        to: String,
+    },
+}
+
+pub struct Workspace {
+    pub info: WorkspaceInfo,
+    pub entries: Vec<Entry>,
+    pub status: Option<Status>,
+    pub remote: Option<RemoteStatus>,
+    pub settings: Option<Settings>,
+    /// Why the workspace could not be read, when it could not.
+    pub error: Option<SharedString>,
+    pub tabs: Vec<Target>,
+    active: Option<String>,
+    expanded: HashSet<String>,
+    /// The tabs of the last run, until the first file list says which of
+    /// them still exist.
+    restore: Option<(Vec<SavedTab>, Option<String>)>,
+    api: Api,
+    _changes: Task<()>,
+}
+
+impl EventEmitter<Changed> for Workspace {}
+
+impl Workspace {
+    pub fn new(info: WorkspaceInfo, cx: &mut Context<Self>) -> Workspace {
+        let otake = cx.global::<Otake>();
+        let api = otake.api.clone();
+        let saved = otake
+            .prefs
+            .workspaces
+            .get(&info.id)
+            .cloned()
+            .unwrap_or_default();
+
+        let mut changes = api.changes(Some(&info.id));
+        let listening = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            while let Some(change) = changes.recv().await {
+                if this.update(cx, |this, cx| this.heard(change, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let mut workspace = Workspace {
+            info,
+            entries: Vec::new(),
+            status: None,
+            remote: None,
+            settings: None,
+            error: None,
+            tabs: Vec::new(),
+            active: None,
+            expanded: saved.expanded.into_iter().collect(),
+            restore: Some((saved.tabs, saved.active)),
+            api,
+            _changes: listening,
+        };
+        workspace.load_settings(cx);
+        workspace.load_tree(cx);
+        workspace.load_status(cx);
+        workspace.load_remote(cx);
+        workspace
+    }
+
+    pub fn id(&self) -> &str {
+        &self.info.id
+    }
+
+    pub fn api(&self) -> &Api {
+        &self.api
+    }
+
+    // ----- what the server says ---------------------------------------------
+
+    fn heard(&mut self, change: Live, cx: &mut Context<Self>) {
+        match change {
+            Live::Tree => self.load_tree(cx),
+            Live::Status => self.load_status(cx),
+            Live::Remote => self.load_remote(cx),
+            Live::File { path, mtime } => cx.emit(Changed::File { path, mtime }),
+            Live::Meta { path } => cx.emit(Changed::Meta { path }),
+            Live::Reconnected => {
+                self.load_tree(cx);
+                self.load_status(cx);
+                self.load_remote(cx);
+                self.load_settings(cx);
+            }
+            Live::Workspaces | Live::Requirements => {}
+        }
+    }
+
+    /// Run a call and hand its answer to `then` on the main thread.
+    fn fetch<T: 'static>(
+        &self,
+        call: crate::api::Call<T>,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<T, ApiError>, &mut Context<Self>) + 'static,
+    ) {
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let answer = call.await;
+            this.update(cx, |this, cx| then(this, answer, cx)).ok();
+        })
+        .detach();
+    }
+
+    pub fn load_tree(&mut self, cx: &mut Context<Self>) {
+        self.fetch(self.api.tree(self.id()), cx, |this, answer, cx| {
+            match answer {
+                Ok(tree) => {
+                    this.entries = tree.entries;
+                    this.error = None;
+                    this.info.name = tree.name;
+                    this.reconcile_tabs(cx);
+                }
+                Err(e) => this.error = Some(e.message.into()),
+            }
+            cx.emit(Changed::Tree);
+            cx.notify();
+        });
+    }
+
+    pub fn load_status(&mut self, cx: &mut Context<Self>) {
+        self.fetch(self.api.status(self.id()), cx, |this, answer, cx| {
+            if let Ok(status) = answer {
+                this.status = Some(status);
+                cx.emit(Changed::Status);
+                cx.notify();
+            }
+        });
+    }
+
+    pub fn load_remote(&mut self, cx: &mut Context<Self>) {
+        self.fetch(self.api.remote(self.id()), cx, |this, answer, cx| {
+            if let Ok(remote) = answer {
+                this.remote = Some(remote);
+                cx.emit(Changed::Remote);
+                cx.notify();
+            }
+        });
+    }
+
+    pub fn load_settings(&mut self, cx: &mut Context<Self>) {
+        self.fetch(self.api.settings(self.id()), cx, |this, answer, cx| {
+            if let Ok(settings) = answer {
+                this.set_settings(settings, cx);
+            }
+        });
+    }
+
+    /// The settings as the server just answered them.
+    pub fn set_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
+        self.settings = Some(settings);
+        cx.emit(Changed::Settings);
+        cx.notify();
+    }
+
+    // ----- files ----------------------------------------------------------------
+
+    pub fn entry(&self, path: &str) -> Option<&Entry> {
+        self.entries.iter().find(|entry| entry.path == path)
+    }
+
+    pub fn kind_of(&self, path: &str) -> Option<Kind> {
+        self.entry(path).map(|entry| entry.kind)
+    }
+
+    pub fn is_expanded(&self, path: &str) -> bool {
+        self.expanded.contains(path)
+    }
+
+    /// The visible rows of the file tree.
+    pub fn tree_rows(&self) -> Vec<TreeRow> {
+        paths::tree_rows(&self.entries, &|path| self.expanded.contains(path))
+    }
+
+    pub fn toggle_folder(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !self.expanded.remove(path) {
+            self.expanded.insert(path.to_owned());
+        }
+        self.remember(cx);
+        cx.notify();
+    }
+
+    /// Open every folder above `path`, so that its row is in the tree.
+    pub fn reveal(&mut self, path: &str, cx: &mut Context<Self>) {
+        let mut dir = paths::dirname(path);
+        while !dir.is_empty() {
+            self.expanded.insert(dir.to_owned());
+            dir = paths::dirname(dir);
+        }
+        self.remember(cx);
+        cx.notify();
+    }
+
+    pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        self.expanded.clear();
+        self.remember(cx);
+        cx.notify();
+    }
+
+    // ----- tabs -----------------------------------------------------------------
+
+    pub fn active(&self) -> Option<&Target> {
+        let key = self.active.as_deref()?;
+        self.tabs.iter().find(|tab| tab.key() == key)
+    }
+
+    pub fn active_key(&self) -> Option<&str> {
+        self.active.as_deref()
+    }
+
+    /// Open a file of the workspace in a tab, or go to its tab.
+    pub fn open_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        match self.kind_of(path) {
+            Some(Kind::Folder) => {
+                if !self.is_expanded(path) {
+                    self.toggle_folder(path, cx);
+                }
+            }
+            Some(kind) => self.open(
+                Target::File {
+                    path: path.to_owned(),
+                    kind,
+                },
+                cx,
+            ),
+            None => {}
+        }
+    }
+
+    pub fn open_graph(&mut self, cx: &mut Context<Self>) {
+        self.open(Target::Graph, cx);
+    }
+
+    pub fn open(&mut self, target: Target, cx: &mut Context<Self>) {
+        let key = target.key().to_owned();
+        if !self.tabs.iter().any(|tab| tab.key() == key) {
+            self.tabs.push(target);
+        }
+        self.active = Some(key);
+        self.tabs_changed(cx);
+    }
+
+    pub fn activate(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.tabs.iter().any(|tab| tab.key() == key) && self.active.as_deref() != Some(key) {
+            self.active = Some(key.to_owned());
+            self.tabs_changed(cx);
+        }
+    }
+
+    /// Close a tab. When it was the active one, its right neighbour takes
+    /// over, else its left one.
+    pub fn close(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.key() == key) else {
+            return;
+        };
+        self.tabs.remove(index);
+        if self.active.as_deref() == Some(key) {
+            self.active = self
+                .tabs
+                .get(index)
+                .or_else(|| index.checked_sub(1).and_then(|left| self.tabs.get(left)))
+                .map(|tab| tab.key().to_owned());
+        }
+        self.tabs_changed(cx);
+    }
+
+    pub fn close_active(&mut self, cx: &mut Context<Self>) {
+        if let Some(key) = self.active.clone() {
+            self.close(&key, cx);
+        }
+    }
+
+    /// A file or folder was renamed or moved by this window: its tabs and
+    /// open folders follow it. The file list follows by itself.
+    pub fn moved(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        for tab in &mut self.tabs {
+            if let Target::File { path, .. } = tab {
+                *path = paths::remap(path, from, to);
+            }
+        }
+        if let Some(active) = &mut self.active {
+            if active != GRAPH_KEY {
+                *active = paths::remap(active, from, to);
+            }
+        }
+        self.expanded = self
+            .expanded
+            .iter()
+            .map(|path| paths::remap(path, from, to))
+            .collect();
+        cx.emit(Changed::Moved {
+            from: from.to_owned(),
+            to: to.to_owned(),
+        });
+        self.tabs_changed(cx);
+    }
+
+    fn tabs_changed(&mut self, cx: &mut Context<Self>) {
+        self.remember(cx);
+        cx.emit(Changed::Tabs);
+        cx.notify();
+    }
+
+    /// After a new file list: bring back the tabs of the last run once, and
+    /// close the tabs of files that are gone.
+    fn reconcile_tabs(&mut self, cx: &mut Context<Self>) {
+        if let Some((saved, active)) = self.restore.take() {
+            for tab in saved {
+                let target = if tab.graph {
+                    Target::Graph
+                } else {
+                    match self.kind_of(&tab.path) {
+                        Some(kind) if kind != Kind::Folder => Target::File {
+                            path: tab.path,
+                            kind,
+                        },
+                        _ => continue,
+                    }
+                };
+                if !self.tabs.iter().any(|open| open.key() == target.key()) {
+                    self.tabs.push(target);
+                }
+            }
+            self.active = active
+                .filter(|key| self.tabs.iter().any(|tab| tab.key() == key))
+                .or_else(|| self.tabs.last().map(|tab| tab.key().to_owned()));
+            self.tabs_changed(cx);
+            return;
+        }
+        let gone: Vec<String> = self
+            .tabs
+            .iter()
+            .filter_map(Target::path)
+            .filter(|path| self.entry(path).is_none())
+            .map(str::to_owned)
+            .collect();
+        for key in gone {
+            self.close(&key, cx);
+        }
+    }
+
+    fn remember(&self, cx: &mut App) {
+        let id = self.info.id.clone();
+        let tabs = self
+            .tabs
+            .iter()
+            .map(|tab| SavedTab {
+                path: tab.path().unwrap_or_default().to_owned(),
+                graph: matches!(tab, Target::Graph),
+            })
+            .collect();
+        let mut expanded: Vec<String> = self.expanded.iter().cloned().collect();
+        expanded.sort();
+        let active = self.active.clone();
+        let otake = cx.global_mut::<Otake>();
+        let saved = otake.prefs.workspace(&id);
+        saved.tabs = tabs;
+        saved.active = active;
+        saved.expanded = expanded;
+        otake.prefs.save();
+    }
+}

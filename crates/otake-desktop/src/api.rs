@@ -1,0 +1,1162 @@
+//! The typed client of Otake's HTTP API (`docs/api.md`). Everything a window
+//! knows about workspaces comes through here, from the Otake this process
+//! hosts or from the one already running on the machine.
+//!
+//! Requests run on the Tokio runtime the app owns; what a call returns is a
+//! plain future, so the UI's own executor can await it.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use reqwest::Method;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::runtime::Handle;
+use tokio::sync::mpsc;
+
+// ----- what the API answers ------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Desktop,
+    Server,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TokenRole {
+    Admin,
+    Device,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Token {
+    pub id: String,
+    pub name: String,
+    pub role: TokenRole,
+    pub created: i64,
+    pub last_used: Option<i64>,
+    /// The secret: present only in the answer that creates the token.
+    #[serde(default)]
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RemoteRef {
+    pub connection: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct WorkspaceInfo {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub open: bool,
+    pub exists: bool,
+    pub last_opened: i64,
+    pub remote: Option<RemoteRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AppInfo {
+    pub version: String,
+    pub mode: Mode,
+    pub admin: bool,
+    pub workspaces: Vec<WorkspaceInfo>,
+    pub home: Option<String>,
+    pub root: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FsDir {
+    pub name: String,
+    pub path: String,
+    pub is_workspace: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FsListing {
+    pub path: String,
+    pub parent: Option<String>,
+    pub dirs: Vec<FsDir>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RequirementStatus {
+    Ok,
+    Missing,
+    Outdated,
+    Installing,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct WhisperModel {
+    pub name: String,
+    pub size_mb: u64,
+    pub note: String,
+    pub installed: bool,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Requirement {
+    /// `uteke`, `ffmpeg`, `whisper`, `whisper_model` or `diarization`.
+    pub id: String,
+    pub title: String,
+    pub purpose: String,
+    pub status: RequirementStatus,
+    pub detail: String,
+    pub installable: bool,
+    pub hint: String,
+    pub progress: Option<String>,
+    #[serde(default)]
+    pub models: Vec<WhisperModel>,
+}
+
+/// A workspace's settings. Kept as the JSON the API speaks, because a save
+/// sends the whole object back and must not lose a field this build does
+/// not know; the accessors below read and write the fields the UI shows.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct Settings(pub Value);
+
+impl Settings {
+    /// The value at a dotted path such as `stt.local.model`.
+    pub fn get(&self, path: &str) -> &Value {
+        path.split('.')
+            .fold(&self.0, |value, key| value.get(key).unwrap_or(&Value::Null))
+    }
+
+    pub fn text(&self, path: &str) -> &str {
+        self.get(path).as_str().unwrap_or("")
+    }
+
+    pub fn flag(&self, path: &str) -> bool {
+        self.get(path).as_bool().unwrap_or(false)
+    }
+
+    pub fn number(&self, path: &str) -> u64 {
+        self.get(path).as_u64().unwrap_or(0)
+    }
+
+    /// Set the value at a dotted path, creating the objects on the way.
+    pub fn set(&mut self, path: &str, value: impl Into<Value>) {
+        let mut at = &mut self.0;
+        for key in path.split('.') {
+            if !at.is_object() {
+                *at = json!({});
+            }
+            at = at
+                .as_object_mut()
+                .expect("an object was just put here")
+                .entry(key)
+                .or_insert(Value::Null);
+        }
+        *at = value.into();
+    }
+
+    /// Whether the server's configuration fixes `field` of the endpoint at
+    /// `section` (`llm` or `stt`).
+    pub fn overridden(&self, section: &str, field: &str) -> bool {
+        self.get(&format!("{section}.overridden"))
+            .as_array()
+            .is_some_and(|fields| fields.iter().any(|f| f == field))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AdapterStatus {
+    pub kind: String,
+    pub mode: Option<String>,
+    /// `ready`, `starting` or `unavailable`.
+    pub state: String,
+    pub message: String,
+    pub version: Option<String>,
+    pub semantic: bool,
+    pub similar: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct IndexStatus {
+    pub total: u64,
+    pub indexed: u64,
+    pub pending: u64,
+    pub failed: u64,
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct MediaQueue {
+    pub queued: u64,
+    pub processing: Option<String>,
+    pub progress: Option<u8>,
+    pub failed: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Status {
+    pub adapter: AdapterStatus,
+    pub index: IndexStatus,
+    pub media: MediaQueue,
+    pub ffmpeg: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Folder,
+    Note,
+    Image,
+    Pdf,
+    Audio,
+    Video,
+    Other,
+}
+
+impl Kind {
+    pub fn is_media(self) -> bool {
+        matches!(self, Kind::Image | Kind::Audio | Kind::Video)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Entry {
+    pub path: String,
+    pub name: String,
+    pub kind: Kind,
+    pub size: u64,
+    pub mtime: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Tree {
+    pub name: String,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Link {
+    pub target: String,
+    pub display: Option<String>,
+    pub embed: bool,
+    pub line: u32,
+    pub resolved: Option<String>,
+    pub kind: Option<Kind>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Backlink {
+    pub path: String,
+    pub title: String,
+    pub line: u32,
+    pub context: String,
+    pub embed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Speaker {
+    pub id: String,
+    pub name: String,
+    pub seconds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct MediaState {
+    /// `reference`, `advanced` or `text`.
+    pub mode: String,
+    /// `reference`, `queued`, `processing`, `done` or `failed`.
+    pub status: String,
+    pub text: Option<String>,
+    pub error: Option<String>,
+    pub model: Option<String>,
+    pub processed_at: Option<i64>,
+    pub speakers: Option<Vec<Speaker>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct MinutesState {
+    /// `none`, `running`, `done` or `failed`.
+    pub status: String,
+    pub step: String,
+    pub note: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Heading {
+    pub level: u8,
+    pub text: String,
+    pub line: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FileMeta {
+    pub path: String,
+    pub kind: Kind,
+    pub title: String,
+    pub size: u64,
+    pub mtime: i64,
+    pub tags: Vec<String>,
+    pub headings: Vec<Heading>,
+    pub links: Vec<Link>,
+    pub backlinks: Vec<Backlink>,
+    pub media: Option<MediaState>,
+    pub minutes: Option<MinutesState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Note {
+    pub path: String,
+    pub content: String,
+    pub mtime: i64,
+    pub meta: FileMeta,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SavedNote {
+    pub mtime: i64,
+    pub meta: FileMeta,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct MoveResult {
+    pub entry: Entry,
+    pub updated_notes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Resolved {
+    pub path: String,
+    pub kind: Kind,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Resolution {
+    pub resolved: BTreeMap<String, Option<Resolved>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Hit {
+    pub path: String,
+    pub title: String,
+    pub kind: Kind,
+    pub snippet: String,
+    pub heading: String,
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchMode {
+    Hybrid,
+    Semantic,
+    Fts,
+}
+
+impl SearchMode {
+    fn name(self) -> &'static str {
+        match self {
+            SearchMode::Hybrid => "hybrid",
+            SearchMode::Semantic => "semantic",
+            SearchMode::Fts => "fts",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SearchResponse {
+    pub hits: Vec<Hit>,
+    pub mode: String,
+    pub adapter: String,
+    pub degraded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+struct Hits {
+    hits: Vec<Hit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct TagCount {
+    pub tag: String,
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct TagNote {
+    pub path: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct GraphNode {
+    pub id: String,
+    pub title: String,
+    pub kind: Kind,
+    pub exists: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct GraphEdge {
+    pub source: String,
+    pub target: String,
+    pub embed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Graph {
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<GraphEdge>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct LlmTest {
+    pub ok: bool,
+    pub model: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Daily {
+    pub path: String,
+    pub created: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Connection {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RemoteWorkspace {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RemoteStatus {
+    pub linked: bool,
+    pub connection: Option<Connection>,
+    pub workspace: Option<RemoteWorkspace>,
+    /// `idle`, `syncing`, `offline` or `error`.
+    pub state: String,
+    pub message: String,
+    pub last_sync: Option<i64>,
+    pub pending: u64,
+    pub conflicts: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct StdioCommand {
+    pub command: String,
+    pub args: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct McpTool {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct McpInfo {
+    pub http_url: String,
+    pub stdio: StdioCommand,
+    pub tools: Vec<McpTool>,
+}
+
+/// Something changed on the other side.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Live {
+    /// The list of workspaces, or the state of one.
+    Workspaces,
+    /// What is installed, or an install's progress.
+    Requirements,
+    /// Files were added, removed or renamed.
+    Tree,
+    /// A file's content changed.
+    File { path: String, mtime: i64 },
+    /// Backlinks, generated text or minutes of a file changed.
+    Meta { path: String },
+    /// Engine, index or media queue state changed.
+    Status,
+    /// The state of the link to a server changed.
+    Remote,
+    /// The stream was lost and is back: anything may have changed meanwhile.
+    Reconnected,
+}
+
+impl Live {
+    fn parse(name: &str, data: &str) -> Option<Live> {
+        let field = |key: &str| {
+            serde_json::from_str::<Value>(data)
+                .ok()
+                .and_then(|value| value.get(key).cloned())
+        };
+        Some(match name {
+            "workspaces" => Live::Workspaces,
+            "requirements" => Live::Requirements,
+            "tree" => Live::Tree,
+            "status" => Live::Status,
+            "remote" => Live::Remote,
+            "meta" => Live::Meta {
+                path: field("path")?.as_str()?.to_owned(),
+            },
+            "file" => Live::File {
+                path: field("path")?.as_str()?.to_owned(),
+                mtime: field("mtime")?.as_i64()?,
+            },
+            _ => return None,
+        })
+    }
+}
+
+// ----- errors --------------------------------------------------------------
+
+/// Why a call failed, in the API's own terms: `code` is `not_found`,
+/// `conflict`, `invalid`, `unavailable`, … and `unreachable` when the app
+/// did not answer at all.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApiError {
+    pub status: u16,
+    pub code: String,
+    pub message: String,
+}
+
+impl ApiError {
+    fn unreachable(error: impl fmt::Display) -> ApiError {
+        ApiError {
+            status: 0,
+            code: "unreachable".into(),
+            message: format!("Otake did not answer: {error}"),
+        }
+    }
+
+    pub fn is(&self, code: &str) -> bool {
+        self.code == code
+    }
+}
+
+impl fmt::Display for ApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ApiError {}
+
+pub type ApiResult<T> = Result<T, ApiError>;
+
+/// A call in flight. Dropping it does not cancel the request.
+pub type Call<T> = Pin<Box<dyn Future<Output = ApiResult<T>> + Send>>;
+
+// ----- the client ----------------------------------------------------------
+
+enum Body {
+    None,
+    Json(Value),
+    Bytes { bytes: Vec<u8>, mime: String },
+}
+
+/// How long the stream of changes waits before it connects again.
+const RECONNECT: Duration = Duration::from_secs(2);
+
+#[derive(Clone)]
+pub struct Api {
+    http: reqwest::Client,
+    base: Arc<str>,
+    token: Arc<str>,
+    runtime: Handle,
+}
+
+impl Api {
+    /// A client of the Otake at `url`, which `token` opens.
+    pub fn new(url: &str, token: &str, runtime: Handle) -> Api {
+        Api {
+            http: reqwest::Client::new(),
+            base: url.trim_end_matches('/').into(),
+            token: token.into(),
+            runtime,
+        }
+    }
+
+    /// The address of the app, for the things that are told it (MCP setup).
+    pub fn base_url(&self) -> &str {
+        &self.base
+    }
+
+    fn send(
+        &self,
+        method: Method,
+        path: String,
+        query: Vec<(&'static str, String)>,
+        body: Body,
+    ) -> impl Future<Output = ApiResult<Vec<u8>>> + Send + 'static {
+        let mut request = self
+            .http
+            .request(method, format!("{}{path}", self.base))
+            .bearer_auth(&self.token);
+        if !query.is_empty() {
+            request = request.query(&query);
+        }
+        request = match body {
+            Body::None => request,
+            Body::Json(value) => request.json(&value),
+            Body::Bytes { bytes, mime } => request
+                .header(reqwest::header::CONTENT_TYPE, mime)
+                .body(bytes),
+        };
+        let answer = self.runtime.spawn(async move {
+            let response = request.send().await.map_err(ApiError::unreachable)?;
+            let status = response.status();
+            let bytes = response.bytes().await.map_err(ApiError::unreachable)?;
+            if status.is_success() {
+                return Ok(bytes.to_vec());
+            }
+            let told: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            let text = |key: &str| told.get(key).and_then(Value::as_str).map(str::to_owned);
+            Err(ApiError {
+                status: status.as_u16(),
+                code: text("error").unwrap_or_else(|| "internal".into()),
+                message: text("message")
+                    .unwrap_or_else(|| format!("Request failed ({})", status.as_u16())),
+            })
+        });
+        async move { answer.await.map_err(ApiError::unreachable)? }
+    }
+
+    fn call<T: DeserializeOwned + Send + 'static>(
+        &self,
+        method: Method,
+        path: String,
+        query: Vec<(&'static str, String)>,
+        body: Body,
+    ) -> Call<T> {
+        let sent = self.send(method, path, query, body);
+        Box::pin(async move {
+            let bytes = sent.await?;
+            // 204 and empty answers read as `null`, which is `()`.
+            let json: &[u8] = if bytes.is_empty() { b"null" } else { &bytes };
+            serde_json::from_slice(json).map_err(|e| ApiError {
+                status: 200,
+                code: "internal".into(),
+                message: format!("Otake answered something unexpected: {e}"),
+            })
+        })
+    }
+
+    fn get<T: DeserializeOwned + Send + 'static>(&self, path: String) -> Call<T> {
+        self.call(Method::GET, path, Vec::new(), Body::None)
+    }
+
+    fn get_with<T: DeserializeOwned + Send + 'static>(
+        &self,
+        path: String,
+        query: Vec<(&'static str, String)>,
+    ) -> Call<T> {
+        self.call(Method::GET, path, query, Body::None)
+    }
+
+    fn post<T: DeserializeOwned + Send + 'static>(&self, path: String, json: Value) -> Call<T> {
+        self.call(Method::POST, path, Vec::new(), Body::Json(json))
+    }
+
+    fn of(workspace: &str, suffix: &str) -> String {
+        format!("/api/w/{workspace}{suffix}")
+    }
+
+    fn at(path: &str) -> Vec<(&'static str, String)> {
+        vec![("path", path.to_owned())]
+    }
+
+    // ----- app ---------------------------------------------------------------
+
+    pub fn app(&self) -> Call<AppInfo> {
+        self.get("/api/app".into())
+    }
+
+    pub fn fs(&self, path: Option<&str>) -> Call<FsListing> {
+        let query = path.map(Self::at).unwrap_or_default();
+        self.get_with("/api/fs".into(), query)
+    }
+
+    pub fn mcp_info(&self) -> Call<McpInfo> {
+        self.get("/api/mcp".into())
+    }
+
+    // ----- workspaces ---------------------------------------------------------
+
+    pub fn create_workspace(&self, name: &str, parent: Option<&str>) -> Call<WorkspaceInfo> {
+        self.post(
+            "/api/workspaces".into(),
+            json!({"name": name, "parent": parent}),
+        )
+    }
+
+    pub fn open_workspace_path(&self, path: &str) -> Call<WorkspaceInfo> {
+        self.post("/api/workspaces/open".into(), json!({"path": path}))
+    }
+
+    pub fn close_workspace(&self, id: &str) -> Call<()> {
+        self.call(Method::POST, Self::of(id, "/close"), Vec::new(), Body::None)
+    }
+
+    pub fn forget_workspace(&self, id: &str) -> Call<()> {
+        self.call(
+            Method::DELETE,
+            format!("/api/workspaces/{id}"),
+            Vec::new(),
+            Body::None,
+        )
+    }
+
+    // ----- requirements -------------------------------------------------------
+
+    pub fn requirements(&self) -> Call<Vec<Requirement>> {
+        self.get("/api/requirements".into())
+    }
+
+    pub fn install_requirement(&self, id: &str, model: Option<&str>) -> Call<()> {
+        let body = match model {
+            Some(model) => json!({"model": model}),
+            None => json!({}),
+        };
+        self.post(format!("/api/requirements/{id}/install"), body)
+    }
+
+    // ----- access tokens ------------------------------------------------------
+
+    pub fn tokens(&self) -> Call<Vec<Token>> {
+        self.get("/api/tokens".into())
+    }
+
+    pub fn create_token(&self, name: &str, role: TokenRole) -> Call<Token> {
+        self.post("/api/tokens".into(), json!({"name": name, "role": role}))
+    }
+
+    pub fn delete_token(&self, id: &str) -> Call<()> {
+        self.call(
+            Method::DELETE,
+            format!("/api/tokens/{id}"),
+            Vec::new(),
+            Body::None,
+        )
+    }
+
+    // ----- servers ------------------------------------------------------------
+
+    pub fn connections(&self) -> Call<Vec<Connection>> {
+        self.get("/api/connections".into())
+    }
+
+    pub fn add_connection(&self, url: &str, token: &str, name: Option<&str>) -> Call<Connection> {
+        self.post(
+            "/api/connections".into(),
+            json!({"url": url, "token": token, "name": name}),
+        )
+    }
+
+    pub fn remove_connection(&self, id: &str) -> Call<()> {
+        self.call(
+            Method::DELETE,
+            format!("/api/connections/{id}"),
+            Vec::new(),
+            Body::None,
+        )
+    }
+
+    pub fn remote_workspaces(&self, connection: &str) -> Call<Vec<RemoteWorkspace>> {
+        self.get(format!("/api/connections/{connection}/workspaces"))
+    }
+
+    pub fn clone_workspace(
+        &self,
+        connection: &str,
+        workspace: &str,
+        parent: &str,
+    ) -> Call<WorkspaceInfo> {
+        self.post(
+            format!("/api/connections/{connection}/clone"),
+            json!({"workspace": workspace, "parent": parent}),
+        )
+    }
+
+    // ----- settings, status, link to a server -----------------------------------
+
+    pub fn settings(&self, ws: &str) -> Call<Settings> {
+        self.get(Self::of(ws, "/settings"))
+    }
+
+    pub fn save_settings(&self, ws: &str, settings: &Settings) -> Call<Settings> {
+        self.call(
+            Method::PUT,
+            Self::of(ws, "/settings"),
+            Vec::new(),
+            Body::Json(settings.0.clone()),
+        )
+    }
+
+    /// Ask the chat model for one word, with unsaved endpoint fields on top.
+    pub fn test_llm(&self, ws: &str, overrides: Value) -> Call<LlmTest> {
+        self.post(Self::of(ws, "/llm/test"), overrides)
+    }
+
+    pub fn status(&self, ws: &str) -> Call<Status> {
+        self.get(Self::of(ws, "/status"))
+    }
+
+    pub fn reindex(&self, ws: &str, full: bool) -> Call<()> {
+        self.post(Self::of(ws, "/reindex"), json!({"full": full}))
+    }
+
+    pub fn remote(&self, ws: &str) -> Call<RemoteStatus> {
+        self.get(Self::of(ws, "/remote"))
+    }
+
+    pub fn link_remote(
+        &self,
+        ws: &str,
+        connection: &str,
+        workspace: Option<&str>,
+    ) -> Call<RemoteStatus> {
+        self.call(
+            Method::PUT,
+            Self::of(ws, "/remote"),
+            Vec::new(),
+            Body::Json(json!({"connection": connection, "workspace": workspace})),
+        )
+    }
+
+    pub fn unlink_remote(&self, ws: &str) -> Call<()> {
+        self.call(
+            Method::DELETE,
+            Self::of(ws, "/remote"),
+            Vec::new(),
+            Body::None,
+        )
+    }
+
+    pub fn sync_remote(&self, ws: &str) -> Call<()> {
+        self.call(
+            Method::POST,
+            Self::of(ws, "/remote/sync"),
+            Vec::new(),
+            Body::None,
+        )
+    }
+
+    // ----- files --------------------------------------------------------------
+
+    pub fn tree(&self, ws: &str) -> Call<Tree> {
+        self.get(Self::of(ws, "/tree"))
+    }
+
+    pub fn note(&self, ws: &str, path: &str) -> Call<Note> {
+        self.get_with(Self::of(ws, "/note"), Self::at(path))
+    }
+
+    /// Save a note. With `base_mtime`, a file that changed on disk since is
+    /// not overwritten: the call fails with `conflict`.
+    pub fn save_note(
+        &self,
+        ws: &str,
+        path: &str,
+        content: &str,
+        base_mtime: Option<i64>,
+    ) -> Call<SavedNote> {
+        let body = match base_mtime {
+            Some(mtime) => json!({"content": content, "base_mtime": mtime}),
+            None => json!({"content": content}),
+        };
+        self.call(
+            Method::PUT,
+            Self::of(ws, "/note"),
+            Self::at(path),
+            Body::Json(body),
+        )
+    }
+
+    pub fn create_note(&self, ws: &str, path: &str, content: Option<&str>) -> Call<Entry> {
+        let body = match content {
+            Some(content) => json!({"path": path, "content": content}),
+            None => json!({"path": path}),
+        };
+        self.post(Self::of(ws, "/note"), body)
+    }
+
+    pub fn create_folder(&self, ws: &str, path: &str) -> Call<Entry> {
+        self.post(Self::of(ws, "/folder"), json!({"path": path}))
+    }
+
+    pub fn move_entry(&self, ws: &str, from: &str, to: &str) -> Call<MoveResult> {
+        self.post(Self::of(ws, "/move"), json!({"from": from, "to": to}))
+    }
+
+    pub fn delete_entry(&self, ws: &str, path: &str) -> Call<()> {
+        self.call(
+            Method::DELETE,
+            Self::of(ws, "/entry"),
+            Self::at(path),
+            Body::None,
+        )
+    }
+
+    /// Store a file in `dir` (the attachments folder when `None`) under
+    /// `name`, or the next free name.
+    pub fn upload(
+        &self,
+        ws: &str,
+        dir: Option<&str>,
+        name: &str,
+        bytes: Vec<u8>,
+        mime: &str,
+    ) -> Call<Entry> {
+        let mut query = vec![("name", name.to_owned())];
+        if let Some(dir) = dir {
+            query.push(("dir", dir.to_owned()));
+        }
+        self.call(
+            Method::POST,
+            Self::of(ws, "/upload"),
+            query,
+            Body::Bytes {
+                bytes,
+                mime: mime.to_owned(),
+            },
+        )
+    }
+
+    /// The bytes of a file of the workspace.
+    pub fn raw(&self, ws: &str, path: &str) -> Call<Vec<u8>> {
+        Box::pin(self.send(
+            Method::GET,
+            Self::of(ws, "/raw"),
+            Self::at(path),
+            Body::None,
+        ))
+    }
+
+    pub fn meta(&self, ws: &str, path: &str) -> Call<FileMeta> {
+        self.get_with(Self::of(ws, "/meta"), Self::at(path))
+    }
+
+    /// What the links written in the note at `from` point to.
+    pub fn resolve(&self, ws: &str, from: &str, links: &[String]) -> Call<Resolution> {
+        self.post(
+            Self::of(ws, "/resolve"),
+            json!({"from": from, "links": links}),
+        )
+    }
+
+    pub fn process_media(&self, ws: &str, path: &str) -> Call<()> {
+        self.post(Self::of(ws, "/media/process"), json!({"path": path}))
+    }
+
+    pub fn set_speakers(
+        &self,
+        ws: &str,
+        path: &str,
+        names: &BTreeMap<String, String>,
+    ) -> Call<FileMeta> {
+        self.call(
+            Method::PUT,
+            Self::of(ws, "/speakers"),
+            Self::at(path),
+            Body::Json(json!({"names": names})),
+        )
+    }
+
+    pub fn minutes(&self, ws: &str, path: &str) -> Call<()> {
+        self.post(Self::of(ws, "/minutes"), json!({"path": path}))
+    }
+
+    pub fn daily(&self, ws: &str) -> Call<Daily> {
+        self.call(Method::POST, Self::of(ws, "/daily"), Vec::new(), Body::None)
+    }
+
+    // ----- knowledge ----------------------------------------------------------
+
+    pub fn search(
+        &self,
+        ws: &str,
+        query: &str,
+        mode: SearchMode,
+        limit: u32,
+    ) -> Call<SearchResponse> {
+        self.get_with(
+            Self::of(ws, "/search"),
+            vec![
+                ("q", query.to_owned()),
+                ("mode", mode.name().to_owned()),
+                ("limit", limit.to_string()),
+            ],
+        )
+    }
+
+    pub fn similar(&self, ws: &str, path: &str, limit: u32) -> Call<Vec<Hit>> {
+        let hits: Call<Hits> = self.get_with(
+            Self::of(ws, "/similar"),
+            vec![("path", path.to_owned()), ("limit", limit.to_string())],
+        );
+        Box::pin(async move { Ok(hits.await?.hits) })
+    }
+
+    pub fn tags(&self, ws: &str) -> Call<Vec<TagCount>> {
+        self.get(Self::of(ws, "/tags"))
+    }
+
+    pub fn tag(&self, ws: &str, name: &str) -> Call<Vec<TagNote>> {
+        self.get_with(Self::of(ws, "/tag"), vec![("name", name.to_owned())])
+    }
+
+    pub fn graph(&self, ws: &str) -> Call<Graph> {
+        self.get(Self::of(ws, "/graph"))
+    }
+
+    // ----- changes ------------------------------------------------------------
+
+    /// What changes in the app (`None`) or in one workspace, for as long as
+    /// the receiver is kept. A lost stream is opened again and announces
+    /// itself with [`Live::Reconnected`].
+    pub fn changes(&self, workspace: Option<&str>) -> mpsc::UnboundedReceiver<Live> {
+        let path = match workspace {
+            Some(id) => Self::of(id, "/events"),
+            None => "/api/events".to_owned(),
+        };
+        let request = self
+            .http
+            .get(format!("{}{path}", self.base))
+            .bearer_auth(&self.token);
+        let (tell, told) = mpsc::unbounded_channel();
+        self.runtime.spawn(async move {
+            let mut connected_before = false;
+            while !tell.is_closed() {
+                let Some(attempt) = request.try_clone() else {
+                    return;
+                };
+                if let Ok(response) = attempt.send().await {
+                    if response.status().is_success() {
+                        if connected_before && tell.send(Live::Reconnected).is_err() {
+                            return;
+                        }
+                        connected_before = true;
+                        if follow(response, &tell).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+                tokio::time::sleep(RECONNECT).await;
+            }
+        });
+        told
+    }
+}
+
+/// Read a server-sent event stream to its end. `Err` when nobody listens
+/// any more.
+async fn follow(
+    mut response: reqwest::Response,
+    tell: &mpsc::UnboundedSender<Live>,
+) -> Result<(), ()> {
+    let mut pending = String::new();
+    let (mut name, mut data) = (String::new(), String::new());
+    loop {
+        let chunk = tokio::select! {
+            chunk = response.chunk() => chunk,
+            () = tell.closed() => return Err(()),
+        };
+        let Ok(Some(chunk)) = chunk else {
+            return Ok(());
+        };
+        pending.push_str(&String::from_utf8_lossy(&chunk));
+        while let Some(end) = pending.find('\n') {
+            let line: String = pending.drain(..=end).collect();
+            let line = line.trim_end_matches(['\n', '\r']);
+            if let Some(value) = line.strip_prefix("event:") {
+                name = value.trim().to_owned();
+            } else if let Some(value) = line.strip_prefix("data:") {
+                data = value.trim().to_owned();
+            } else if line.is_empty() {
+                if let Some(event) = Live::parse(&name, &data) {
+                    tell.send(event).map_err(|_| ())?;
+                }
+                name.clear();
+                data.clear();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_are_read_and_written_by_dotted_path() {
+        let mut settings = Settings(json!({
+            "stt": {"mode": "local", "vad": true, "local": {"model": "small"}, "overridden": ["api_key"]},
+            "llm": {"video_frames": 8, "unknown_to_this_build": {"kept": true}},
+        }));
+        assert_eq!(settings.text("stt.local.model"), "small");
+        assert!(settings.flag("stt.vad"));
+        assert_eq!(settings.number("llm.video_frames"), 8);
+        assert_eq!(settings.text("stt.missing.deeper"), "");
+        assert!(settings.overridden("stt", "api_key"));
+        assert!(!settings.overridden("llm", "api_key"));
+
+        settings.set("stt.local.model", "large-v3-turbo");
+        settings.set("minutes.folder", "Meetings");
+        assert_eq!(settings.text("stt.local.model"), "large-v3-turbo");
+        assert_eq!(settings.text("minutes.folder"), "Meetings");
+        // What this build does not know goes back as it came.
+        assert_eq!(settings.get("llm.unknown_to_this_build.kept"), &json!(true));
+    }
+
+    #[test]
+    fn changes_are_read_from_their_event_names() {
+        assert_eq!(Live::parse("tree", "{}"), Some(Live::Tree));
+        assert_eq!(
+            Live::parse("file", r#"{"path":"Notes/A.md","mtime":42}"#),
+            Some(Live::File {
+                path: "Notes/A.md".into(),
+                mtime: 42
+            })
+        );
+        assert_eq!(
+            Live::parse("meta", r#"{"path":"a.mp3"}"#),
+            Some(Live::Meta {
+                path: "a.mp3".into()
+            })
+        );
+        assert_eq!(Live::parse("workspaces", "{}"), Some(Live::Workspaces));
+        assert_eq!(Live::parse("file", "{}"), None);
+        assert_eq!(Live::parse("something-new", "{}"), None);
+    }
+
+    #[test]
+    fn a_whole_answer_of_the_api_is_understood() {
+        let meta: FileMeta = serde_json::from_value(json!({
+            "path": "Meetings/a.mp3", "kind": "audio", "title": "a", "size": 10, "mtime": 5,
+            "tags": [], "headings": [{"level": 2, "text": "Summary", "line": 1}],
+            "links": [{"target": "B", "display": null, "embed": false, "line": 3, "resolved": "B.md", "kind": "note"}],
+            "backlinks": [],
+            "media": {"mode": "advanced", "status": "done", "text": "x", "error": null, "model": "whisper",
+                      "processed_at": 7, "speakers": [{"id": "S1", "name": "", "seconds": 12}]},
+            "minutes": {"status": "none", "step": "", "note": null, "error": null}
+        }))
+        .unwrap();
+        assert_eq!(meta.kind, Kind::Audio);
+        assert_eq!(meta.links[0].kind, Some(Kind::Note));
+        assert_eq!(meta.media.unwrap().speakers.unwrap()[0].seconds, 12);
+    }
+}
