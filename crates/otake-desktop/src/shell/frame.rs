@@ -154,7 +154,7 @@ impl Render for Frame {
                 dialogs::tags::open(&this.workspace, window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                dialogs::settings::open(&this.workspace, window, cx);
+                dialogs::settings::open(&this.workspace, None, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SwitchWorkspace, window, cx| {
                 dialogs::workspaces::open(&this.app, window, cx);
