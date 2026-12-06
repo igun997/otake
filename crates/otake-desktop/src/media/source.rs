@@ -1,28 +1,29 @@
-//! Where a file's bytes come from for ffmpeg: the API's file route, read
-//! over HTTP with the bearer token, so that seeking is an HTTP range request
-//! and a remote server works the same as a local one.
+//! Where ffmpeg reads a file from: the relay of this process, which serves the
+//! file of the API with the token. See `relay` for why the token stays here.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::Arc;
 
-/// A file of the API, as ffmpeg reads it.
+use super::relay::{self, Lease};
+use crate::api::Api;
+
+/// A file ffmpeg reads. Clones share the lease, so the relay serves the file
+/// until the last of them is dropped.
 #[derive(Clone)]
 pub struct Source {
-    url: String,
-    token: String,
+    lease: Arc<Lease>,
 }
 
 impl Source {
-    pub fn new(url: String, token: String) -> Source {
-        Source { url, token }
+    /// The file `path` of `workspace`, as the API serves it.
+    pub fn open(api: &Api, workspace: &str, path: &str) -> Result<Source, String> {
+        relay::lease(api, workspace, path).map(|lease| Source {
+            lease: Arc::new(lease),
+        })
     }
 
     pub fn url(&self) -> &str {
-        &self.url
-    }
-
-    /// The header ffmpeg sends with every request for the file.
-    pub fn headers(&self) -> String {
-        format!("Authorization: Bearer {}\r\n", self.token)
+        self.lease.url()
     }
 }
 
@@ -55,7 +56,7 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-fn candidates(dir: &Path, name: &str) -> Vec<PathBuf> {
+fn candidates(dir: &std::path::Path, name: &str) -> Vec<PathBuf> {
     let plain = dir.join(name);
     if cfg!(windows) {
         vec![plain.with_extension("exe"), plain]

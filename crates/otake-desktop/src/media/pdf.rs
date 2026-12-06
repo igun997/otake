@@ -235,17 +235,22 @@ impl PdfPages {
 
     fn open_externally(&mut self, cx: &mut Context<Self>) {
         let workspace = self.workspace.read(cx);
-        let call = workspace.api().raw(workspace.id(), &self.path);
+        let api = workspace.api().clone();
+        let id = workspace.id().to_owned();
+        let path = self.path.clone();
         let name = crate::paths::basename(&self.path).to_owned();
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let answer = call.await;
-            let note = match answer {
-                Ok(bytes) => cx
-                    .background_spawn(async move { external::open_in_system_viewer(&name, &bytes) })
-                    .await
-                    .err()
-                    .map(|e| format!("The system viewer could not be started: {e}")),
-                Err(e) => Some(e.message),
+            // The copy is written as it arrives, so a large file is not held in memory.
+            let note = match external::viewer_copy(&name) {
+                Ok(copy) => match api.save_raw(&id, &path, copy.clone()).await {
+                    Ok(_) => cx
+                        .background_spawn(async move { external::open_in_system_viewer(&copy) })
+                        .await
+                        .err()
+                        .map(|e| format!("The system viewer could not be started: {e}")),
+                    Err(e) => Some(e.message),
+                },
+                Err(e) => Some(format!("The file could not be copied: {e}")),
             };
             this.update(cx, |this, cx| {
                 this.note = note;
@@ -403,12 +408,8 @@ impl PdfPages {
     /// The pages in a column, each as its picture or, until it is drawn, as
     /// a blank of the same size.
     fn pages_column(&self, sizes: &[(f32, f32)], palette: &Palette) -> Stateful<gpui_kit::Div> {
-        let mut column = div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(PAGE_GAP))
-            .py(px(PAGE_GAP));
+        let mut column = div().flex().flex_col().gap(px(PAGE_GAP)).py(px(PAGE_GAP));
+        let view_width = f32::from(self.scroll.bounds().size.width);
         for (index, (width, height)) in sizes.iter().enumerate() {
             // A sheet of paper, drawn as a blank until its picture comes.
             let mut sheet = div()
@@ -417,7 +418,8 @@ impl PdfPages {
                 .flex_none()
                 .overflow_hidden()
                 .bg(palette.bg_elev)
-                .shadow(palette.shadow());
+                .shadow(palette.shadow())
+                .ml(px(((view_width - *width) / 2.0).max(0.0)));
             if let Some(picture) = self.images.get(&index) {
                 sheet = sheet.child(img(picture.clone()).size_full());
             }
@@ -427,7 +429,7 @@ impl PdfPages {
             .id("pdf-pages")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .overflow_scroll()
             .track_scroll(&self.scroll)
             .bg(palette.bg_sidebar)
             .child(column)

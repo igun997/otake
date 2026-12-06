@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,6 +17,7 @@ use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio::io::AsyncWriteExt;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
@@ -542,6 +544,14 @@ impl ApiError {
         }
     }
 
+    fn disk(error: std::io::Error) -> ApiError {
+        ApiError {
+            status: 0,
+            code: "disk".into(),
+            message: format!("The file could not be written: {error}"),
+        }
+    }
+
     pub fn is(&self, code: &str) -> bool {
         self.code == code
     }
@@ -593,22 +603,6 @@ impl Api {
     /// The address of the app, for the things that are told it (MCP setup).
     pub fn base_url(&self) -> &str {
         &self.base
-    }
-
-    /// The bearer token this client sends with every request.
-    pub fn token(&self) -> &str {
-        &self.token
-    }
-
-    /// The address of a file of a workspace, as the API serves it. A player
-    /// reads it itself with the token, so that seeking is a range request.
-    pub fn file_url(&self, workspace: &str, path: &str) -> Result<String, String> {
-        reqwest::Url::parse_with_params(
-            &format!("{}{}", self.base, Self::of(workspace, "/raw")),
-            [("path", path)],
-        )
-        .map(String::from)
-        .map_err(|e| format!("The file address is not valid: {e}"))
     }
 
     fn send(
@@ -960,6 +954,74 @@ impl Api {
             Self::at(path),
             Body::None,
         ))
+    }
+
+    /// The response to a read of a file of the workspace, for the relay that
+    /// feeds a player. `range` is the request's `Range` header, when there is one.
+    /// The body is read as it arrives.
+    pub fn file_response(
+        &self,
+        ws: &str,
+        path: &str,
+        range: Option<String>,
+    ) -> Call<reqwest::Response> {
+        let mut request = self
+            .http
+            .get(format!("{}{}", self.base, Self::of(ws, "/raw")))
+            .query(&Self::at(path))
+            .bearer_auth(&self.token);
+        if let Some(range) = range {
+            request = request.header(reqwest::header::RANGE, range);
+        }
+        let answer = self
+            .runtime
+            .spawn(async move { request.send().await.map_err(ApiError::unreachable) });
+        Box::pin(async move { answer.await.map_err(ApiError::unreachable)? })
+    }
+
+    /// Writes the bytes of a file of the workspace to `dest` as they arrive, so
+    /// that a large file is never held in memory. Returns the bytes written.
+    pub fn save_raw(&self, ws: &str, path: &str, dest: PathBuf) -> Call<u64> {
+        let request = self
+            .http
+            .get(format!("{}{}", self.base, Self::of(ws, "/raw")))
+            .query(&Self::at(path))
+            .bearer_auth(&self.token);
+        let answer = self.runtime.spawn(async move {
+            let mut response = request.send().await.map_err(ApiError::unreachable)?;
+            let status = response.status();
+            if !status.is_success() {
+                return Err(ApiError {
+                    status: status.as_u16(),
+                    code: "internal".into(),
+                    message: format!("Request failed ({})", status.as_u16()),
+                });
+            }
+            let mut file = tokio::fs::File::create(&dest)
+                .await
+                .map_err(ApiError::disk)?;
+            let copied = Self::copy_body(&mut response, &mut file).await;
+            drop(file);
+            if copied.is_err() {
+                // A partly written file is not a download.
+                let _ = tokio::fs::remove_file(&dest).await;
+            }
+            copied
+        });
+        Box::pin(async move { answer.await.map_err(ApiError::unreachable)? })
+    }
+
+    async fn copy_body(
+        response: &mut reqwest::Response,
+        file: &mut tokio::fs::File,
+    ) -> ApiResult<u64> {
+        let mut written = 0;
+        while let Some(chunk) = response.chunk().await.map_err(ApiError::unreachable)? {
+            file.write_all(&chunk).await.map_err(ApiError::disk)?;
+            written += chunk.len() as u64;
+        }
+        file.flush().await.map_err(ApiError::disk)?;
+        Ok(written)
     }
 
     /// A note as a Word, PDF or Excel file (`format`: `docx`, `pdf` or `xlsx`): the file's bytes.

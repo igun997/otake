@@ -1,8 +1,9 @@
 //! A file Otake has no view for: its name, its size, and a way to get it.
-//! Follows `OtherView.svelte`: the empty state with a download button.
+//! Follows `OtherView.svelte`: the empty state with a download button. The
+//! download asks where to save the file, then writes it as it arrives.
 
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, ClickEvent, Context, Entity, FontWeight, SharedString, Window};
+use gpui_kit::{div, px, AsyncApp, Context, Entity, FontWeight, SharedString, WeakEntity, Window};
 
 use crate::assets::IconName;
 use crate::media::external;
@@ -36,36 +37,38 @@ impl OtherView {
         }
     }
 
-    /// Fetch the file from the API and save it to the Downloads folder.
+    /// Ask where to save the file, then write it there as it arrives. A
+    /// cancelled dialog saves nothing and leaves the last note as it was.
     fn download(&mut self, cx: &mut Context<Self>) {
         if self.downloading {
             return;
         }
-        self.downloading = true;
-        let workspace = self.workspace.read(cx);
-        let call = workspace.api().raw(workspace.id(), &self.path);
         let name = paths::basename(&self.path).to_owned();
-        cx.spawn(
-            async move |this: gpui_kit::WeakEntity<Self>, cx: &mut gpui_kit::AsyncApp| {
-                let bytes = call.await;
-                let saved = match bytes {
-                    Ok(bytes) => {
-                        let name = name.clone();
-                        cx.background_spawn(async move { external::download(&name, &bytes) })
-                            .await
-                            .map(|path| path.display().to_string())
-                            .map_err(|e| format!("The file could not be saved: {e}"))
-                    }
-                    Err(e) => Err(e.message),
-                };
-                this.update(cx, |this, cx| {
-                    this.downloading = false;
-                    this.saved = Some(saved);
-                    cx.notify();
-                })
-                .ok();
-            },
-        )
+        let picked = cx.prompt_for_new_path(&external::downloads_dir(), Some(&name));
+        let workspace = self.workspace.read(cx);
+        let api = workspace.api().clone();
+        let (id, path) = (workspace.id().to_owned(), self.path.clone());
+        self.downloading = true;
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let outcome: Option<Result<String, String>> = match picked.await {
+                Ok(Ok(Some(chosen))) => {
+                    Some(match api.save_raw(&id, &path, chosen.clone()).await {
+                        Ok(_) => Ok(chosen.display().to_string()),
+                        Err(e) => Err(e.message),
+                    })
+                }
+                Ok(Ok(None)) | Err(_) => None,
+                Ok(Err(e)) => Some(Err(format!("The save dialog could not be opened: {e}"))),
+            };
+            this.update(cx, |this, cx| {
+                this.downloading = false;
+                if outcome.is_some() {
+                    this.saved = outcome;
+                }
+                cx.notify();
+            })
+            .ok();
+        })
         .detach();
     }
 }
@@ -89,35 +92,22 @@ impl Render for OtherView {
         )
         .status(status);
 
-        let (note, note_color) = match &self.saved {
-            Some(Ok(path)) => (Some(format!("Saved to {path}")), palette.text_muted),
-            Some(Err(reason)) => (Some(reason.clone()), palette.danger),
-            None => (None, palette.text_muted),
+        let note = match &self.saved {
+            Some(Ok(path)) => Some((format!("Saved to {path}"), palette.text_muted)),
+            Some(Err(reason)) => Some((reason.clone(), palette.danger)),
+            None => None,
         };
-        let download_hover = palette.accent_strong;
 
-        let download = div()
-            .id("download")
-            .h(px(32.))
-            .px(px(12.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(6.))
-            .rounded(theme::RADIUS)
-            .bg(palette.accent)
-            .text_color(palette.accent_contrast)
-            .text_size(theme::TEXT_UI)
-            .font_weight(FontWeight::MEDIUM)
-            .cursor_pointer()
-            .hover(move |style| style.bg(download_hover))
-            .child(ui::icon(
-                IconName::Download,
-                px(14.),
-                palette.accent_contrast,
-            ))
-            .child("Download")
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.download(cx)));
+        let view = cx.entity().downgrade();
+        let download = ui::Button::new("download")
+            .label("Download")
+            .icon(IconName::Download)
+            .primary()
+            .busy(self.downloading)
+            .disabled(self.downloading)
+            .on_click(move |_, cx| {
+                view.update(cx, |this, cx| this.download(cx)).ok();
+            });
 
         let mut empty = div()
             .flex_1()
@@ -149,13 +139,13 @@ impl Render for OtherView {
                     .child(SharedString::from(self.path.clone())),
             )
             .child(download);
-        if let Some(note) = note {
+        if let Some((text, color)) = note {
             empty = empty.child(
                 div()
                     .max_w(px(480.))
                     .text_size(theme::TEXT_SMALL)
-                    .text_color(note_color)
-                    .child(note),
+                    .text_color(color)
+                    .child(text),
             );
         }
 

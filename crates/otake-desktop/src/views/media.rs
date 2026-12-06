@@ -10,8 +10,8 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     canvas, div, img, px, relative, App, AsyncApp, Bounds, ClickEvent, Context, Div, Entity,
-    FocusHandle, FontWeight, Image, ImageFormat, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Stateful, Subscription, WeakEntity, Window,
+    FocusHandle, Image, ImageFormat, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, Pixels, Stateful, Subscription, WeakEntity, Window,
 };
 
 use crate::api::Kind;
@@ -357,16 +357,20 @@ impl MediaView {
     fn render_image(&self, image: Arc<Image>, cx: &mut Context<Self>) -> Div {
         let palette = cx.palette().clone();
         let picture = img(image).object_fit(ObjectFit::Contain);
+        // Fitted, the picture fills the stage and is letterboxed by its own
+        // ratio; at its own size it is centred while it fits, and an oversized
+        // one starts at the edge, where the stage scrolls to the rest.
         let picture = if self.fit {
-            picture.max_w_full().max_h_full()
+            picture.size_full().min_w_0().min_h_0()
         } else {
-            picture
+            picture.m_auto()
         };
         let label = if self.fit {
             "Actual size"
         } else {
             "Fit to view"
         };
+        let view = cx.entity().downgrade();
         div()
             .flex_1()
             .min_h_0()
@@ -379,8 +383,6 @@ impl MediaView {
                     .min_h_0()
                     .p(px(16.))
                     .flex()
-                    .items_center()
-                    .justify_center()
                     .overflow_scrollbar()
                     .child(picture),
             )
@@ -391,12 +393,15 @@ impl MediaView {
                     .p(px(6.))
                     .border_t_1()
                     .border_color(palette.border)
-                    .child(text_button("fit-toggle", label, cx).on_click(cx.listener(
-                        |this, _: &ClickEvent, _, cx| {
-                            this.fit = !this.fit;
-                            cx.notify();
+                    .child(ui::Button::new("fit-toggle").label(label).ghost().on_click(
+                        move |_, cx| {
+                            view.update(cx, |this, cx| {
+                                this.fit = !this.fit;
+                                cx.notify();
+                            })
+                            .ok();
                         },
-                    ))),
+                    )),
             )
     }
 
@@ -495,11 +500,15 @@ impl MediaView {
             } else {
                 IconName::Play
             },
-            if playing { "Pause" } else { "Play" },
+            // One label for both states: the control keeps its tooltip while it plays.
+            "Play",
             px(28.),
             cx,
         )
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_playing(cx)));
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            window.focus(&this.focus, cx);
+            this.toggle_playing(cx);
+        }));
 
         let scrub = slider(
             "scrub",
@@ -526,7 +535,10 @@ impl MediaView {
             px(28.),
             cx,
         )
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_mute(cx)));
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            window.focus(&this.focus, cx);
+            this.toggle_mute(cx);
+        }));
 
         let volume_bar = slider(
             "volume",
@@ -610,32 +622,10 @@ fn slider(
         )
 }
 
-/// A text button of the page: 28 px high, muted, darkens on hover.
-fn text_button(id: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {
-    let palette = cx.palette();
-    let hover = palette.bg_hover;
-    let pressed = palette.bg_active;
-    div()
-        .id(id)
-        .h(px(28.))
-        .px(px(8.))
-        .flex()
-        .items_center()
-        .rounded(theme::RADIUS)
-        .text_size(theme::TEXT_UI)
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(palette.text_muted)
-        .cursor_pointer()
-        .hover(move |style| style.bg(hover))
-        .active(move |style| style.bg(pressed))
-        .child(label)
-}
-
-/// Where ffmpeg reads the file: the API's file route, with the token.
+/// Where ffmpeg reads the file: through the relay of this process, which holds the API's token.
 fn source(workspace: &Entity<Workspace>, path: &str, cx: &App) -> Result<Source, String> {
     let workspace = workspace.read(cx);
-    let url = workspace.api().file_url(workspace.id(), path)?;
-    Ok(Source::new(url, workspace.api().token().to_owned()))
+    Source::open(workspace.api(), workspace.id(), path)
 }
 
 /// The label of a kind of file, as the web UI's header writes it.
