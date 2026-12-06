@@ -7,8 +7,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, relative, App, AsyncApp, AsyncWindowContext, Context, Div, Entity, FontWeight,
-    SharedString, Subscription, WeakEntity, Window,
+    div, px, relative, App, AsyncWindowContext, Context, Div, Entity, FontWeight, SharedString,
+    Subscription, WeakEntity, Window,
 };
 use serde_json::{Map, Value};
 
@@ -189,17 +189,6 @@ pub fn needs_chat(settings: &Settings) -> bool {
         || stt_mode_of(settings) == SttMode::Chat
 }
 
-/// The label and tone of a requirement's state.
-pub fn status_chip(status: RequirementStatus) -> (&'static str, Tone) {
-    match status {
-        RequirementStatus::Ok => ("Ready", Tone::Ok),
-        RequirementStatus::Missing => ("Missing", Tone::Warn),
-        RequirementStatus::Outdated => ("Outdated", Tone::Warn),
-        RequirementStatus::Installing => ("Installing", Tone::Accent),
-        RequirementStatus::Failed => ("Failed", Tone::Danger),
-    }
-}
-
 /// The whisper models the local speech to text offers: the installed ones,
 /// and the one the settings name even when it is not installed, so that saving
 /// keeps it.
@@ -308,13 +297,6 @@ pub fn summary(settings: &Settings) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The requirements as they were read from the server.
-enum Checks {
-    Pending,
-    Loaded(Vec<Requirement>),
-    Failed(SharedString),
-}
-
 /// Where a typed value goes.
 #[derive(Clone, Copy)]
 enum Bound {
@@ -358,7 +340,7 @@ pub struct Setup {
     llm_base: String,
     stt_base: String,
     fields: Fields,
-    checks: Checks,
+    requirements: Entity<settings_dialog::Requirements>,
     step: usize,
     saving: bool,
     testing: bool,
@@ -528,19 +510,8 @@ impl Setup {
         let llm_base = s.text("llm.base_url").to_owned();
         let stt_base = s.text("stt.remote.base_url").to_owned();
 
-        let call = cx.api().requirements();
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let answer = call.await;
-            this.update(cx, |this, cx| {
-                this.checks = match answer {
-                    Ok(list) => Checks::Loaded(list),
-                    Err(e) => Checks::Failed(e.message.into()),
-                };
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        let requirements = cx.new(settings_dialog::Requirements::new);
+        subscriptions.push(cx.observe(&requirements, |_, _, cx| cx.notify()));
 
         Setup {
             app,
@@ -550,7 +521,7 @@ impl Setup {
             llm_base,
             stt_base,
             fields,
-            checks: Checks::Pending,
+            requirements,
             step: 0,
             saving: false,
             testing: false,
@@ -596,15 +567,12 @@ impl Setup {
         cx.notify();
     }
 
-    fn requirement(&self, id: &str) -> Option<&Requirement> {
-        match &self.checks {
-            Checks::Loaded(list) => list.iter().find(|req| req.id == id),
-            _ => None,
-        }
+    fn requirement<'a>(&self, id: &str, cx: &'a App) -> Option<&'a Requirement> {
+        self.requirements.read(cx).get(id)
     }
 
-    fn is_ready(&self, id: &str) -> bool {
-        self.requirement(id)
+    fn is_ready(&self, id: &str, cx: &App) -> bool {
+        self.requirement(id, cx)
             .is_some_and(|req| req.status == RequirementStatus::Ok)
     }
 
@@ -790,6 +758,7 @@ impl Setup {
             Button::new("setup-next")
                 .label("Next")
                 .primary()
+                .trailing_icon(IconName::ArrowRight)
                 .on_click(move |_, cx| next_me.update(cx, |this, cx| this.move_to(step + 1, cx)))
         });
 
@@ -812,29 +781,13 @@ impl Setup {
             .child(nav)
     }
 
-    /// The requirements, read only: the cards with the install buttons are in
-    /// Settings.
+    /// The requirements as Settings shows them: the same cards, with the installs.
     fn requirements_step(&self, cx: &App) -> Div {
-        let palette = cx.palette();
-        let list = match &self.checks {
-            Checks::Pending => div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(ui::spinner(px(12.), palette.text_muted))
-                .child(ui::field_hint("Checking what is installed…", cx)),
-            Checks::Failed(message) => ui::notice(message.clone(), Tone::Danger, None, cx),
-            Checks::Loaded(list) => div()
-                .flex()
-                .flex_col()
-                .children(list.iter().map(|req| requirement_row(req, cx))),
-        };
         div()
             .flex()
             .flex_col()
             .gap(px(16.))
-            .child(list)
-            .child(open_requirements(self))
+            .child(settings_dialog::requirement_list(&self.requirements, true, cx))
             .child(ui::field_hint(
                 "Anything missing can be installed later from Settings. Continue without it if you do not need it yet.",
                 cx,
@@ -863,13 +816,10 @@ impl Setup {
         match current {
             Engine::Managed => {
                 column = column
-                    .child(match self.requirement("uteke") {
-                        Some(req) => div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(16.))
-                            .child(requirement_row(req, cx))
-                            .child(open_requirements(self)),
+                    .child(match self.requirement("uteke", cx) {
+                        Some(req) => {
+                            settings_dialog::requirement_card(&self.requirements, req, true, cx)
+                        }
                         None => div()
                             .flex()
                             .items_center()
@@ -1035,7 +985,7 @@ impl Setup {
     /// Speech to text on this computer: the whisper model and the switches.
     fn local_speech(&self, me: &Entity<Setup>, cx: &App) -> Div {
         let installed: Vec<String> = self
-            .requirement("whisper_model")
+            .requirement("whisper_model", cx)
             .map(|req| {
                 req.models
                     .iter()
@@ -1065,7 +1015,7 @@ impl Setup {
             Select::new("stt-model", current.clone(), options).disabled(models.is_empty()),
             cx,
         ));
-        if !self.is_ready("whisper") {
+        if !self.is_ready("whisper", cx) {
             column = column.child(ui::notice(
                 "whisper.cpp is not installed. Install it under Requirements, then choose a model here.",
                 Tone::Warn,
@@ -1083,7 +1033,7 @@ impl Setup {
 
         let speakers_me = me.clone();
         let vad_me = me.clone();
-        let speakers_note = if self.is_ready("diarization") {
+        let speakers_note = if self.is_ready("diarization", cx) {
             "Each part of the transcript is labelled with its speaker."
         } else {
             "Needs the diarization requirement. Until it is installed, the transcript has no speaker names."
@@ -1325,64 +1275,6 @@ impl Setup {
     }
 }
 
-/// A requirement, read only: its name, its state, what it is for and what it
-/// has now.
-fn requirement_row(req: &Requirement, cx: &App) -> Div {
-    let palette = cx.palette();
-    let (label, tone) = status_chip(req.status);
-    let mut row = div()
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .py(px(10.))
-        .border_b_1()
-        .border_color(palette.border)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .text_size(theme::TEXT_UI)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(req.title.clone()),
-                )
-                .child(ui::chip(label, tone, cx)),
-        )
-        .child(
-            div()
-                .text_size(theme::TEXT_SMALL)
-                .line_height(px(18.))
-                .text_color(palette.text_muted)
-                .child(req.purpose.clone()),
-        );
-    for line in [&req.detail, &req.hint] {
-        if !line.is_empty() {
-            row = row.child(
-                div()
-                    .text_size(theme::TEXT_SMALL)
-                    .line_height(px(18.))
-                    .text_color(palette.text_muted)
-                    .child(line.clone()),
-            );
-        }
-    }
-    row
-}
-
-/// The button that opens the requirements in Settings, where they are installed.
-fn open_requirements(setup: &Setup) -> Div {
-    let workspace = setup.workspace.clone();
-    div().flex().child(
-        Button::new("setup-open-requirements")
-            .label("Open in Settings")
-            .on_click(move |window, cx| {
-                settings_dialog::open(&workspace, Some("sec-requirements"), window, cx)
-            }),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1492,19 +1384,6 @@ mod tests {
             vec!["tiny".to_owned(), "small".into(), "base".into()]
         );
         assert_eq!(model_options("", &installed), installed);
-    }
-
-    #[test]
-    fn a_requirement_state_has_its_label_and_tone() {
-        assert_eq!(status_chip(RequirementStatus::Ok), ("Ready", Tone::Ok));
-        assert_eq!(
-            status_chip(RequirementStatus::Missing),
-            ("Missing", Tone::Warn)
-        );
-        assert_eq!(
-            status_chip(RequirementStatus::Failed),
-            ("Failed", Tone::Danger)
-        );
     }
 
     #[test]

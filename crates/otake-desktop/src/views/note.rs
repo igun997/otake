@@ -199,8 +199,10 @@ impl NoteView {
                     .update(cx, |workspace, cx| workspace.create_linked_note(&name, cx));
             }
             ReaderEvent::Link(target) => open_link(&self.workspace, target, &self.path, cx),
-            // The tags dialog lists the notes of every tag.
-            ReaderEvent::Tag(_) => window.dispatch_action(Box::new(crate::actions::OpenTags), cx),
+            // The tags dialog opens on the tag clicked, with its notes.
+            ReaderEvent::Tag(tag) => {
+                crate::dialogs::tags::open_with(&self.workspace, tag, window, cx)
+            }
             ReaderEvent::ToggleTask { line, checked } => {
                 let (line, checked) = (*line, *checked);
                 let doc = self.doc.clone();

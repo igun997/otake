@@ -289,8 +289,15 @@ fn model_picker(
         })
         .collect();
     div().w(px(220.)).child(
-        Select::new(format!("req-model-{}", req.id), chosen.to_owned(), options)
-            .disabled(installing),
+        Select::new(
+            format!("req-model-{}", req.id),
+            req.models
+                .iter()
+                .find(|model| model.name == chosen)
+                .map_or_else(|| chosen.to_owned(), model_label),
+            options,
+        )
+        .disabled(installing),
     )
 }
 
