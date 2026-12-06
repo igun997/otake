@@ -55,6 +55,8 @@ pub struct Player {
     /// The wall clock, for a file without sound.
     clock: Clock,
     playing: bool,
+    /// Play was pressed while the file was still being read.
+    play_requested: bool,
     /// A picture is due after a seek, and has not come yet.
     awaiting_picture: bool,
     frame: Option<Arc<RenderImage>>,
@@ -84,6 +86,7 @@ impl Player {
             audio: None,
             clock: Clock::new(0.0),
             playing: false,
+            play_requested: false,
             awaiting_picture: false,
             frame: None,
             retired: Vec::new(),
@@ -94,6 +97,7 @@ impl Player {
         match Tools::locate() {
             Err(reason) => player.load = Load::Failed(reason),
             Ok(tools) => {
+                tracing::info!(target: "startup", stage = "opened", epoch_ms = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as u64));
                 let ffprobe = tools.ffprobe.clone();
                 player.tools = Some(tools);
                 let reading = cx.background_spawn(async move { probe::probe(&ffprobe, &source) });
@@ -112,6 +116,7 @@ impl Player {
             Err(reason) => self.load = Load::Failed(reason),
             Ok(probe) => {
                 self.load = Load::Ready;
+                tracing::info!(target: "startup", stage = "probed", epoch_ms = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as u64));
                 self.probe = Some(probe);
                 if probe.audio {
                     match output::default_format() {
@@ -124,6 +129,9 @@ impl Player {
                 } else if self.awaiting_picture {
                     // The first picture is due at once; nothing else would bring it.
                     self.spawn_ticker(cx);
+                }
+                if std::mem::take(&mut self.play_requested) {
+                    self.play(cx);
                 }
             }
         }
@@ -191,6 +199,11 @@ impl Player {
 
     /// Play from here, or from the start when the file has ended.
     pub fn play(&mut self, cx: &mut Context<Self>) {
+        tracing::info!(target: "startup", stage = "play-call", ready = self.is_ready(), epoch_ms = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as u64));
+        if matches!(self.load, Load::Loading) {
+            self.play_requested = true;
+            return;
+        }
         if !self.is_ready() || self.playing {
             return;
         }
@@ -279,6 +292,7 @@ impl Player {
             match Output::start(format, blocks) {
                 Ok(output) => {
                     output.set_paused(!playing);
+                    tracing::info!(target: "startup", stage = "output", playing, epoch_ms = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as u64));
                     self.audio = Some(Audio {
                         output,
                         base: from,
@@ -333,6 +347,7 @@ impl Player {
             return false;
         }
         let position = self.position();
+        tracing::info!(target: "startup", stage = "tick", playing = self.playing, position = self.position(), awaiting = self.awaiting_picture, has_audio = self.audio.is_some(), epoch_ms = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as u64));
         if let Some(pictures) = &mut self.pictures {
             if pictures.done() {
                 self.awaiting_picture = false;
