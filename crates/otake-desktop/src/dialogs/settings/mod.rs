@@ -687,4 +687,13 @@ mod tests {
         assert_eq!(Section::from_id("sec-about"), Some(Section::About));
         assert_eq!(Section::from_id("sec-nothing"), None);
     }
+
+    #[test]
+    fn only_this_browsers_sections_stay_editable_for_a_non_admin() {
+        assert!(Section::Appearance.local());
+        assert!(Section::About.local());
+        assert!(!Section::from_id("sec-engine").unwrap().local());
+        assert!(!Section::from_id("sec-sync").unwrap().local());
+        assert!(!Section::from_id("sec-servers").unwrap().local());
+    }
 }
