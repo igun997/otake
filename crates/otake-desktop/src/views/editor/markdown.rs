@@ -16,32 +16,31 @@ use gpui_kit::{
 
 use crate::theme::Palette;
 
-/// The colours of the source look, from the palette.
+/// The colours of the source look, from the palette. They are opaque: the kit
+/// blends a highlight colour over the editor's text colour, so a translucent
+/// token would come out as the text colour itself.
 #[derive(Clone, Copy)]
 pub struct Look {
     pub faint: Hsla,
     pub muted: Hsla,
     pub link_underline: Hsla,
-    pub code: Hsla,
-    pub code_bg: Hsla,
     pub tag_bg: Hsla,
 }
 
 impl Look {
     pub fn of(palette: &Palette) -> Look {
         Look {
-            faint: palette.text_faint,
-            muted: palette.text_muted,
+            faint: palette.bg.blend(palette.text_faint),
+            muted: palette.bg.blend(palette.text_muted),
             link_underline: palette.link_underline,
-            code: palette.code_inline,
-            code_bg: palette.bg_code_inline,
             tag_bg: palette.bg_tag,
         }
     }
 }
 
 /// What a stretch of source is, as far as its look goes. The flags stack:
-/// a link inside a heading is bold and underlined.
+/// a link inside a heading is bold and underlined. Code is not marked: the
+/// web editor keeps it in the text colour, and the kit cannot change its font.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Style {
     pub bold: bool,
@@ -50,11 +49,8 @@ pub struct Style {
     pub underline: bool,
     /// Markup: the marks around a construct.
     pub faint: bool,
-    pub code: bool,
     pub tag: bool,
     pub front_matter: bool,
-    /// Inside a fenced code block.
-    pub code_block: bool,
 }
 
 impl Style {
@@ -65,10 +61,8 @@ impl Style {
             strike: self.strike || other.strike,
             underline: self.underline || other.underline,
             faint: self.faint || other.faint,
-            code: self.code || other.code,
             tag: self.tag || other.tag,
             front_matter: self.front_matter || other.front_matter,
-            code_block: self.code_block || other.code_block,
         }
     }
 
@@ -81,17 +75,6 @@ impl Style {
             Some(look.faint)
         } else if self.front_matter {
             Some(look.muted)
-        } else if self.code {
-            Some(look.code)
-        } else {
-            None
-        };
-        let background = if self.code {
-            Some(look.code_bg)
-        } else if self.tag {
-            Some(look.tag_bg)
-        } else if self.code_block {
-            Some(look.code_bg)
         } else {
             None
         };
@@ -99,7 +82,7 @@ impl Style {
             color,
             font_weight: self.bold.then_some(FontWeight::SEMIBOLD),
             font_style: self.italic.then_some(FontStyle::Italic),
-            background_color: background,
+            background_color: self.tag.then_some(look.tag_bg),
             underline: self.underline.then(|| UnderlineStyle {
                 thickness: px(1.),
                 color: Some(look.link_underline),
@@ -187,14 +170,8 @@ fn line_parts(
         ));
         return;
     }
+    // The text of a fence is code: no markup is read inside it.
     if *in_fence {
-        parts.push((
-            start..end,
-            Style {
-                code_block: true,
-                ..Style::default()
-            },
-        ));
         return;
     }
     let hashes = line.bytes().take_while(|b| *b == b'#').count();
@@ -213,20 +190,41 @@ fn line_parts(
         inline(&text[start + hashes..end], start + hashes, heading, parts);
         return;
     }
-    let mut at = start;
     let trimmed = line.trim_start();
-    if trimmed.starts_with('>') {
-        let marker = line.len() - trimmed.len() + 1;
+    let indent = line.len() - trimmed.len();
+    let marker = if trimmed.starts_with('>') {
+        Some(1)
+    } else {
+        list_marker(trimmed)
+    };
+    let mut at = start;
+    if let Some(width) = marker {
+        let from = start + indent;
         parts.push((
-            start..start + marker,
+            from..from + width,
             Style {
                 faint: true,
                 ..Style::default()
             },
         ));
-        at = start + marker;
+        at = from + width;
     }
     inline(&text[at..end], at, Style::default(), parts);
+}
+
+/// The width of the list marker or quote that starts `line`: `-`, `*` or `+`,
+/// or a number with `.` or `)`, and a space after it.
+fn list_marker(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    let width = if digits == 0 {
+        usize::from(matches!(bytes.first(), Some(b'-' | b'*' | b'+')))
+    } else if matches!(bytes.get(digits), Some(b'.' | b')')) {
+        digits + 1
+    } else {
+        0
+    };
+    (width > 0 && bytes.get(width) == Some(&b' ')).then_some(width)
 }
 
 /// Marks the inline constructs of one line. `base` is where `line` starts in
@@ -266,13 +264,6 @@ fn inline(line: &str, base: usize, inherit: Style, out: &mut Vec<(Range<usize>, 
             b'`' => {
                 if let Some(close) = rest[1..].find('`') {
                     out.push((abs(at..at + 1), faint));
-                    out.push((
-                        abs(at + 1..at + 1 + close),
-                        Style {
-                            code: true,
-                            ..inherit
-                        },
-                    ));
                     out.push((abs(at + 1 + close..at + 2 + close), faint));
                     at += close + 2;
                     continue;
@@ -525,10 +516,28 @@ mod tests {
     }
 
     #[test]
-    fn fenced_code_is_a_code_block_between_its_fences() {
-        let text = "```\nlet x = 1;\n```\nafter";
-        assert!(style_at(text, 5).code_block);
-        assert!(!style_at(text, 20).code_block);
+    fn inline_code_keeps_its_text_plain_and_its_ticks_faint() {
+        let text = "use `**x**` now";
+        assert!(style_at(text, 4).faint);
+        assert!(!style_at(text, 5).bold);
+        assert!(style_at(text, 10).faint);
+    }
+
+    #[test]
+    fn fenced_code_shows_no_markup_between_its_fences() {
+        let text = "```\n**x**\n```\nafter";
+        assert!(style_at(text, 0).faint);
+        assert!(!style_at(text, 5).bold);
+        assert!(!style_at(text, 14).faint);
+    }
+
+    #[test]
+    fn list_markers_are_faint_and_the_items_are_not() {
+        let text = "- item\n1. two\n* star";
+        assert!(style_at(text, 0).faint);
+        assert!(!style_at(text, 2).faint);
+        assert!(style_at(text, 7).faint);
+        assert!(style_at(text, 14).faint);
     }
 
     #[test]

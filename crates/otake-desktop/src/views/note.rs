@@ -17,7 +17,7 @@ use gpui_kit::{
 use crate::api::ApiError;
 use crate::app::Otake;
 use crate::assets::IconName;
-use crate::docs::{Doc, DocEvent};
+use crate::docs::{renamed_path, Doc, DocEvent};
 use crate::paths;
 use crate::shell::header::Header;
 use crate::theme::{self, ActivePalette as _};
@@ -167,16 +167,20 @@ impl NoteView {
             return;
         };
         let typed = rename.state.read(cx).value().to_string();
-        if typed.trim() != paths::note_title(&self.path) {
-            let path = self.path.clone();
+        let path = self.path.clone();
+        // The move is applied later, under the new path: the body takes focus there.
+        let mut focus = path.clone();
+        if typed.trim() != paths::note_title(&path) {
             self.workspace.update(cx, |workspace, cx| {
                 workspace.rename_path(&path, &typed, window, cx)
             });
+            if let Ok(Some(moved)) = renamed_path(&path, true, &typed) {
+                focus = moved;
+            }
         }
         if to_body && cx.global::<Otake>().prefs.note_editing {
-            let path = self.path.clone();
             self.workspace
-                .update(cx, |workspace, _| workspace.docs.editor_focus = Some(path));
+                .update(cx, |workspace, _| workspace.docs.editor_focus = Some(focus));
         }
         cx.notify();
     }
