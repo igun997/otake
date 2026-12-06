@@ -128,7 +128,9 @@ impl Render for Frame {
             .flex_col()
             .bg(palette.bg)
             // A lone tab needs no strip: its name is in the top bar.
-            .when(tab_count > 1, |center| center.child(tabs::render(self, cx)))
+            .when(tab_count > 1, |center| {
+                center.child(tabs::render(self, window, cx))
+            })
             .child(
                 div()
                     .flex_1()

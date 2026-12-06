@@ -615,6 +615,11 @@ impl Docs {
             .is_some_and(|open| open.doc.read(cx).dirty())
     }
 
+    /// The text of the open note at `path`, once its buffer is loaded.
+    pub fn text<'a>(&'a self, path: &str, cx: &'a App) -> Option<&'a str> {
+        self.open.get(path)?.doc.read(cx).buffer().map(Buffer::text)
+    }
+
     fn open(
         &mut self,
         api: Api,

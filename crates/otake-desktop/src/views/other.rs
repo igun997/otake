@@ -82,8 +82,12 @@ impl Render for OtherView {
             Some(size) => format!("File · {}", format_bytes(size)),
             None => "File".to_owned(),
         };
-        let header =
-            Header::for_path(&self.path, paths::basename(&self.path).to_owned()).status(status);
+        let header = Header::for_path(
+            &self.workspace,
+            &self.path,
+            paths::basename(&self.path).to_owned(),
+        )
+        .status(status);
 
         let (note, note_color) = match &self.saved {
             Some(Ok(path)) => (Some(format!("Saved to {path}")), palette.text_muted),
