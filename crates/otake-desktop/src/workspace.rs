@@ -8,6 +8,7 @@ use gpui_kit::{App, AsyncApp, Context, EventEmitter, SharedString, Task, WeakEnt
 
 use crate::api::{Api, ApiError, Entry, Kind, Live, RemoteStatus, Settings, Status, WorkspaceInfo};
 use crate::app::Otake;
+use crate::docs::Docs;
 use crate::paths::{self, TreeRow};
 use crate::prefs::SavedTab;
 
@@ -73,6 +74,11 @@ pub enum Changed {
         from: String,
         to: String,
     },
+    /// A line of a file should be brought into view (outline, backlink).
+    Reveal {
+        path: String,
+        line: u32,
+    },
 }
 
 pub struct Workspace {
@@ -91,6 +97,8 @@ pub struct Workspace {
     restore: Option<(Vec<SavedTab>, Option<String>)>,
     api: Api,
     _changes: Task<()>,
+    /// The notes open in this workspace, with their unsaved text.
+    pub docs: Docs,
 }
 
 impl EventEmitter<Changed> for Workspace {}
@@ -128,6 +136,7 @@ impl Workspace {
             restore: Some((saved.tabs, saved.active)),
             api,
             _changes: listening,
+            docs: Docs::default(),
         };
         workspace.load_settings(cx);
         workspace.load_tree(cx);
@@ -151,7 +160,10 @@ impl Workspace {
             Live::Tree => self.load_tree(cx),
             Live::Status => self.load_status(cx),
             Live::Remote => self.load_remote(cx),
-            Live::File { path, mtime } => cx.emit(Changed::File { path, mtime }),
+            Live::File { path, mtime } => {
+                self.doc_disk_changed(&path, mtime, cx);
+                cx.emit(Changed::File { path, mtime });
+            }
             Live::Meta { path } => cx.emit(Changed::Meta { path }),
             Live::Reconnected => {
                 self.load_tree(cx);
@@ -328,13 +340,20 @@ impl Workspace {
         let Some(index) = self.tabs.iter().position(|tab| tab.key() == key) else {
             return;
         };
-        self.tabs.remove(index);
+        let removed = self.tabs.remove(index);
         if self.active.as_deref() == Some(key) {
             self.active = self
                 .tabs
                 .get(index)
                 .or_else(|| index.checked_sub(1).and_then(|left| self.tabs.get(left)))
                 .map(|tab| tab.key().to_owned());
+        }
+        // A note stays open, with its unsaved text, while a tab shows it.
+        if let Some(path) = removed.path() {
+            if !self.tabs.iter().any(|tab| tab.path() == Some(path)) {
+                let path = path.to_owned();
+                self.release_doc(&path, cx);
+            }
         }
         self.tabs_changed(cx);
     }
@@ -367,6 +386,7 @@ impl Workspace {
             from: from.to_owned(),
             to: to.to_owned(),
         });
+        self.doc_moved(from, to, cx);
         self.tabs_changed(cx);
     }
 
@@ -406,7 +426,7 @@ impl Workspace {
             .tabs
             .iter()
             .filter_map(Target::path)
-            .filter(|path| self.entry(path).is_none())
+            .filter(|path| self.entry(path).is_none() && !self.docs.dirty(path, cx))
             .map(str::to_owned)
             .collect();
         for key in gone {
@@ -433,5 +453,14 @@ impl Workspace {
         saved.active = active;
         saved.expanded = expanded;
         otake.prefs.save();
+    }
+
+    /// Open `path` and bring `line` of its source (from 0) into view.
+    pub fn reveal_line(&mut self, path: &str, line: u32, cx: &mut Context<Self>) {
+        self.open_path(path, cx);
+        cx.emit(Changed::Reveal {
+            path: path.to_owned(),
+            line,
+        });
     }
 }

@@ -159,6 +159,7 @@ impl Render for Frame {
             .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.cycle_tab(false, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &ToggleDetails, _, cx| this.toggle_details(cx)))
+            .on_action(cx.listener(|_, _: &ToggleMode, _, cx| views::toggle_mode(cx)))
             .when(sidebar_open, |frame| {
                 frame.child(sidebar::render(self, window, cx))
             })

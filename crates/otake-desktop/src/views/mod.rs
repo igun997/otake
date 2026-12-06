@@ -1,8 +1,10 @@
 //! What a tab shows: a note, a media file, the graph.
 
+mod editor;
 mod graph;
 mod media;
 mod note;
+pub use note::toggle_mode;
 mod other;
 pub mod reader;
 
