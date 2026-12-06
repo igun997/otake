@@ -35,6 +35,8 @@ pub struct Prefs {
     pub last_workspace: Option<String>,
     pub sidebar_open: bool,
     pub right_open: bool,
+    /// Whether notes open in editing (true) or reading (false) mode.
+    pub note_editing: bool,
     pub workspaces: BTreeMap<String, WorkspacePrefs>,
     #[serde(skip)]
     file: Option<PathBuf>,
@@ -47,6 +49,7 @@ impl Default for Prefs {
             last_workspace: None,
             sidebar_open: true,
             right_open: true,
+            note_editing: true,
             workspaces: BTreeMap::new(),
             file: None,
         }

@@ -1,25 +1,56 @@
-//! A note in its tab.
+//! A note in its tab: the page with its title, the banners that say what
+//! happened on disk, and the two ways to see the text, reading and editing.
+//! Measures follow `NoteView.svelte` of the web UI.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::{Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, AsyncApp, Context, Entity, FontWeight, SharedString, Subscription, WeakEntity, Window,
+    canvas, div, px, AnyElement, App, AsyncApp, ClickEvent, Context, Div, Entity, FontWeight,
+    KeyDownEvent, SharedString, Stateful, Subscription, Window,
 };
 
-use crate::api::Note;
+use crate::api::ApiError;
+use crate::app::Otake;
+use crate::assets::IconName;
+use crate::docs::{Doc, DocEvent};
 use crate::paths;
 use crate::shell::header::Header;
 use crate::theme::{self, ActivePalette as _};
+use crate::ui;
+use crate::views::editor::NoteEditor;
 use crate::views::reader::{Reader, ReaderEvent};
 use crate::workspace::{Changed, Workspace};
+
+/// Below this width of the page area the page margins shrink.
+const NARROW: f32 = 900.;
+
+/// The title as the user is typing it, in a field that replaces the title.
+struct Rename {
+    state: Entity<InputState>,
+    _submitted: Subscription,
+}
 
 pub struct NoteView {
     path: String,
     workspace: Entity<Workspace>,
-    note: Option<Note>,
-    error: Option<SharedString>,
-    reader: Entity<Reader>,
-    _subscriptions: [Subscription; 2],
+    doc: Entity<Doc>,
+    editor: Option<Entity<NoteEditor>>,
+    reader: Option<(Entity<Reader>, Subscription)>,
+    rename: Option<Rename>,
+    /// A line to bring into view once the note is shown.
+    reveal: Option<u32>,
+    /// The page area is narrower than [`NARROW`]: set while painting.
+    narrow: Rc<Cell<bool>>,
+    /// The editor's content height last drawn, to size the editor once it is known.
+    content_height: f32,
+    _subscriptions: [Subscription; 3],
 }
 
 impl NoteView {
@@ -33,65 +64,350 @@ impl NoteView {
             cx.subscribe(
                 &workspace,
                 |this: &mut Self, _, change: &Changed, cx| match change {
-                    Changed::File { path, .. } if *path == this.path => this.load(cx),
                     Changed::Moved { from, to } if paths::is_within(&this.path, from) => {
                         this.path = paths::remap(&this.path, from, to);
+                        cx.notify();
+                    }
+                    Changed::Reveal { path, line } if *path == this.path => {
+                        this.reveal = Some(*line);
                         cx.notify();
                     }
                     _ => {}
                 },
             );
-        let reader = cx.new(|cx| Reader::new(workspace.clone(), path.clone(), window, cx));
-        let following = cx.subscribe(&reader, |this: &mut Self, _, event: &ReaderEvent, cx| {
-            if let ReaderEvent::Open(path) = event {
-                this.workspace
-                    .update(cx, |workspace, cx| workspace.open_path(path, cx));
+        let doc = workspace.update(cx, |workspace, cx| workspace.note_doc(&path, cx));
+        let following = cx.observe(&doc, |this: &mut Self, _, cx| {
+            this.sync_reader(cx);
+            cx.notify();
+        });
+        let failures = cx.subscribe_in(&doc, window, |_, _, event: &DocEvent, window, cx| {
+            if let DocEvent::Failed(message) = event {
+                window.push_notification(Notification::error(message.clone()), cx);
             }
         });
-        let mut view = NoteView {
+        NoteView {
             path,
             workspace,
-            note: None,
-            error: None,
-            reader,
-            _subscriptions: [changes, following],
-        };
-        view.load(cx);
-        view
+            doc,
+            editor: None,
+            reader: None,
+            rename: None,
+            reveal: None,
+            narrow: Rc::new(Cell::new(false)),
+            content_height: 0.,
+            _subscriptions: [changes, following, failures],
+        }
     }
 
-    fn load(&mut self, cx: &mut Context<Self>) {
-        let workspace = self.workspace.read(cx);
-        let call = workspace.api().note(workspace.id(), &self.path);
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let answer = call.await;
-            this.update(cx, |this, cx| {
-                match answer {
-                    Ok(note) => {
-                        let path = this.path.clone();
-                        this.reader
-                            .update(cx, |reader, cx| reader.set_source(&path, &note.content, cx));
-                        this.note = Some(note);
-                        this.error = None;
-                    }
-                    Err(e) => this.error = Some(e.message.into()),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+    /// Reading mode shows the text the note holds now.
+    fn sync_reader(&mut self, cx: &mut Context<Self>) {
+        let Some((reader, _)) = &self.reader else {
+            return;
+        };
+        let Some(text) = self.doc.read(cx).buffer().map(|b| b.text().to_owned()) else {
+            return;
+        };
+        let path = self.path.clone();
+        reader.update(cx, |reader, cx| reader.set_source(&path, &text, cx));
+    }
+
+    fn set_editing(&mut self, editing: bool, cx: &mut App) {
+        let otake = cx.global_mut::<Otake>();
+        if otake.prefs.note_editing == editing {
+            return;
+        }
+        otake.prefs.note_editing = editing;
+        otake.prefs.save();
+        if !editing {
+            let doc = self.doc.clone();
+            doc.update(cx, |doc, cx| doc.flush(cx));
+        }
+        cx.refresh_windows();
+    }
+
+    fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = paths::note_title(&self.path).to_owned();
+        let state = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(title)
+                .submit_on_enter(true)
+        });
+        state.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.select_all(window, cx);
+        });
+        let submitted = cx.subscribe_in(
+            &state,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.finish_rename(true, window, cx),
+                InputEvent::Blur => this.finish_rename(false, window, cx),
+                _ => {}
+            },
+        );
+        self.rename = Some(Rename {
+            state,
+            _submitted: submitted,
+        });
+        cx.notify();
+    }
+
+    /// Applies the title as typed. With `to_body`, the cursor moves into the
+    /// text once the note is renamed.
+    fn finish_rename(&mut self, to_body: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rename) = self.rename.take() else {
+            return;
+        };
+        let typed = rename.state.read(cx).value().to_string();
+        if typed.trim() != paths::note_title(&self.path) {
+            let path = self.path.clone();
+            self.workspace.update(cx, |workspace, cx| {
+                workspace.rename_path(&path, &typed, window, cx)
+            });
+        }
+        if to_body && cx.global::<Otake>().prefs.note_editing {
+            let path = self.path.clone();
+            self.workspace
+                .update(cx, |workspace, _| workspace.docs.editor_focus = Some(path));
+        }
+        cx.notify();
+    }
+
+    fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+        self.rename = None;
+        cx.notify();
+    }
+
+    fn reader_event(&mut self, event: &ReaderEvent, cx: &mut Context<Self>) {
+        match event {
+            ReaderEvent::Open(path) => {
+                let path = path.clone();
+                self.workspace
+                    .update(cx, |workspace, cx| workspace.open_path(&path, cx));
+            }
+            ReaderEvent::Create(name) => {
+                create_linked_note(&self.workspace, name, cx);
+            }
+            ReaderEvent::ToggleTask { line, checked } => {
+                let (line, checked) = (*line, *checked);
+                let doc = self.doc.clone();
+                doc.update(cx, |doc, cx| doc.toggle_task(line, checked, cx));
+            }
+        }
+    }
+
+    /// The header's buttons: editing and reading.
+    fn mode_buttons(&self, editing: bool, cx: &mut Context<Self>) -> Div {
+        let palette = cx.palette().clone();
+        let edit = ui::icon_button("mode-edit", IconName::PenLine, "Editing", px(28.), cx)
+            .when(editing, |button| button.bg(palette.bg_active))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_editing(true, cx)));
+        let read = ui::icon_button("mode-read", IconName::Eye, "Reading", px(28.), cx)
+            .when(!editing, |button| button.bg(palette.bg_active))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_editing(false, cx)));
+        div().flex().gap(px(2.)).child(edit).child(read)
     }
 }
 
 impl Render for NoteView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette().clone();
-        let title: SharedString = paths::note_title(&self.path).to_owned().into();
-        let body = match &self.error {
-            Some(error) => div().text_color(palette.danger).child(error.clone()),
-            None => div().child(self.reader.clone()),
+        let editing = cx.global::<Otake>().prefs.note_editing;
+        let title = paths::note_title(&self.path).to_owned();
+        let header_status = self.doc.read(cx).buffer().map(|buffer| {
+            if buffer.saving() {
+                "Saving…"
+            } else if buffer.dirty() {
+                "Unsaved changes"
+            } else {
+                "Saved"
+            }
+        });
+        let header = Header::for_path(&self.path, title.clone())
+            .status(header_status.unwrap_or(""))
+            .action(self.mode_buttons(editing, cx));
+
+        let doc = self.doc.read(cx);
+        let Some(buffer) = doc.buffer() else {
+            let message: SharedString = match doc.error() {
+                Some(error) => error.clone(),
+                None => "Loading…".into(),
+            };
+            let colour = if doc.error().is_some() {
+                palette.danger
+            } else {
+                palette.text_muted
+            };
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(header)
+                .child(
+                    div()
+                        .flex_1()
+                        .p(px(24.))
+                        .text_center()
+                        .text_color(colour)
+                        .child(message),
+                )
+                .into_any_element();
         };
+        let (missing, conflict, external) =
+            (buffer.missing(), buffer.conflict(), buffer.external());
+
+        // Show what the editor or reader needs, once the note is on screen.
+        if editing && self.editor.is_none() {
+            let (workspace, doc) = (self.workspace.clone(), self.doc.clone());
+            self.editor = Some(cx.new(|cx| NoteEditor::new(workspace, doc, window, cx)));
+            self.reader = None;
+        }
+        if !editing && self.reader.is_none() {
+            self.editor = None;
+            let (workspace, path) = (self.workspace.clone(), self.path.clone());
+            let reader = cx.new(|cx| Reader::new(workspace, path, window, cx));
+            let following = cx.subscribe(&reader, |this: &mut Self, _, event: &ReaderEvent, cx| {
+                this.reader_event(event, cx);
+            });
+            self.reader = Some((reader, following));
+            self.sync_reader(cx);
+        }
+        if self.rename.is_none()
+            && self.workspace.read(cx).docs.pending_rename.as_deref() == Some(self.path.as_str())
+        {
+            self.workspace
+                .update(cx, |workspace, _| workspace.docs.pending_rename = None);
+            self.start_rename(window, cx);
+        }
+        if let Some(editor) = self.editor.clone() {
+            if self.workspace.read(cx).docs.editor_focus.as_deref() == Some(self.path.as_str()) {
+                self.workspace
+                    .update(cx, |workspace, _| workspace.docs.editor_focus = None);
+                editor.update(cx, |editor, cx| editor.focus(window, cx));
+            }
+            if let Some(line) = self.reveal.take() {
+                editor.update(cx, |editor, cx| editor.go_to_line(line, window, cx));
+            }
+        } else {
+            // Reading mode scrolls to a line once the reader can say where a line is.
+            self.reveal = None;
+        }
+
+        let body: AnyElement = match &self.editor {
+            Some(editor) => {
+                let editor = editor.clone();
+                let height = editor.read(cx).content_height(cx);
+                if (height - self.content_height).abs() > 0.5 {
+                    self.content_height = height;
+                    cx.notify();
+                }
+                editor.into_any_element()
+            }
+            None => match &self.reader {
+                Some((reader, _)) => reader.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
+        };
+
+        let narrow = self.narrow.get();
+        let page_pad = if narrow {
+            theme::PAGE_PAD_NARROW
+        } else {
+            theme::PAGE_PAD
+        };
+        let viewport = window.viewport_size();
+        let title_row = self.title_row(&title, &palette, cx);
+
+        let banner = if missing {
+            Some((
+                palette.danger,
+                div()
+                    .flex_1()
+                    .min_w(px(200.))
+                    .child("This note was deleted on disk. Your edits cannot be saved."),
+                Vec::new(),
+            ))
+        } else if conflict {
+            Some((
+                palette.warn,
+                div()
+                    .flex_1()
+                    .min_w(px(200.))
+                    .child("This note changed on disk, so your version was not saved."),
+                vec![
+                    banner_button(
+                        "banner-reload",
+                        "Reload from disk",
+                        false,
+                        cx,
+                        |this, cx| {
+                            let doc = this.doc.clone();
+                            doc.update(cx, |doc, cx| doc.reload(cx));
+                        },
+                    ),
+                    banner_button(
+                        "banner-overwrite",
+                        "Overwrite with my version",
+                        true,
+                        cx,
+                        |this, cx| {
+                            let doc = this.doc.clone();
+                            doc.update(cx, |doc, cx| doc.overwrite(cx));
+                        },
+                    ),
+                ],
+            ))
+        } else if external {
+            Some((
+                palette.warn,
+                div()
+                    .flex_1()
+                    .min_w(px(200.))
+                    .child("This note changed on disk while you have unsaved edits."),
+                vec![
+                    banner_button(
+                        "banner-reload",
+                        "Reload from disk",
+                        false,
+                        cx,
+                        |this, cx| {
+                            let doc = this.doc.clone();
+                            doc.update(cx, |doc, cx| doc.reload(cx));
+                        },
+                    ),
+                    banner_button("banner-keep", "Keep my version", false, cx, |this, cx| {
+                        let doc = this.doc.clone();
+                        doc.update(cx, |doc, cx| doc.keep_mine(cx));
+                    }),
+                ],
+            ))
+        } else {
+            None
+        };
+
+        let mut banner_row = None;
+        if let Some((colour, text, buttons)) = banner {
+            banner_row = Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .px(px(16.))
+                    .py(px(8.))
+                    .flex_none()
+                    .border_b_1()
+                    .border_color(colour)
+                    .bg(palette.bg_sidebar)
+                    .text_size(theme::TEXT_UI)
+                    .text_color(palette.text)
+                    .child(text)
+                    .children(buttons)
+                    .into_any_element(),
+            );
+        }
+
+        let page_height = f32::from(viewport.height);
         let page = div()
             .id("note-scroll")
             .flex_1()
@@ -102,31 +418,308 @@ impl Render for NoteView {
                     .mx_auto()
                     .w_full()
                     .max_w(theme::PAGE_W + theme::PAGE_PAD * 2.)
-                    .px(theme::PAGE_PAD)
-                    .pt(gpui_kit::px(80.))
-                    .pb(gpui_kit::px(240.))
+                    .px(page_pad)
+                    .pt(px(80.))
+                    .pb(px(page_height * 0.3))
                     .flex()
                     .flex_col()
-                    .gap_2()
                     .text_size(theme::TEXT_PAGE)
                     .line_height(gpui_kit::relative(1.5))
-                    .child(
-                        div()
-                            .text_size(theme::TEXT_TITLE)
-                            .line_height(gpui_kit::relative(1.2))
-                            .font_weight(FontWeight::BOLD)
-                            .child(title),
-                    )
+                    .child(title_row)
                     .child(body),
             );
+
+        // The page measures its own width: the narrow layout depends on it.
+        let narrow_flag = self.narrow.clone();
+        let measure = canvas(
+            move |bounds, window, _| {
+                let is_narrow = f32::from(bounds.size.width) <= NARROW;
+                if narrow_flag.get() != is_narrow {
+                    narrow_flag.set(is_narrow);
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(Header::for_path(
-                &self.path,
-                paths::note_title(&self.path).to_owned(),
-            ))
-            .child(page)
+            .child(header)
+            .when_some(banner_row, |column, row| column.child(row))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(measure)
+                    .child(page),
+            )
+            .into_any_element()
+    }
+}
+
+impl NoteView {
+    /// The title: a button that turns into a field when it is clicked.
+    fn title_row(
+        &self,
+        title: &str,
+        palette: &crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let row = div()
+            .text_size(theme::TEXT_TITLE)
+            .font_weight(FontWeight::BOLD)
+            .line_height(gpui_kit::relative(1.2))
+            .mb(px(16.))
+            .overflow_hidden();
+        if let Some(rename) = &self.rename {
+            return row
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.cancel_rename(cx);
+                    }
+                }))
+                .child(
+                    gpui_kit::component::input::Input::new(&rename.state)
+                        .with_size(Size::XSmall)
+                        .appearance(false)
+                        .bordered(false)
+                        .text_size(theme::TEXT_TITLE)
+                        .font_weight(FontWeight::BOLD)
+                        .line_height(gpui_kit::relative(1.2))
+                        .ml(px(-4.)),
+                )
+                .into_any_element();
+        }
+        let hover = palette.bg_hover;
+        row.child(
+            div()
+                .id("note-title")
+                .mx(px(-6.))
+                .px(px(6.))
+                .rounded(theme::RADIUS)
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover))
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("Rename").build(window, cx)
+                })
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.start_rename(window, cx);
+                }))
+                .child(title.to_owned()),
+        )
+        .into_any_element()
+    }
+}
+
+/// A button on a banner: 32 px, a hairline border, danger in red.
+fn banner_button(
+    id: &'static str,
+    label: &'static str,
+    danger: bool,
+    cx: &mut Context<NoteView>,
+    action: impl Fn(&mut NoteView, &mut Context<NoteView>) + 'static,
+) -> Stateful<Div> {
+    let palette = cx.palette().clone();
+    let (hover, pressed) = (palette.bg_hover, palette.bg_active);
+    let (text, border) = if danger {
+        (palette.danger, palette.danger.opacity(0.5))
+    } else {
+        (palette.text, palette.border_strong)
+    };
+    div()
+        .id(id)
+        .h(px(32.))
+        .px(px(12.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme::RADIUS)
+        .border_1()
+        .border_color(border)
+        .text_color(text)
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover))
+        .active(move |style| style.bg(pressed))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| action(this, cx)))
+        .child(label)
+}
+
+/// Shows or hides the editor: the mode is kept in the preferences, so every
+/// note opens in the same mode, as the web UI does.
+pub fn toggle_mode(cx: &mut App) {
+    let editing = cx.global::<Otake>().prefs.note_editing;
+    cx.global_mut::<Otake>().prefs.note_editing = !editing;
+    cx.global::<Otake>().prefs.save();
+    cx.refresh_windows();
+}
+
+/// Opens the note or file a wikilink points to, creates the note when nothing
+/// matches, and brings the heading it names into view. A bare `[[#Heading]]`
+/// stays in `from`.
+pub fn open_link(workspace: &Entity<Workspace>, target: &str, from: &str, cx: &mut App) {
+    let (base, heading) = split_link(target);
+    let (api, id) = {
+        let workspace = workspace.read(cx);
+        (workspace.api().clone(), workspace.id().to_owned())
+    };
+    let workspace = workspace.clone();
+    let from = from.to_owned();
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let mut path = from.clone();
+        if !base.is_empty() {
+            let resolved = api.resolve(&id, &from, std::slice::from_ref(&base)).await;
+            let hit = match resolved {
+                Ok(resolution) => resolution.resolved.get(&base).cloned().flatten(),
+                Err(error) => return report(cx, &error),
+            };
+            match hit {
+                Some(hit) => {
+                    path = hit.path;
+                    let target = path.clone();
+                    workspace.update(cx, |workspace, cx| workspace.open_path(&target, cx));
+                }
+                None => {
+                    create_note(&workspace, &api, &id, &base, cx).await;
+                    return;
+                }
+            }
+        }
+        if heading.is_empty() {
+            return;
+        }
+        match api.meta(&id, &path).await {
+            Ok(meta) => {
+                let wanted = heading_key(&heading);
+                match meta
+                    .headings
+                    .iter()
+                    .find(|h| heading_key(&h.text) == wanted)
+                {
+                    Some(found) => {
+                        let line = found.line.saturating_sub(1);
+                        workspace
+                            .update(cx, |workspace, cx| workspace.reveal_line(&path, line, cx));
+                    }
+                    None => notify(cx, format!("No heading “{heading}” in this note."), false),
+                }
+            }
+            Err(error) => report(cx, &error),
+        }
+    })
+    .detach();
+}
+
+/// A wikilink the reader found to a note that does not exist: it is created
+/// at the workspace root, unless it has appeared meanwhile.
+fn create_linked_note(workspace: &Entity<Workspace>, target: &str, cx: &mut App) {
+    let base = target.split('#').next().unwrap_or("").trim().to_owned();
+    if base.is_empty() {
+        return;
+    }
+    let (api, id) = {
+        let workspace = workspace.read(cx);
+        (workspace.api().clone(), workspace.id().to_owned())
+    };
+    let workspace = workspace.clone();
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        create_note(&workspace, &api, &id, &base, cx).await;
+    })
+    .detach();
+}
+
+/// Creates the note for a link target (`.md` added when missing) and opens
+/// it with its text ready for typing. An existing file is opened instead.
+async fn create_note(
+    workspace: &Entity<Workspace>,
+    api: &crate::api::Api,
+    id: &str,
+    base: &str,
+    cx: &mut AsyncApp,
+) {
+    let path = if base.to_lowercase().ends_with(".md") {
+        base.to_owned()
+    } else {
+        format!("{base}.md")
+    };
+    let exists = workspace.read_with(cx, |workspace, _| workspace.entry(&path).is_some());
+    if exists {
+        let target = path.clone();
+        workspace.update(cx, |workspace, cx| workspace.open_path(&target, cx));
+        return;
+    }
+    match api.create_note(id, &path, Some("")).await {
+        Ok(_) => {
+            let target = path.clone();
+            workspace.update(cx, |workspace, cx| {
+                workspace.open_new_note(&target, false, cx);
+                workspace.reveal(&target, cx);
+                workspace.load_tree(cx);
+            });
+        }
+        Err(error) => report(cx, &error),
+    }
+}
+
+/// `Note#Heading` gives `Note` and `Heading`.
+fn split_link(target: &str) -> (String, String) {
+    match target.split_once('#') {
+        Some((base, heading)) => (base.trim().to_owned(), heading.trim().to_owned()),
+        None => (target.trim().to_owned(), String::new()),
+    }
+}
+
+/// Headings match case-insensitively and ignore extra spacing.
+fn heading_key(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn report(cx: &mut AsyncApp, error: &ApiError) {
+    notify(cx, error.message.clone(), true);
+}
+
+fn notify(cx: &mut AsyncApp, message: String, failed: bool) {
+    cx.update(|cx| {
+        let Some(handle) = cx.active_window() else {
+            return;
+        };
+        let _ = handle.update(cx, |_, window, cx| {
+            let note = if failed {
+                Notification::error(message)
+            } else {
+                Notification::success(message)
+            };
+            window.push_notification(note, cx);
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_splits_into_its_note_and_its_heading() {
+        assert_eq!(
+            split_link("Plan#Next steps"),
+            ("Plan".into(), "Next steps".into())
+        );
+        assert_eq!(split_link("#Goals"), (String::new(), "Goals".into()));
+        assert_eq!(split_link(" Plan "), ("Plan".into(), String::new()));
+    }
+
+    #[test]
+    fn headings_match_whatever_their_case_and_spacing() {
+        assert_eq!(heading_key("  Next   Steps "), "next steps");
     }
 }
