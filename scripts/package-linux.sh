@@ -1,13 +1,15 @@
 #!/bin/sh
-# Packs a release binary for Linux desktops and servers into dist/:
-#   Otake-<version>-<arch>.AppImage        the desktop app
-#   otake-<version>-<arch>-linux.tar.gz    the bare binary (desktop and `otake serve`)
-# Usage: scripts/package-linux.sh [path/to/otake]   (default: target/release/otake)
-# Build the binary first: scripts/build-web.sh, then cargo build --release.
+# Packs release binaries for Linux desktops and servers into dist/:
+#   Otake-<version>-<arch>.AppImage        the desktop app (otake-desktop)
+#   otake-<version>-<arch>-linux.tar.gz    both binaries: otake (server, command line) and otake-desktop
+# Usage: scripts/package-linux.sh [path/to/otake [path/to/otake-desktop]]
+#        (default: target/release/otake and target/release/otake-desktop)
+# Build the binaries first: scripts/build-web.sh, then cargo build --release.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 binary=${1:-"$root/target/release/otake"}
+desktop=${2:-"$root/target/release/otake-desktop"}
 arch=$(uname -m)
 version=$("$binary" --version | awk '{print $2}')
 tool_version=1.9.0
@@ -20,12 +22,14 @@ mkdir -p "$root/dist"
 # ----- tarball -----------------------------------------------------------
 bundle="otake-$version-$arch-linux"
 install -Dm755 "$binary" "$work/$bundle/otake"
+install -Dm755 "$desktop" "$work/$bundle/otake-desktop"
 install -m644 "$root/LICENSE" "$root/README.md" "$work/$bundle/"
 tar -C "$work" -czf "$root/dist/$bundle.tar.gz" "$bundle"
 
 # ----- AppImage ----------------------------------------------------------
 appdir="$work/Otake.AppDir"
-install -Dm755 "$binary" "$appdir/usr/bin/otake"
+# The desktop app is also the command line (`Otake.AppImage serve`), so it is all the AppImage needs.
+install -Dm755 "$desktop" "$appdir/usr/bin/otake"
 install -Dm644 "$root/packaging/appimage/otake.desktop" "$appdir/otake.desktop"
 install -Dm644 "$root/packaging/appimage/otake.desktop" "$appdir/usr/share/applications/otake.desktop"
 install -Dm644 "$brand/otake-icon-256.png" "$appdir/otake.png"
