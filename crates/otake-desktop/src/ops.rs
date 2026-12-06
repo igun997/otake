@@ -103,6 +103,13 @@ async fn flush(docs: Vec<Entity<Doc>>, cx: &mut AsyncWindowContext) {
     }
 }
 
+/// The name an uploaded file is stored under: the name it has on disk.
+fn upload_name(file: &std::path::Path) -> String {
+    file.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// The folder a new note or folder goes into: the folder of the file on
 /// screen, else the root (the web's `currentFolder`).
 pub fn current_folder(workspace: &Workspace) -> String {
@@ -312,10 +319,7 @@ impl Workspace {
             async move |this: WeakEntity<Workspace>, cx: &mut AsyncWindowContext| {
                 let mut stored = false;
                 for file in files {
-                    let name = file
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_default();
+                    let name = upload_name(&file);
                     let read = cx.update(|_, cx| {
                         let file = file.clone();
                         cx.background_spawn(async move { std::fs::read(file) })
@@ -553,6 +557,15 @@ mod tests {
             delete_prompt("Plans", true).1,
             "\"Plans\" and everything in it will be moved to the workspace trash."
         );
+    }
+
+    #[test]
+    fn an_uploaded_file_keeps_the_name_it_has_on_disk() {
+        assert_eq!(
+            upload_name(std::path::Path::new("/home/me/Pics/shot 1.png")),
+            "shot 1.png"
+        );
+        assert_eq!(upload_name(std::path::Path::new("/")), "");
     }
 
     #[test]

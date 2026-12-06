@@ -140,42 +140,52 @@ fn head(
         .flex()
         .items_center()
         .gap(px(4.))
+        // The switcher opens under the control's left edge: the anchor is laid over the
+        // control's own box, not over its padding (an absolute child is placed at the content box).
         .child(
             div()
-                .id("switch-workspace")
                 .relative()
-                .track_focus(&trigger_focus)
-                .tab_stop(true)
-                .focus(move |style| style.bg(hover))
                 .flex_1()
                 .min_w_0()
                 .h(px(32.))
-                .px(px(6.))
-                .flex()
-                .items_center()
-                .gap_2()
-                .rounded(theme::RADIUS)
-                .text_size(theme::TEXT_UI)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(palette.text)
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(SwitchWorkspace), cx))
-                .on_key_down(|event: &KeyDownEvent, window, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        cx.stop_propagation();
-                        window.dispatch_action(Box::new(SwitchWorkspace), cx);
-                    }
-                })
                 .child(ui::track_anchor(crate::dialogs::workspaces::ANCHOR))
-                .child(tile(name, palette))
                 .child(
                     div()
-                        .min_w_0()
-                        .truncate()
-                        .child(SharedString::from(name.to_owned())),
-                )
-                .child(ui::icon(IconName::ChevronDown, px(12.), palette.icon)),
+                        .id("switch-workspace")
+                        .relative()
+                        .track_focus(&trigger_focus)
+                        .tab_stop(true)
+                        .focus(move |style| style.bg(hover))
+                        .w_full()
+                        .h(px(32.))
+                        .px(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .rounded(theme::RADIUS)
+                        .text_size(theme::TEXT_UI)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.text)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(SwitchWorkspace), cx)
+                        })
+                        .on_key_down(|event: &KeyDownEvent, window, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                cx.stop_propagation();
+                                window.dispatch_action(Box::new(SwitchWorkspace), cx);
+                            }
+                        })
+                        .child(tile(name, palette))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(SharedString::from(name.to_owned())),
+                        )
+                        .child(ui::icon(IconName::ChevronDown, px(12.), palette.icon)),
+                ),
         )
         .child(
             div()
@@ -308,6 +318,16 @@ fn row_button(
     small_button(id, icon, name, px(20.), px(14.), cx).on_click(|_, _, cx| cx.stop_propagation())
 }
 
+/// The folder that something dropped on the row at `path` lands in: the row
+/// itself when it is a folder, else the folder the row is in.
+fn drop_folder(path: &str, kind: Kind) -> String {
+    if kind == Kind::Folder {
+        path.to_owned()
+    } else {
+        paths::dirname(path).to_owned()
+    }
+}
+
 /// A row of the file tree: its indent, its chevron, its icon, its name or
 /// its rename field, and the buttons that show when it is hovered.
 fn tree_row(
@@ -319,11 +339,7 @@ fn tree_row(
     let palette = &state.palette;
     let folder = item.kind == Kind::Folder;
     let path = item.path.clone();
-    let dir = if folder {
-        path.clone()
-    } else {
-        paths::dirname(&path).to_owned()
-    };
+    let dir = drop_folder(&path, item.kind);
     let selected = state.active.as_deref() == Some(path.as_str());
     let cursor = state.focused && state.cursor.as_deref() == Some(path.as_str());
     let renaming = state
@@ -888,4 +904,23 @@ pub(super) fn render(
                 )),
         )
         .child(footer(workspace, &palette))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drop_on_a_folder_lands_in_it() {
+        assert_eq!(
+            drop_folder("Projects/Archive", Kind::Folder),
+            "Projects/Archive"
+        );
+    }
+
+    #[test]
+    fn a_drop_on_a_file_lands_in_the_folder_it_is_in() {
+        assert_eq!(drop_folder("Projects/Plan.md", Kind::Note), "Projects");
+        assert_eq!(drop_folder("Plan.md", Kind::Note), "");
+    }
 }
