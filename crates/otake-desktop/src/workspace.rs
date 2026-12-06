@@ -73,6 +73,16 @@ pub enum Changed {
         from: String,
         to: String,
     },
+    /// A line of a file should be brought into view (outline, backlink).
+    Reveal {
+        path: String,
+        line: u32,
+    },
+    /// Something asked of the workspace did not work: what to tell the
+    /// user.
+    Failed {
+        message: SharedString,
+    },
 }
 
 pub struct Workspace {
@@ -433,5 +443,47 @@ impl Workspace {
         saved.active = active;
         saved.expanded = expanded;
         otake.prefs.save();
+    }
+    /// Make the note an unresolved link names, at the root of the workspace,
+    /// and open it. If it exists by now, it is only opened.
+    pub fn create_linked_note(&mut self, target: &str, cx: &mut Context<Self>) {
+        let base = target.split('#').next().unwrap_or_default().trim();
+        if base.is_empty() {
+            return;
+        }
+        let path = if base.to_lowercase().ends_with(".md") {
+            base.to_owned()
+        } else {
+            format!("{base}.md")
+        };
+        if self.entry(&path).is_some() {
+            self.open_path(&path, cx);
+            return;
+        }
+        let call = self.api.create_note(self.id(), &path, Some(""));
+        self.fetch(call, cx, move |this, answer, cx| match answer {
+            Ok(_) => {
+                this.open(
+                    Target::File {
+                        path,
+                        kind: Kind::Note,
+                    },
+                    cx,
+                );
+                this.load_tree(cx);
+            }
+            Err(e) => cx.emit(Changed::Failed {
+                message: e.message.into(),
+            }),
+        });
+    }
+
+    /// Open `path` and bring `line` of its source (from 0) into view.
+    pub fn reveal_line(&mut self, path: &str, line: u32, cx: &mut Context<Self>) {
+        self.open_path(path, cx);
+        cx.emit(Changed::Reveal {
+            path: path.to_owned(),
+            line,
+        });
     }
 }

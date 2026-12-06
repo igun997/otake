@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     div, AnyView, Context, Entity, FocusHandle, Subscription, UniformListScrollHandle, Window,
@@ -13,8 +15,9 @@ use crate::app::{AppModel, Otake};
 use crate::dialogs;
 use crate::theme::ActivePalette as _;
 use crate::views;
-use crate::workspace::Workspace;
+use crate::workspace::{Changed, Workspace};
 
+use super::right::Details;
 use super::{sidebar, tabs};
 
 pub struct Frame {
@@ -23,8 +26,9 @@ pub struct Frame {
     /// The views of the open tabs, by tab key.
     views: HashMap<String, AnyView>,
     pub(super) tree_scroll: UniformListScrollHandle,
+    details: Entity<Details>,
     focus: FocusHandle,
-    _observing: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl Frame {
@@ -35,6 +39,12 @@ impl Frame {
         cx: &mut Context<Self>,
     ) -> Frame {
         let observing = cx.observe(&workspace, |_, _, cx| cx.notify());
+        let failures = cx.subscribe_in(&workspace, window, |_, _, change: &Changed, window, cx| {
+            if let Changed::Failed { message } = change {
+                window.push_notification(Notification::error(message.clone()), cx);
+            }
+        });
+        let details = cx.new(|cx| Details::new(workspace.clone(), cx));
         let focus = cx.focus_handle();
         // Keys reach the frame from the start, before anything was clicked.
         window.focus(&focus, cx);
@@ -43,8 +53,9 @@ impl Frame {
             workspace,
             views: HashMap::new(),
             tree_scroll: UniformListScrollHandle::new(),
+            details,
             focus,
-            _observing: observing,
+            _subscriptions: [observing, failures],
         }
     }
 
@@ -104,7 +115,8 @@ impl Frame {
 impl Render for Frame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = self.active_view(window, cx);
-        let sidebar_open = cx.global::<Otake>().prefs.sidebar_open;
+        let prefs = &cx.global::<Otake>().prefs;
+        let (sidebar_open, details_open) = (prefs.sidebar_open, prefs.right_open);
         let palette = cx.palette().clone();
         let tab_count = self.workspace.read(cx).tabs.len();
 
@@ -163,5 +175,6 @@ impl Render for Frame {
                 frame.child(sidebar::render(self, window, cx))
             })
             .child(center)
+            .when(details_open, |frame| frame.child(self.details.clone()))
     }
 }

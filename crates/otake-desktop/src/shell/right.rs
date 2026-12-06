@@ -1,0 +1,528 @@
+//! The details of the file in the active tab: its outline, the links it
+//! holds, the notes that link to it, and notes like it. Measures follow
+//! `RightSidebar.svelte` and `Section.svelte` of the web UI.
+
+use std::collections::HashSet;
+
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    div, px, relative, AsyncApp, ClickEvent, Context, Div, Entity, FontWeight, SharedString,
+    Stateful, Subscription, WeakEntity, Window,
+};
+
+use crate::api::{Backlink, FileMeta, Hit, Kind, Link};
+use crate::assets::IconName;
+use crate::paths;
+use crate::theme::{self, ActivePalette as _, Palette};
+use crate::ui;
+use crate::workspace::{Changed, Workspace};
+
+pub struct Details {
+    workspace: Entity<Workspace>,
+    /// The file the details are of.
+    path: Option<String>,
+    meta: Option<FileMeta>,
+    similar: Vec<Hit>,
+    /// The sections the user folded.
+    folded: HashSet<&'static str>,
+    /// Counts the questions asked, so that a late answer to an old one is
+    /// not shown.
+    asked: u64,
+    _following: Subscription,
+}
+
+/// A link of the note, once per target however often it is written.
+struct Outgoing {
+    link: Link,
+    count: usize,
+    embed: bool,
+}
+
+fn outgoing(links: &[Link]) -> Vec<Outgoing> {
+    let mut rows: Vec<Outgoing> = Vec::new();
+    for link in links {
+        let same = |row: &&mut Outgoing| match (&row.link.resolved, &link.resolved) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => row.link.target == link.target,
+            _ => false,
+        };
+        match rows.iter_mut().find(same) {
+            Some(row) => {
+                row.count += 1;
+                row.embed |= link.embed;
+            }
+            None => rows.push(Outgoing {
+                link: link.clone(),
+                count: 1,
+                embed: link.embed,
+            }),
+        }
+    }
+    rows
+}
+
+/// The backlinks by the note they are in, in the order they came.
+fn grouped(backlinks: &[Backlink]) -> Vec<(&str, Vec<&Backlink>)> {
+    let mut groups: Vec<(&str, Vec<&Backlink>)> = Vec::new();
+    for link in backlinks {
+        match groups.iter_mut().find(|(path, _)| *path == link.path) {
+            Some((_, items)) => items.push(link),
+            None => groups.push((&link.path, vec![link])),
+        }
+    }
+    groups
+}
+
+impl Details {
+    pub fn new(workspace: Entity<Workspace>, cx: &mut Context<Self>) -> Details {
+        let following =
+            cx.subscribe(
+                &workspace,
+                |this: &mut Self, _, change: &Changed, cx| match change {
+                    Changed::Tabs => this.follow(cx),
+                    Changed::Tree => this.refresh(cx),
+                    Changed::File { path, .. } | Changed::Meta { path }
+                        if this.path.as_deref() == Some(path.as_str()) =>
+                    {
+                        this.refresh(cx);
+                    }
+                    Changed::Moved { .. } => this.follow(cx),
+                    Changed::Status => this.load_similar(cx),
+                    _ => {}
+                },
+            );
+        let mut details = Details {
+            workspace,
+            path: None,
+            meta: None,
+            similar: Vec::new(),
+            folded: HashSet::new(),
+            asked: 0,
+            _following: following,
+        };
+        details.follow(cx);
+        details
+    }
+
+    /// Show the file of the active tab, if it is another than before.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let active = self
+            .workspace
+            .read(cx)
+            .active()
+            .and_then(|tab| tab.path())
+            .map(str::to_owned);
+        if active == self.path {
+            return;
+        }
+        self.path = active;
+        self.meta = None;
+        self.similar.clear();
+        self.refresh(cx);
+        self.load_similar(cx);
+        cx.notify();
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        self.asked += 1;
+        let asked = self.asked;
+        let workspace = self.workspace.read(cx);
+        let call = workspace.api().meta(workspace.id(), &path);
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let answer = call.await;
+            this.update(cx, |this, cx| {
+                // A file that is gone says so in its own view.
+                if let (true, Ok(meta)) = (this.asked == asked, answer) {
+                    this.meta = Some(meta);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Notes like this one, when the engine can tell.
+    fn load_similar(&mut self, cx: &mut Context<Self>) {
+        let workspace = self.workspace.read(cx);
+        let able = workspace
+            .status
+            .as_ref()
+            .is_some_and(|status| status.adapter.similar);
+        let Some(path) = self.path.clone().filter(|_| able) else {
+            if !self.similar.is_empty() {
+                self.similar.clear();
+                cx.notify();
+            }
+            return;
+        };
+        if !self.similar.is_empty() {
+            return;
+        }
+        let call = workspace.api().similar(workspace.id(), &path, 8);
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let answer = call.await;
+            this.update(cx, |this, cx| {
+                if this.path.as_deref() == Some(path.as_str()) {
+                    this.similar = answer.unwrap_or_default();
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn open(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.workspace
+            .update(cx, |workspace, cx| workspace.open_path(path, cx));
+    }
+
+    fn reveal(&mut self, path: &str, line: u32, cx: &mut Context<Self>) {
+        self.workspace
+            .update(cx, |workspace, cx| workspace.reveal_line(path, line, cx));
+    }
+
+    /// A section: its head (fold mark, name, count) and, unless folded, its
+    /// rows.
+    fn section(
+        &self,
+        name: &'static str,
+        count: usize,
+        rows: Div,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let open = !self.folded.contains(name);
+        let strong = palette.text;
+        div()
+            .flex()
+            .flex_col()
+            .mb_2()
+            .child(
+                div()
+                    .id(name)
+                    .h(theme::ROW_H)
+                    .w_full()
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .rounded(theme::RADIUS)
+                    .text_size(theme::TEXT_SMALL)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.text_muted)
+                    .cursor_pointer()
+                    .hover(move |style| style.text_color(strong))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if !this.folded.remove(name) {
+                            this.folded.insert(name);
+                        }
+                        cx.notify();
+                    }))
+                    .child(ui::icon(
+                        if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        },
+                        px(12.),
+                        palette.text_muted,
+                    ))
+                    .child(div().flex_1().child(name))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(palette.text_faint)
+                            .child(count.to_string()),
+                    ),
+            )
+            .when(open, |section| {
+                section.child(
+                    rows.px(px(4.))
+                        .pb(px(4.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .text_size(theme::TEXT_UI),
+                )
+            })
+    }
+}
+
+/// A row that can be clicked: 28 px at least, 6 px corners.
+fn item(id: impl Into<gpui_kit::ElementId>, palette: &Palette) -> Stateful<Div> {
+    let hover = palette.bg_hover;
+    div()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .min_h(px(28.))
+        .px_2()
+        .py(px(3.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(theme::RADIUS)
+        .text_size(theme::TEXT_UI)
+        .text_color(palette.text)
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover))
+}
+
+/// A small mark at the end of a row: `embed`, `new`, `×3`.
+fn badge(text: impl Into<SharedString>, palette: &Palette) -> Div {
+    div()
+        .flex_none()
+        .px(px(6.))
+        .rounded(theme::RADIUS_SM)
+        .bg(palette.bg_tag)
+        .text_size(theme::TEXT_SMALL)
+        .line_height(px(18.))
+        .text_color(palette.text_muted)
+        .child(text.into())
+}
+
+fn quiet(text: &'static str, palette: &Palette) -> Div {
+    div().px_2().text_color(palette.text_muted).child(text)
+}
+
+impl Render for Details {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = cx.palette().clone();
+        let frame = div()
+            .id("details")
+            .w(theme::RIGHT_W)
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .pt_2()
+            .px(px(4.))
+            .pb(px(24.))
+            .border_l_1()
+            .border_color(palette.border)
+            .bg(palette.bg)
+            .overflow_y_scrollbar();
+
+        let Some(path) = self.path.clone() else {
+            return frame.child(
+                div()
+                    .p(px(12.))
+                    .text_color(palette.text_muted)
+                    .child("No file open."),
+            );
+        };
+        let Some(meta) = self.meta.clone() else {
+            return frame.child(
+                div()
+                    .p(px(12.))
+                    .text_color(palette.text_muted)
+                    .child("Loading…"),
+            );
+        };
+        let can_tell_similar = self
+            .workspace
+            .read(cx)
+            .status
+            .as_ref()
+            .is_some_and(|status| status.adapter.similar);
+
+        let mut frame = frame;
+        if meta.kind == Kind::Note {
+            let mut rows = div();
+            if meta.headings.is_empty() {
+                rows = rows.child(quiet("No headings.", &palette));
+            }
+            for (index, heading) in meta.headings.iter().enumerate() {
+                let (to, line) = (path.clone(), heading.line);
+                rows = rows.child(
+                    item(("heading", index), &palette)
+                        .pl(px(6. + f32::from(heading.level.saturating_sub(1)) * 12.))
+                        .text_color(palette.text_muted)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(SharedString::from(heading.text.clone())),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.reveal(&to, line, cx);
+                        })),
+                );
+            }
+            frame = frame.child(self.section("Outline", meta.headings.len(), rows, &palette, cx));
+
+            let links = outgoing(&meta.links);
+            let mut rows = div();
+            if links.is_empty() {
+                rows = rows.child(quiet("No links.", &palette));
+            }
+            for (index, row) in links.iter().enumerate() {
+                let label: SharedString = row
+                    .link
+                    .display
+                    .clone()
+                    .unwrap_or_else(|| row.link.target.clone())
+                    .into();
+                let resolved = row.link.resolved.clone();
+                let target = row.link.target.clone();
+                let text = div().flex_1().min_w_0().truncate().child(label);
+                rows = rows.child(
+                    item(("link", index), &palette)
+                        .child(if resolved.is_some() {
+                            text
+                        } else {
+                            text.italic().text_color(palette.text_faint)
+                        })
+                        .when(resolved.is_some() && row.embed, |item| {
+                            item.child(badge("embed", &palette))
+                        })
+                        .when(resolved.is_none(), |item| {
+                            item.child(badge("new", &palette))
+                        })
+                        .when(row.count > 1, |item| {
+                            item.child(badge(format!("×{}", row.count), &palette))
+                        })
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| match &resolved {
+                                Some(path) => this.open(path, cx),
+                                None => {
+                                    let name = target.clone();
+                                    this.workspace.update(cx, |workspace, cx| {
+                                        workspace.create_linked_note(&name, cx);
+                                    });
+                                }
+                            },
+                        )),
+                );
+            }
+            frame = frame.child(self.section("Outgoing links", links.len(), rows, &palette, cx));
+        }
+
+        let groups = grouped(&meta.backlinks);
+        let mut rows = div();
+        if groups.is_empty() {
+            rows = rows.child(quiet("No backlinks.", &palette));
+        }
+        let hover = palette.bg_hover;
+        for (group_index, (from, items)) in groups.iter().enumerate() {
+            let to = (*from).to_owned();
+            let mut group = div().flex().flex_col().gap(px(1.)).mb_2().child(
+                div()
+                    .id(("backlink-note", group_index))
+                    .min_h(px(28.))
+                    .px_2()
+                    .py(px(2.))
+                    .flex()
+                    .items_center()
+                    .rounded(theme::RADIUS)
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(SharedString::from(paths::note_title(from).to_owned())),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open(&to, cx))),
+            );
+            for (index, link) in items.iter().enumerate() {
+                let (to, line) = (link.path.clone(), link.line);
+                group = group.child(
+                    item(("backlink", group_index * 1000 + index), &palette)
+                        .text_size(theme::TEXT_SMALL)
+                        .line_height(relative(1.4))
+                        .text_color(palette.text_muted)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .child(SharedString::from(link.context.trim().to_owned())),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.reveal(&to, line, cx);
+                        })),
+                );
+            }
+            rows = rows.child(group);
+        }
+        frame = frame.child(self.section("Backlinks", meta.backlinks.len(), rows, &palette, cx));
+
+        if can_tell_similar {
+            let mut rows = div();
+            if self.similar.is_empty() {
+                rows = rows.child(quiet("No similar notes.", &palette));
+            }
+            for (index, hit) in self.similar.iter().enumerate() {
+                let to = hit.path.clone();
+                rows = rows.child(
+                    item(("similar", index), &palette)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(SharedString::from(hit.title.clone())),
+                        )
+                        .on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| this.open(&to, cx)),
+                        ),
+                );
+            }
+            frame = frame.child(self.section("Similar", self.similar.len(), rows, &palette, cx));
+        }
+        frame
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link(target: &str, resolved: Option<&str>, embed: bool) -> Link {
+        Link {
+            target: target.into(),
+            display: None,
+            embed,
+            line: 0,
+            resolved: resolved.map(str::to_owned),
+            kind: None,
+        }
+    }
+
+    #[test]
+    fn a_target_linked_twice_is_one_row_that_counts() {
+        let rows = outgoing(&[
+            link("Returns", Some("Returns policy.md"), false),
+            link("Returns policy", Some("Returns policy.md"), true),
+            link("Courier contract", None, false),
+            link("Courier contract", None, false),
+            link("Other", None, false),
+        ]);
+        let seen: Vec<(usize, bool)> = rows.iter().map(|row| (row.count, row.embed)).collect();
+        assert_eq!(seen, [(2, true), (2, false), (1, false)]);
+    }
+
+    #[test]
+    fn backlinks_are_grouped_by_their_note_in_order() {
+        let from = |path: &str, line| Backlink {
+            path: path.into(),
+            title: String::new(),
+            line,
+            context: String::new(),
+            embed: false,
+        };
+        let links = [from("b.md", 1), from("a.md", 2), from("b.md", 3)];
+        let groups: Vec<(&str, Vec<u32>)> = grouped(&links)
+            .into_iter()
+            .map(|(path, items)| (path, items.iter().map(|link| link.line).collect()))
+            .collect();
+        assert_eq!(groups, [("b.md", vec![1, 3]), ("a.md", vec![2])]);
+    }
+}

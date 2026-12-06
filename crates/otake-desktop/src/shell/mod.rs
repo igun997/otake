@@ -3,6 +3,7 @@
 
 mod frame;
 pub mod header;
+mod right;
 mod sidebar;
 mod tabs;
 
