@@ -181,10 +181,12 @@ impl RenderOnce for Button {
         let small = self.size == ButtonSize::Small;
         let disabled = self.disabled;
         let c = colors(self.variant, &palette);
+        // `track_focus` takes the handle as it is, so the stop is set on the handle itself.
         let focus = match self.focus {
             Some(handle) => handle,
             None => focus_handle_for(self.id.clone(), window, cx),
-        };
+        }
+        .tab_stop(!disabled);
         // A primary button sits on the accent, where the accent border would not show.
         let focus_edge = match self.variant {
             ButtonVariant::Primary => palette.accent_contrast.opacity(0.8),
@@ -193,8 +195,12 @@ impl RenderOnce for Button {
         let (hover, pressed) = (c.hover, c.pressed);
         let icon_size = if small { px(14.) } else { px(16.) };
 
+        let halo = focus
+            .is_focused(window)
+            .then(|| super::focus_halo(theme::RADIUS, &palette));
         let mut button = div()
             .id(self.id)
+            .relative()
             .track_focus(&focus)
             .flex()
             .flex_none()
@@ -235,6 +241,7 @@ impl RenderOnce for Button {
         }
 
         button
+            .when_some(halo, |b, h| b.child(h))
             .when(self.busy, |b| b.child(spinner(px(12.), c.text)))
             .when_some(self.icon, |b, name| b.child(icon(name, icon_size, c.text)))
             .when_some(self.label, |b, label| b.child(label))

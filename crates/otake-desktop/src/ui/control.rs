@@ -50,8 +50,9 @@ impl Switch {
 impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = cx.palette().clone();
-        let focus = focus_handle_for(self.id.clone(), window, cx);
         let (checked, disabled) = (self.checked, self.disabled);
+        let focus = focus_handle_for(self.id.clone(), window, cx).tab_stop(!disabled);
+        let halo = (focus.is_focused(window) && !disabled).then(|| super::focus_halo(px(20.), &p));
         let track = if checked { p.accent } else { p.switch_off };
         let edge = focus_border(&p);
         let thumb_left = if checked { px(14.) } else { px(2.) };
@@ -77,6 +78,9 @@ impl RenderOnce for Switch {
                     .rounded_full()
                     .bg(p.accent_contrast),
             );
+        if let Some(halo) = halo {
+            track_el = track_el.child(halo);
+        }
         if disabled {
             track_el = track_el.opacity(0.5);
         } else {
@@ -139,9 +143,11 @@ impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = cx.palette().clone();
         let name = self.name;
-        let focus = focus_handle_for(ElementId::from(name.clone()), window, cx);
+        let focus =
+            focus_handle_for(ElementId::from(name.clone()), window, cx).tab_stop(!self.disabled);
         let (checked, disabled) = (self.checked, self.disabled);
         let edge = focus_border(&p);
+        let halo = (focus.is_focused(window) && !disabled).then(|| super::focus_halo(px(5.), &p));
         let box_el = div()
             .flex()
             .flex_none()
@@ -168,6 +174,8 @@ impl RenderOnce for Checkbox {
                 box_el
                     .id((name.clone(), 0usize))
                     .track_focus(&focus)
+                    .relative()
+                    .when_some(halo, |b, h| b.child(h))
                     .focus(move |style| style.border_color(edge)),
             );
         if let Some(label) = self.label {
@@ -233,8 +241,11 @@ impl RenderOnce for Segmented {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = cx.palette().clone();
         let name = self.name;
-        let focus: FocusHandle = focus_handle_for(ElementId::from(name.clone()), window, cx);
+        let focus: FocusHandle =
+            focus_handle_for(ElementId::from(name.clone()), window, cx).tab_stop(!self.disabled);
         let edge = focus_border(&p);
+        let halo = (focus.is_focused(window) && !self.disabled)
+            .then(|| super::focus_halo(theme::RADIUS, &p));
         let count = self.options.len();
         let selected = self.selected;
         let disabled = self.disabled;
@@ -243,6 +254,7 @@ impl RenderOnce for Segmented {
         let mut group = div()
             .id(ElementId::from(name.clone()))
             .track_focus(&focus)
+            .relative()
             .flex()
             .flex_wrap()
             .gap(px(2.))
@@ -252,6 +264,9 @@ impl RenderOnce for Segmented {
             .border_color(p.border_strong)
             .rounded(theme::RADIUS)
             .focus(move |style| style.border_color(edge));
+        if let Some(halo) = halo {
+            group = group.child(halo);
+        }
 
         if disabled {
             group = group.opacity(0.5);

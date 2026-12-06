@@ -348,13 +348,14 @@ fn close_button(
     window: &mut Window,
     cx: &mut Context<Overlays>,
 ) -> impl IntoElement {
-    let focus = focus_handle_for(ElementId::from((key, 2usize)), window, cx);
+    let focus = focus_handle_for(ElementId::from((key, 2usize)), window, cx).tab_stop(true);
     let hover = palette.bg_hover;
     let pressed = palette.bg_active;
     let edge = focus_border(palette);
     let key_close = close.clone();
     div()
         .id((key, 2usize))
+        .relative()
         .track_focus(&focus)
         .flex()
         .flex_none()
@@ -379,6 +380,12 @@ fn close_button(
             },
         )
         .child(icon(IconName::X, px(16.), palette.text_muted))
+        .when_some(
+            focus
+                .is_focused(window)
+                .then(|| super::focus_halo(theme::RADIUS, palette)),
+            |b, halo| b.child(halo),
+        )
 }
 
 /// The toasts, bottom center, the newest last.

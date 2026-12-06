@@ -642,6 +642,13 @@ impl Render for Gallery {
                             );
                         })
                         .into_any_element(),
+                    Button::new("open-long")
+                        .label("Long dialog")
+                        .on_click(|window, cx| {
+                            let body = cx.new(|cx| DemoBody::new(Demo::Long, window, cx));
+                            open_modal(window, cx, Modal::new("Terms of use").body(body));
+                        })
+                        .into_any_element(),
                     Button::new("open-finder")
                         .label("Finder")
                         .on_click(|window, cx| {
@@ -797,6 +804,30 @@ impl Render for Gallery {
                     .child(menus)
                     .child(overlays),
             )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_end()
+                    .px(px(16.))
+                    .pb(px(16.))
+                    .child(
+                        Menu::new("context-corner")
+                            .opens(Opens::AtPointer)
+                            .trigger(
+                                div()
+                                    .w(px(260.))
+                                    .h(px(32.))
+                                    .px(px(8.))
+                                    .rounded(theme::RADIUS)
+                                    .flex()
+                                    .items_center()
+                                    .bg(palette.bg_hover)
+                                    .child("Right-click here: the window's corner"),
+                            )
+                            .items(|_, _| file_menu()),
+                    ),
+            )
     }
 }
 
@@ -834,6 +865,27 @@ fn file_menu() -> Vec<MenuEntry> {
     ]
 }
 
+/// Asks before the form is closed: a prompt over the dialog, which stacks above it.
+fn ask_discard(window: &mut Window, cx: &mut App) {
+    let answer = ask_confirm(
+        window,
+        cx,
+        ConfirmPrompt::new("Discard the folder?", "The name you typed is not created.")
+            .ok("Discard")
+            .danger(),
+    );
+    window
+        .spawn(cx, async move |cx| {
+            let discarded = answer.await.unwrap_or(false);
+            cx.update(|window, cx| {
+                let text = if discarded { "Discarded." } else { "Kept." };
+                show_toast(window, cx, ToastKind::Info, text);
+            })
+            .ok();
+        })
+        .detach();
+}
+
 /// What a demo body shows.
 #[derive(Clone, Copy)]
 enum Demo {
@@ -841,6 +893,7 @@ enum Demo {
     Form,
     Settings,
     Finder,
+    Long,
 }
 
 /// A body for the demo modals: its own state (a field, the chosen section) and
@@ -857,7 +910,7 @@ impl DemoBody {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Folder name"));
         let focus = match kind {
             Demo::Form | Demo::Finder => Some(input.read(cx).focus_handle(cx).clone()),
-            Demo::Message | Demo::Settings => None,
+            Demo::Message | Demo::Settings | Demo::Long => None,
         };
         Self {
             kind,
@@ -896,6 +949,14 @@ impl Render for DemoBody {
                 .child(field("Folder name", TextField::new(&self.input), cx))
                 .child(field_hint("Letters, numbers and spaces.", cx))
                 .child(
+                    div().flex().child(
+                        Button::new("f-ask")
+                            .label("Ask first")
+                            .ghost()
+                            .on_click(ask_discard),
+                    ),
+                )
+                .child(
                     dialog_actions()
                         .child(
                             Button::new("f-cancel")
@@ -908,6 +969,24 @@ impl Render for DemoBody {
                                 .primary()
                                 .on_click(close_modal),
                         ),
+                )
+                .into_any_element(),
+            Demo::Long => stack()
+                .children((1..=40).map(|n| {
+                    div()
+                        .text_size(theme::TEXT_UI)
+                        .line_height(px(21.))
+                        .child(format!(
+                            "Paragraph {n}. A long dialog scrolls inside its own card, while the title and the close button stay where they are."
+                        ))
+                }))
+                .child(
+                    dialog_actions().child(
+                        Button::new("l-close")
+                            .label("Close")
+                            .primary()
+                            .on_click(close_modal),
+                    ),
                 )
                 .into_any_element(),
             Demo::Finder => {

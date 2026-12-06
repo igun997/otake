@@ -136,25 +136,23 @@ pub fn row(cx: &App) -> Div {
 /// within its column.
 pub fn key_values(items: &[(&str, SharedString)], cx: &App) -> Div {
     let muted = cx.palette().text_muted;
+    // Both tracks are max-content: the names column is as wide as the longest name,
+    // as the web's `max-content` column is.
     div()
-        .flex()
-        .flex_col()
-        .gap(px(8.))
+        .grid()
+        .grid_cols_max_content(2)
+        .gap_x(px(24.))
+        .gap_y(px(8.))
         .min_w_0()
         .text_size(theme::TEXT_UI)
-        .children(items.iter().map(|(name, value)| {
-            div()
-                .flex()
-                .gap(px(24.))
-                .min_w_0()
-                .child(
-                    div()
-                        .w(px(140.))
-                        .flex_none()
-                        .text_color(muted)
-                        .child(name.to_string()),
-                )
-                .child(div().flex_1().min_w_0().child(value.clone()))
+        .children(items.iter().flat_map(|(name, value)| {
+            [
+                div()
+                    .text_color(muted)
+                    .child(name.to_string())
+                    .into_any_element(),
+                div().min_w_0().child(value.clone()).into_any_element(),
+            ]
         }))
 }
 
