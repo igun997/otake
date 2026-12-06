@@ -6,11 +6,11 @@ use gpui_kit::{div, px, Context, Entity, Subscription, Window};
 
 use super::draft::SettingsDraft;
 use super::requirements::{self, Requirements};
-use super::{description, setting_row, text_input, valid_url};
+use super::{description, text_input, valid_url};
 use crate::theme::ActivePalette as _;
 use crate::ui::{
-    field_error, field_hint, notice, setting, spinner, stack, Button, Select, SelectOption,
-    TextField, Tone,
+    field_error, field_hint, notice, setting, setting_with, spinner, stack, Button, Select,
+    SelectOption, TextField, Tone,
 };
 use gpui_kit::component::input::InputState;
 
@@ -221,7 +221,7 @@ impl Render for EngineForm {
                         ),
                     );
                 }
-                stack = stack.child(setting_row(
+                stack = stack.child(setting_with(
                     "Access token",
                     text_block,
                     div()

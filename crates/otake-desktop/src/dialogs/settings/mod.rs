@@ -627,53 +627,6 @@ pub(super) fn description(text: impl Into<SharedString>, color: Hsla) -> Div {
         .child(text.into())
 }
 
-/// A setting whose description is more than plain text (a colored line, a
-/// button under it). Lays out like [`setting`].
-pub(super) fn setting_row(
-    label: impl Into<SharedString>,
-    description: impl IntoElement,
-    control: impl IntoElement,
-    cx: &App,
-) -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(8.))
-        .min_w_0()
-        .py(px(10.))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(200.))
-                .gap(px(2.))
-                .min_w_0()
-                .child(
-                    div()
-                        .text_size(theme::TEXT_UI)
-                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .text_color(cx.palette().text)
-                        .child(label.into()),
-                )
-                .child(description),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_end()
-                .gap(px(8.))
-                .min_w_0()
-                .max_w_full()
-                .ml_auto()
-                .w(px(260.))
-                .child(control),
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::{valid_url, Section};

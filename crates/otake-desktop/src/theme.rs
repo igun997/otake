@@ -390,7 +390,8 @@ fn component_theme(palette: &Palette) -> ThemeConfig {
     set(&mut colors.accent, palette.bg_hover);
     set(&mut colors.accent_foreground, palette.text);
     set(&mut colors.muted, palette.bg_hover);
-    set(&mut colors.muted_foreground, palette.text_muted);
+    // The kit paints input placeholders in this color; the web's placeholders are `--text-faint`.
+    set(&mut colors.muted_foreground, palette.text_faint);
     set(&mut colors.popover, palette.bg_elev);
     set(&mut colors.popover_foreground, palette.text);
     set(&mut colors.primary, palette.accent);

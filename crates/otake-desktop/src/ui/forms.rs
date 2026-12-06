@@ -53,6 +53,18 @@ pub fn setting(
     control: impl IntoElement,
     cx: &App,
 ) -> Div {
+    setting_with(label, description.into(), control, cx)
+}
+
+/// [`setting`] whose description is an element: a colored line, a note with
+/// emphasis, a button under the text. The element is drawn in the description's
+/// style (12 px, muted) unless it sets its own.
+pub fn setting_with(
+    label: impl Into<SharedString>,
+    description: impl IntoElement,
+    control: impl IntoElement,
+    cx: &App,
+) -> Div {
     let p = cx.palette();
     div()
         .flex()
@@ -73,14 +85,16 @@ pub fn setting(
                     div()
                         .text_size(theme::TEXT_UI)
                         .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text)
                         .child(label.into()),
                 )
                 .child(
                     div()
+                        .min_w_0()
                         .text_size(theme::TEXT_SMALL)
                         .line_height(px(18.))
                         .text_color(p.text_muted)
-                        .child(description.into()),
+                        .child(description),
                 ),
         )
         .child(

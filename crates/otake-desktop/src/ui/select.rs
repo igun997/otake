@@ -82,6 +82,7 @@ impl RenderOnce for Select {
             .trigger(content)
             .ring()
             .disabled(self.disabled)
+            .when(self.disabled, |menu| menu.opacity(0.5))
             .w_full()
             .h(px(32.))
             .px(px(10.))

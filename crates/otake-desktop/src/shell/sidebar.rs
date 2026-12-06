@@ -96,8 +96,14 @@ fn tile(name: &str, palette: &Palette) -> Div {
         .child(initial)
 }
 
-fn head(name: &str, palette: &Palette, cx: &mut Context<Frame>) -> impl IntoElement {
+fn head(
+    name: &str,
+    palette: &Palette,
+    window: &mut Window,
+    cx: &mut Context<Frame>,
+) -> impl IntoElement {
     let hover = palette.bg_hover;
+    let trigger_focus = ui::focus_handle_for("switch-workspace".into(), window, cx);
     div()
         .group("sidebar-head")
         .h(theme::TOPBAR_H)
@@ -109,6 +115,10 @@ fn head(name: &str, palette: &Palette, cx: &mut Context<Frame>) -> impl IntoElem
         .child(
             div()
                 .id("switch-workspace")
+                .relative()
+                .track_focus(&trigger_focus)
+                .tab_stop(true)
+                .focus(move |style| style.bg(hover))
                 .flex_1()
                 .min_w_0()
                 .h(px(32.))
@@ -123,6 +133,13 @@ fn head(name: &str, palette: &Palette, cx: &mut Context<Frame>) -> impl IntoElem
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(SwitchWorkspace), cx))
+                .on_key_down(|event: &KeyDownEvent, window, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        cx.stop_propagation();
+                        window.dispatch_action(Box::new(SwitchWorkspace), cx);
+                    }
+                })
+                .child(ui::track_anchor(crate::dialogs::workspaces::ANCHOR))
                 .child(tile(name, palette))
                 .child(
                     div()
@@ -756,7 +773,7 @@ pub(super) fn render(
     let palette = cx.palette().clone();
     let workspace_entity = frame.workspace.clone();
     let name = workspace_entity.read(cx).info.name.clone();
-    let head = head(&name, &palette, cx);
+    let head = head(&name, &palette, window, cx);
     let files = files(frame, &palette, window, cx);
     let workspace = workspace_entity.read(cx);
     let graph = workspace_entity.clone();

@@ -680,11 +680,6 @@ fn saved_or(saved: bool) -> &'static str {
     }
 }
 
-/// A text field as the control of a setting: it takes the width of the control column.
-fn text_control(field: TextField) -> Div {
-    div().w_full().child(field)
-}
-
 /// A handler that runs `change` on the setup view.
 fn edit(
     me: &Entity<Setup>,
@@ -885,7 +880,7 @@ impl Setup {
                     .child(ui::setting(
                         "uteke-serve path",
                         "Empty: find it automatically.",
-                        text_control(TextField::new(&self.fields.engine_binary)),
+                        TextField::new(&self.fields.engine_binary),
                         cx,
                     ));
             }
@@ -894,7 +889,7 @@ impl Setup {
                     .child(ui::setting(
                         "Server URL",
                         "",
-                        text_control(TextField::new(&self.fields.engine_url)),
+                        TextField::new(&self.fields.engine_url),
                         cx,
                     ))
                     .child(self.token_setting(me, cx));
@@ -922,7 +917,7 @@ impl Setup {
         let mut column = div().flex().flex_col().gap(px(8.)).child(ui::setting(
             "Access token",
             note,
-            text_control(TextField::new(&self.fields.uteke_token)),
+            TextField::new(&self.fields.uteke_token),
             cx,
         ));
         if saved && self.secrets.uteke.is_none() {
@@ -1021,7 +1016,7 @@ impl Setup {
             .child(ui::setting(
                 "Language",
                 "ISO 639-1 code, for example id. Empty: detect it.",
-                text_control(TextField::new(&self.fields.stt_language)),
+                TextField::new(&self.fields.stt_language),
                 cx,
             ));
         column = match mode {
@@ -1139,7 +1134,7 @@ impl Setup {
         let key_control = if key_fixed {
             div().into_any_element()
         } else {
-            text_control(TextField::new(&self.fields.stt_key)).into_any_element()
+            TextField::new(&self.fields.stt_key).into_any_element()
         };
         div()
             .flex()
@@ -1152,7 +1147,7 @@ impl Setup {
                 } else {
                     "OpenAI-compatible endpoint."
                 },
-                text_control(TextField::new(&self.fields.stt_url).disabled(url_fixed)),
+                TextField::new(&self.fields.stt_url).disabled(url_fixed),
                 cx,
             ))
             .child(ui::setting("API key", key_note, key_control, cx))
@@ -1163,7 +1158,7 @@ impl Setup {
                 } else {
                     "For example whisper-1."
                 },
-                text_control(TextField::new(&self.fields.stt_model).disabled(model_fixed)),
+                TextField::new(&self.fields.stt_model).disabled(model_fixed),
                 cx,
             ))
     }
@@ -1213,7 +1208,7 @@ impl Setup {
         let key_control = if key_fixed {
             div().into_any_element()
         } else {
-            text_control(TextField::new(&self.fields.llm_key)).into_any_element()
+            TextField::new(&self.fields.llm_key).into_any_element()
         };
 
         let video_options = [
@@ -1246,7 +1241,7 @@ impl Setup {
                 } else {
                     "OpenAI-compatible endpoint."
                 },
-                text_control(TextField::new(&self.fields.llm_url).disabled(url_fixed)),
+                TextField::new(&self.fields.llm_url).disabled(url_fixed),
                 cx,
             ))
             .child(ui::setting("API key", key_note, key_control, cx))
@@ -1257,7 +1252,7 @@ impl Setup {
                 } else {
                     "A multimodal chat model."
                 },
-                text_control(TextField::new(&self.fields.llm_model).disabled(model_fixed)),
+                TextField::new(&self.fields.llm_model).disabled(model_fixed),
                 cx,
             ))
             .child(ui::setting(
@@ -1274,7 +1269,7 @@ impl Setup {
             column = column.child(ui::setting(
                 "Frames per video",
                 "",
-                text_control(TextField::new(&self.fields.llm_frames)),
+                TextField::new(&self.fields.llm_frames),
                 cx,
             ));
         }
@@ -1282,13 +1277,13 @@ impl Setup {
             .child(ui::setting(
                 "Max file size (MB)",
                 "Larger files are downscaled or refused.",
-                text_control(TextField::new(&self.fields.llm_max_mb)),
+                TextField::new(&self.fields.llm_max_mb),
                 cx,
             ))
             .child(ui::setting(
                 "Language of generated text",
                 "",
-                text_control(TextField::new(&self.fields.llm_language)),
+                TextField::new(&self.fields.llm_language),
                 cx,
             ));
 

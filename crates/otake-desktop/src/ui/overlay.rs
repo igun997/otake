@@ -15,14 +15,16 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::*;
 use gpui_kit::FontWeight;
 use gpui_kit::{
-    div, hsla, px, AnyElement, App, AsyncApp, ClickEvent, Context, ElementId, Entity, FocusHandle,
-    KeyDownEvent, MouseDownEvent, Pixels, Render, SharedString, Size, WeakEntity, Window,
+    anchored, deferred, div, hsla, point, px, AnyElement, App, AsyncApp, ClickEvent, Context,
+    ElementId, Entity, FocusHandle, KeyDownEvent, MouseDownEvent, Pixels, Render, SharedString,
+    Size, WeakEntity, Window,
 };
 
 use super::button::focus_border;
 use super::focus_handle_for;
 use super::icon;
 use super::modal::Modal;
+use super::popover::Popover;
 use super::toast::ToastKind;
 use crate::assets::IconName;
 use crate::theme::{self, ActivePalette as _, Palette};
@@ -58,6 +60,13 @@ struct Open {
     returned: Option<FocusHandle>,
 }
 
+/// A popover on screen: what it shows, its focus and where the focus goes back to when it closes.
+struct PopoverOpen {
+    popover: Popover,
+    panel: FocusHandle,
+    returned: Option<FocusHandle>,
+}
+
 struct Toast {
     id: u64,
     kind: ToastKind,
@@ -68,6 +77,7 @@ struct Toast {
 pub(crate) struct Overlays {
     dialog: Option<Open>,
     prompt: Option<Open>,
+    popover: Option<PopoverOpen>,
     toasts: Vec<Toast>,
     next_toast: u64,
 }
@@ -77,6 +87,7 @@ impl Overlays {
         Self {
             dialog: None,
             prompt: None,
+            popover: None,
             toasts: Vec::new(),
             next_toast: 1,
         }
@@ -133,6 +144,45 @@ impl Overlays {
         cx.defer(move |_| drop(closed));
     }
 
+    /// Shows a popover, replacing the one that is open. The focus goes to the
+    /// popover's focus handle, or to its panel.
+    pub(crate) fn open_popover(
+        &mut self,
+        popover: Popover,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.popover.take();
+        let returned = previous
+            .and_then(|previous| previous.returned)
+            .or_else(|| window.focused(cx));
+        let panel = cx.focus_handle();
+        let target = popover.focus.clone().unwrap_or_else(|| panel.clone());
+        self.popover = Some(PopoverOpen {
+            popover,
+            panel,
+            returned,
+        });
+        window.focus(&target, cx);
+        cx.notify();
+    }
+
+    /// Closes the popover and gives the focus back.
+    pub(crate) fn close_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(closed) = self.popover.take() else {
+            return;
+        };
+        cx.notify();
+        if let Some(returned) = &closed.returned {
+            window.focus(returned, cx);
+        }
+        cx.defer(move |_| drop(closed));
+    }
+
+    pub(crate) fn popover_open(&self) -> bool {
+        self.popover.is_some()
+    }
+
     /// Shows a toast. It leaves by itself: errors after 7 seconds, the rest
     /// after 3.5, or when its close button is pressed.
     pub(crate) fn push_toast(
@@ -167,7 +217,10 @@ impl Overlays {
 
 impl RootPlugin for Overlays {
     fn has_open_layers(&self, _cx: &App) -> bool {
-        self.dialog.is_some() || self.prompt.is_some() || !self.toasts.is_empty()
+        self.dialog.is_some()
+            || self.prompt.is_some()
+            || self.popover.is_some()
+            || !self.toasts.is_empty()
     }
 }
 
@@ -203,8 +256,81 @@ impl Render for Overlays {
                 cx,
             ));
         }
+        if let Some(open) = &self.popover {
+            layer = layer.child(render_popover(open, &palette, viewport, cx));
+        }
         layer.child(render_toasts(&self.toasts, &palette, cx))
     }
+}
+
+/// The popover of the window: its panel under the anchor, with no backdrop, so
+/// the page stays as it is. A click outside it closes it, except a click on the
+/// control it hangs from, which opens and closes it by itself.
+fn render_popover(
+    open: &PopoverOpen,
+    palette: &Palette,
+    viewport: Size<Pixels>,
+    cx: &mut Context<Overlays>,
+) -> AnyElement {
+    let anchor = open.popover.anchor;
+    let key = "popover";
+    let overlays = cx.entity();
+    let close: Close = Rc::new(move |window, cx| {
+        overlays.update(cx, |this, cx| this.close_popover(window, cx));
+    });
+
+    let body = div()
+        .id((key, 1usize))
+        .min_h_0()
+        .flex_1()
+        .overflow_y_scrollbar()
+        .when_some(open.popover.body.clone(), |body, view| body.child(view));
+    let card = div()
+        .id(key)
+        .track_focus(&open.panel)
+        .tab_group()
+        .occlude()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .w(open.popover.width)
+        .max_h(viewport.height - px(56.))
+        .p(px(4.))
+        .rounded(theme::RADIUS_LG)
+        .bg(palette.bg_elev)
+        .shadow(palette.shadow())
+        .text_color(palette.text)
+        .text_size(theme::TEXT_UI)
+        .overflow_hidden()
+        .on_key_down({
+            let close = close.clone();
+            move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    close(window, cx);
+                }
+            }
+        })
+        .on_mouse_down_out(
+            move |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+                if anchor.contains(&event.position) {
+                    return;
+                }
+                close(window, cx);
+            },
+        )
+        .child(body);
+    let card = card.focus_trap(key, &open.panel);
+    deferred(
+        anchored()
+            .position(point(
+                anchor.origin.x,
+                anchor.origin.y + anchor.size.height + px(4.),
+            ))
+            .snap_to_window_with_margin(px(8.))
+            .child(card),
+    )
+    .into_any_element()
 }
 
 /// The backdrop, the card of a modal and its header, body and close button.
@@ -302,7 +428,7 @@ fn render_overlay(
                     .child(modal.title.clone()),
             );
         if modal.closable {
-            header = header.child(close_button(key, palette, close.clone(), window, cx));
+            header = header.child(close_button(key, palette, close.clone(), false, window, cx));
         }
         card = card.child(header);
     }
@@ -314,7 +440,7 @@ fn render_overlay(
                 .absolute()
                 .top(px(12.))
                 .right(px(12.))
-                .child(close_button(key, palette, close.clone(), window, cx)),
+                .child(close_button(key, palette, close.clone(), true, window, cx)),
         )
     });
 
@@ -345,6 +471,7 @@ fn close_button(
     key: &'static str,
     palette: &Palette,
     close: Close,
+    floating: bool,
     window: &mut Window,
     cx: &mut Context<Overlays>,
 ) -> impl IntoElement {
@@ -362,6 +489,7 @@ fn close_button(
         .items_center()
         .justify_center()
         .size(px(28.))
+        .when(floating, |b| b.bg(palette.bg_elev).shadow(palette.shadow()))
         .rounded(theme::RADIUS)
         .border_1()
         .border_color(hsla(0., 0., 0., 0.))
