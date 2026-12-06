@@ -1,6 +1,7 @@
 //! The window: what it shows while the app is not there yet, and the frame
 //! of the workspace on screen once it is.
 
+pub mod file_menu;
 mod frame;
 pub mod header;
 mod right;
