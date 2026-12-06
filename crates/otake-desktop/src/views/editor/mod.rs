@@ -13,7 +13,7 @@ use gpui_kit::base::input::{DiagnosticColors, InputEditorStyle};
 use gpui_kit::component::input::highlight_contains;
 use gpui_kit::component::input::{
     Editor, EditorState, GutterStyle, HighlightStyleResolver, InputEvent, InputHighlighter,
-    InputHighlighterFactory, InputHit, InputHitArea, Position,
+    InputHighlighterFactory, InputHit, InputHitArea, Position, Redo,
 };
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::Size;
@@ -21,7 +21,7 @@ use gpui_kit::component::Size;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     div, px, App, ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths, HighlightStyle,
-    ImageFormat, MouseButton, MouseDownEvent, Subscription, WeakEntity, Window,
+    ImageFormat, KeyDownEvent, MouseButton, MouseDownEvent, Subscription, WeakEntity, Window,
 };
 
 use crate::docs::Doc;
@@ -74,6 +74,8 @@ impl NoteEditor {
                 .line_number(false)
                 .folding(false)
                 .soft_wrap(true)
+                // The web editor does not pair brackets: `[[` stays as typed until a name is picked.
+                .auto_close(false)
                 .placeholder("Start writing…")
                 .default_value(text)
         });
@@ -364,6 +366,14 @@ impl Render for NoteEditor {
             .w_full()
             .text_color(palette.text)
             .cursor_text()
+            // The kit binds redo to Ctrl+Y only; the web editor also takes Ctrl+Shift+Z.
+            .on_key_down(|event: &KeyDownEvent, window, cx| {
+                let keys = &event.keystroke;
+                if keys.modifiers.control && keys.modifiers.shift && keys.key == "z" {
+                    window.dispatch_action(Box::new(Redo), cx);
+                    cx.stop_propagation();
+                }
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| this.click(event, cx)),
