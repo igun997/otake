@@ -29,7 +29,7 @@ use gpui_kit::{
     Window,
 };
 
-pub use button::{icon_button, Button};
+pub use button::{focus_border, icon_button, icon_glyph_button, Button};
 pub use control::{Checkbox, Segmented, Switch};
 pub use feedback::{
     banner, chip, empty_note, empty_state, hint_bar, notice, shortcut, spinner, Tone,
@@ -140,6 +140,12 @@ pub fn kind_icon(kind: crate::api::Kind, open: bool) -> IconName {
         Kind::Video => IconName::Film,
         Kind::Pdf | Kind::Other => IconName::File,
     }
+}
+
+/// Whether a control draws its focus ring: it has the focus, and the last input was the
+/// keyboard. The web's `:focus-visible` does the same, so a click leaves no ring behind.
+pub(crate) fn focus_visible(handle: &FocusHandle, window: &Window) -> bool {
+    handle.is_focused(window) && window.last_input_was_keyboard()
 }
 
 /// The focus handle of the element `id`, kept across frames. A part that

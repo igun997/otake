@@ -24,6 +24,8 @@ use crate::theme::{self, ActivePalette as _};
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 type Rows = Rc<dyn Fn(&mut Window, &mut App) -> Vec<MenuEntry>>;
+/// Builds the trigger in a frame; it is told whether the menu is open.
+type TriggerBuild = Box<dyn FnOnce(bool, &mut Window, &mut App) -> gpui_kit::AnyElement>;
 
 /// A row of a menu: what it says, what it does when chosen, and how it looks.
 #[derive(Clone)]
@@ -146,7 +148,7 @@ impl MenuState {
 #[derive(IntoElement)]
 pub struct Menu {
     id: ElementId,
-    trigger: Option<gpui_kit::AnyElement>,
+    trigger: Option<TriggerBuild>,
     rows: Rows,
     opens: Opens,
     disabled: bool,
@@ -173,7 +175,18 @@ impl Menu {
     }
 
     pub fn trigger(mut self, trigger: impl IntoElement) -> Self {
-        self.trigger = Some(trigger.into_any_element());
+        let trigger = trigger.into_any_element();
+        self.trigger = Some(Box::new(move |_, _, _| trigger));
+        self
+    }
+
+    /// A trigger built each frame. `open` says whether the menu is open: a trigger with a
+    /// tooltip drops it while open, since the tooltip would cover the first row.
+    pub fn trigger_with(
+        mut self,
+        build: impl FnOnce(bool, &mut Window, &mut App) -> gpui_kit::AnyElement + 'static,
+    ) -> Self {
+        self.trigger = Some(Box::new(build));
         self
     }
 
@@ -369,7 +382,7 @@ impl RenderOnce for Menu {
             .relative()
             .when(!pointer_only, |wrapper| wrapper.track_focus(&trigger))
             .when_some(focus_edge, |wrapper, edge| {
-                wrapper.focus(move |style| style.border_color(edge))
+                wrapper.focus_visible(move |style| style.border_color(edge))
             })
             .refine_style(&self.style)
             .child(
@@ -446,10 +459,14 @@ impl RenderOnce for Menu {
             }
         }
 
-        let trigger_el = self.trigger.unwrap_or_else(|| div().into_any_element());
+        let open = open_at.is_some();
+        let trigger_el = match self.trigger {
+            Some(build) => build(open, window, cx),
+            None => div().into_any_element(),
+        };
         wrapper = wrapper.child(trigger_el);
         // A select draws its focus as a ring around itself; a button trigger has its own.
-        if self.ring && trigger.is_focused(window) {
+        if self.ring && super::focus_visible(&trigger, window) {
             wrapper = wrapper.child(super::focus_halo(theme::RADIUS, &palette));
         }
 

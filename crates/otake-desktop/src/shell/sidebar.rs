@@ -95,12 +95,11 @@ fn tile(name: &str, palette: &Palette) -> Div {
         .child(initial)
 }
 
-/// A square button of the sidebar at the web's measures. The kit's icon button
-/// picks its glyph by its own size, so the glyph size comes from the caller.
-fn small_button(
+/// A square button of the sidebar at the web's measures, without a tooltip. The kit's icon
+/// button picks its glyph by its own size, so the glyph size comes from the caller.
+fn small_glyph(
     id: impl Into<gpui_kit::ElementId>,
     icon: IconName,
-    name: &'static str,
     size: gpui_kit::Pixels,
     glyph: gpui_kit::Pixels,
     cx: &gpui_kit::App,
@@ -118,10 +117,21 @@ fn small_button(
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
         .active(move |style| style.bg(pressed))
-        .tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(SharedString::from(name)).build(window, cx)
-        })
         .child(ui::icon(icon, glyph, color))
+}
+
+/// `small_glyph` with its name as a tooltip.
+fn small_button(
+    id: impl Into<gpui_kit::ElementId>,
+    icon: IconName,
+    name: &'static str,
+    size: gpui_kit::Pixels,
+    glyph: gpui_kit::Pixels,
+    cx: &gpui_kit::App,
+) -> Stateful<Div> {
+    small_glyph(id, icon, size, glyph, cx).tooltip(move |window, cx| {
+        gpui_kit::component::tooltip::Tooltip::new(SharedString::from(name)).build(window, cx)
+    })
 }
 
 fn head(
@@ -155,7 +165,7 @@ fn head(
                         .relative()
                         .track_focus(&trigger_focus)
                         .tab_stop(true)
-                        .focus(move |style| style.bg(hover))
+                        .focus_visible(move |style| style.bg(hover))
                         .w_full()
                         .h(px(32.))
                         .px(px(6.))
@@ -271,15 +281,6 @@ fn drop_style<S: 'static>(
     move |style, _, _, _| style.bg(tint).border_1().border_color(edge)
 }
 
-/// The look of the tree while something is dragged over its empty part, which
-/// drops at the root: the whole tree takes the accent tint (`.tree.drop-root`).
-fn drop_root_style<S: 'static>(
-    palette: &Palette,
-) -> impl Fn(StyleRefinement, &S, &mut Window, &mut gpui_kit::App) -> StyleRefinement + 'static {
-    let tint = palette.accent_soft;
-    move |style, _, _, _| style.bg(tint)
-}
-
 /// The field a row is renamed in: a 24 px box with an accent border.
 fn rename_field(
     input: Entity<InputState>,
@@ -316,6 +317,15 @@ fn row_button(
     cx: &Context<Frame>,
 ) -> Stateful<Div> {
     small_button(id, icon, name, px(20.), px(14.), cx).on_click(|_, _, cx| cx.stop_propagation())
+}
+
+/// A row button without its tooltip, for a menu's trigger: the tooltip drops while the menu is open.
+fn row_glyph(
+    id: impl Into<gpui_kit::ElementId>,
+    icon: IconName,
+    cx: &gpui_kit::App,
+) -> Stateful<Div> {
+    small_glyph(id, icon, px(20.), px(14.), cx).on_click(|_, _, cx| cx.stop_propagation())
 }
 
 /// The folder that something dropped on the row at `path` lands in: the row
@@ -460,12 +470,18 @@ fn tree_row(
                     let workspace = state.workspace.clone();
                     let path = path.clone();
                     Menu::new(("row-more", index))
-                        .trigger(row_button(
-                            ("row-more-btn", index),
-                            IconName::Ellipsis,
-                            "More",
-                            cx,
-                        ))
+                        .trigger_with(move |open, _, cx| {
+                            row_glyph(("row-more-btn", index), IconName::Ellipsis, cx)
+                                .when(!open, |button| {
+                                    button.tooltip(|window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            SharedString::from("More"),
+                                        )
+                                        .build(window, cx)
+                                    })
+                                })
+                                .into_any_element()
+                        })
                         .items(move |window, cx| file_menu::entries(&workspace, &path, window, cx))
                 });
             row.child(
@@ -519,7 +535,7 @@ fn files(
         workspace: workspace.clone(),
         active,
         cursor,
-        focused: frame.tree_focus.is_focused(window),
+        focused: ui::focus_visible(&frame.tree_focus, window),
         renaming: frame
             .rename
             .as_ref()
@@ -570,13 +586,17 @@ fn files(
         .pb(px(24.))
         .track_focus(&frame.tree_focus)
         .tab_stop(true)
-        // A row drag tints the tree only where it is over no row (the web's `.drop-root`):
-        // `drag_moved` says where the pointer is, since a row's hover also covers the tree.
+        // A drag tints the tree only where it is over no row (the web's `.drop-root`), for a row or for
+        // files from outside: `drag_moved` says where the pointer is, since a row's hover also covers the tree.
         .when(drop_root, |tree| tree.bg(palette.accent_soft))
         .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DragRow>, _, cx| {
             this.drag_moved(event.event.position, event.bounds, cx)
         }))
-        .drag_over::<ExternalPaths>(drop_root_style(palette))
+        .on_drag_move(
+            cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                this.drag_moved(event.event.position, event.bounds, cx)
+            }),
+        )
         .capture_key_down(
             cx.listener(|this, event: &KeyDownEvent, window, cx| this.tree_key(event, window, cx)),
         )

@@ -5,8 +5,8 @@
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, point, px, ClickEvent, Context, KeyDownEvent, MouseButton, MouseUpEvent, ScrollEvent,
-    ScrollHandle, SharedString, Stateful, Window,
+    div, point, px, ClickEvent, Context, MouseButton, MouseUpEvent, ScrollEvent, ScrollHandle,
+    SharedString, Stateful, Window,
 };
 
 use crate::assets::IconName;
@@ -31,11 +31,6 @@ struct Row {
     tip: SharedString,
     dirty: bool,
     active: bool,
-}
-
-/// Enter and Space press a tab or its close button, as they press a button.
-fn is_press(event: &KeyDownEvent) -> bool {
-    matches!(event.keystroke.key.as_str(), "enter" | "space")
 }
 
 pub(super) fn render(
@@ -98,13 +93,7 @@ pub(super) fn render(
             let close_focus = ui::focus_handle_for(format!("tab-close:{key}").into(), window, cx);
             // The close button shows while the tab is hovered or has the keyboard.
             let focused = main_focus.is_focused(window) || close_focus.is_focused(window);
-            let (open_key, press_key, close_key, close_press_key, middle_key) = (
-                key.clone(),
-                key.clone(),
-                key.clone(),
-                key.clone(),
-                key.clone(),
-            );
+            let (open_key, close_key, middle_key) = (key.clone(), key.clone(), key.clone());
             let active = row.active;
 
             let main = div()
@@ -125,12 +114,6 @@ pub(super) fn render(
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.workspace
                         .update(cx, |workspace, cx| workspace.activate(&open_key, cx));
-                }))
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                    if is_press(event) {
-                        this.workspace
-                            .update(cx, |workspace, cx| workspace.activate(&press_key, cx));
-                    }
                 }))
                 .child(div().min_w_0().truncate().child(row.title))
                 .when(row.dirty, |main| {
@@ -156,20 +139,13 @@ pub(super) fn render(
                 .justify_center()
                 .rounded(theme::RADIUS_SM)
                 .cursor_pointer()
-                .when(!focused, |close| close.invisible())
-                .group_hover(group.clone(), |style| style.visible())
+                .when(!focused, |close| close.opacity(0.))
+                .group_hover(group.clone(), |style| style.opacity(1.))
                 .hover(move |style| style.bg(pressed))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     this.workspace
                         .update(cx, |workspace, cx| workspace.close(&close_key, cx));
-                }))
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                    if is_press(event) {
-                        cx.stop_propagation();
-                        this.workspace
-                            .update(cx, |workspace, cx| workspace.close(&close_press_key, cx));
-                    }
                 }))
                 .child(ui::icon(IconName::X, px(12.), palette.icon));
 
