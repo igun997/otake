@@ -16,6 +16,10 @@ path = "src/main.rs"
 gpui-kit = "0.12.0"
 otake.workspace = true
 reqwest.workspace = true
+cpal = "0.16"
+dirs.workspace = true
+image = { version = "0.25", default-features = false }
+hayro = { version = "0.9", features = ["embed-fonts"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
