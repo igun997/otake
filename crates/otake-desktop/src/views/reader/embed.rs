@@ -39,8 +39,7 @@ pub(super) enum Media {
 /// Where the file of the workspace is read from, as the player and the PDF pages read it.
 fn source(workspace: &Entity<Workspace>, path: &str, cx: &App) -> Result<Source, String> {
     let workspace = workspace.read(cx);
-    let url = workspace.api().file_url(workspace.id(), path)?;
-    Ok(Source::new(url, workspace.api().token().to_owned()))
+    Source::open(workspace.api(), workspace.id(), path)
 }
 
 impl Reader {
