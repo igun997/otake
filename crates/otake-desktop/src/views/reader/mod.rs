@@ -540,7 +540,7 @@ mod tests {
     #[test]
     fn copied_runs_of_one_row_are_one_line_again() {
         let copied = format!(
-            "See \n{RUN_JOIN}Returns policy\n{RUN_JOIN} for what\n{RUN_JOIN}happens.\nNext block"
+            "See \n{RUN_JOIN}Returns policy\n{RUN_JOIN} for what \n{RUN_JOIN}happens.\nNext block"
         );
         assert_eq!(
             joined(&copied),
