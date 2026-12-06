@@ -50,9 +50,7 @@ impl OtherView {
             let outcome = task.await;
             this.update(cx, |this, cx| {
                 this.downloading = false;
-                if let Some(outcome) = outcome {
-                    this.saved = Some(outcome.map(|path| path.display().to_string()));
-                }
+                this.saved = Some(outcome.map(|path| path.display().to_string()));
                 cx.notify();
             })
             .ok();
