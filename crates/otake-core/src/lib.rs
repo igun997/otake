@@ -8,6 +8,7 @@
 
 pub mod adapter;
 pub mod app;
+pub mod diagram;
 pub mod diarize;
 pub mod error;
 pub mod export;

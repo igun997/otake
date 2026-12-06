@@ -662,7 +662,10 @@ fn image_to(parts: &mut Parts, image: &m::Image, indent: i32) {
     let (width, height) = picture_size(picture, width_of(indent) as u32);
     let pic = Pic::new_with_dimensions(picture.bytes.clone(), picture.width, picture.height)
         .size(width, height);
-    let paragraph = Paragraph::new().add_run(Run::new().add_image(pic));
+    let mut paragraph = Paragraph::new().add_run(Run::new().add_image(pic));
+    if image.centered {
+        paragraph = paragraph.align(AlignmentType::Center);
+    }
     parts
         .children
         .push(Child::paragraph(indented(paragraph, indent)));
@@ -670,18 +673,19 @@ fn image_to(parts: &mut Parts, image: &m::Image, indent: i32) {
 
 /// The size of a picture in EMU: its own size at 96 dpi, shrunk to the text width and page height.
 fn picture_size(picture: &m::Picture, max_width_twips: u32) -> (u32, u32) {
-    let max_w = max_width_twips * EMU_PER_TWIP;
-    let natural_w = picture.width.max(1) * EMU_PER_PX;
-    let natural_h = picture.height.max(1) * EMU_PER_PX;
+    let max_w = f64::from(max_width_twips * EMU_PER_TWIP);
+    let (px_w, px_h) = picture.size_px();
+    let natural_w = f64::from(px_w) * f64::from(EMU_PER_PX);
+    let natural_h = f64::from(px_h) * f64::from(EMU_PER_PX);
     let mut scale = 1.0f64;
     if natural_w > max_w {
-        scale = f64::from(max_w) / f64::from(natural_w);
+        scale = max_w / natural_w;
     }
-    if f64::from(natural_h) * scale > f64::from(MAX_IMAGE_H_EMU) {
-        scale = f64::from(MAX_IMAGE_H_EMU) / f64::from(natural_h);
+    if natural_h * scale > f64::from(MAX_IMAGE_H_EMU) {
+        scale = f64::from(MAX_IMAGE_H_EMU) / natural_h;
     }
     (
-        (f64::from(natural_w) * scale).round() as u32,
-        (f64::from(natural_h) * scale).round() as u32,
+        (natural_w * scale).round() as u32,
+        (natural_h * scale).round() as u32,
     )
 }

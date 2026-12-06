@@ -72,6 +72,8 @@ pub struct Image {
     pub alt: String,
     /// `None` when the file is missing or is not a PNG or JPEG: the alt text stands in.
     pub picture: Option<Picture>,
+    /// Drawn centered on the page: the diagrams are; pictures of the workspace are not.
+    pub centered: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,13 +82,25 @@ pub enum ImageFormat {
     Jpeg,
 }
 
-/// An image file of the workspace, as stored: the writers embed the bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A picture as stored in the workspace, or as drawn from a diagram: the writers embed the bytes.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Picture {
     pub bytes: Vec<u8>,
     pub format: ImageFormat,
     pub width: u32,
     pub height: u32,
+    /// Pixels per CSS pixel: 1 for a picture as stored; more for a diagram drawn at print resolution.
+    pub scale: f32,
+}
+
+impl Picture {
+    /// The size the picture is drawn at, in CSS pixels (96 to the inch).
+    pub fn size_px(&self) -> (f32, f32) {
+        (
+            self.width.max(1) as f32 / self.scale,
+            self.height.max(1) as f32 / self.scale,
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
