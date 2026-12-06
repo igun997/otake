@@ -5,8 +5,8 @@
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, point, px, ClickEvent, Context, KeyDownEvent, MouseButton, MouseUpEvent, ScrollHandle,
-    ScrollEvent, SharedString, Stateful, Window,
+    div, point, px, ClickEvent, Context, KeyDownEvent, MouseButton, MouseUpEvent, ScrollEvent,
+    ScrollHandle, SharedString, Stateful, Window,
 };
 
 use crate::assets::IconName;
