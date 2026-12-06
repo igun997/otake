@@ -23,8 +23,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, AnyElement, AnyView, App, ClickEvent, Context, Div, Entity, Hsla, SharedString,
-    Subscription, Window,
+    div, px, AnyElement, AnyView, App, ClickEvent, Context, Div, Entity, FocusHandle, Hsla,
+    KeyDownEvent, SharedString, Subscription, Window,
 };
 
 use crate::api::{ApiError, AppInfo, Settings};
@@ -36,8 +36,8 @@ use crate::ui::{
 };
 use crate::workspace::Workspace;
 
-use self::draft::SettingsDraft;
-use self::requirements::Requirements;
+use self::draft::{DraftEvent, SettingsDraft};
+pub use self::requirements::{card as requirement_card, list as requirement_list, Requirements};
 
 /// The sections, by the id the web UI gives them, in the order of the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -163,6 +163,7 @@ pub struct SettingsDialog {
     saving: bool,
     /// The sections that are views of their own, created when first shown.
     views: HashMap<Section, AnyView>,
+    nav_focus: HashMap<Section, FocusHandle>,
     _observing: Vec<Subscription>,
 }
 
@@ -176,7 +177,7 @@ struct Loaded {
     speech: Entity<speech::SpeechForm>,
     chat: Entity<chat::ChatForm>,
     files: Entity<files::FilesForm>,
-    _draft: Subscription,
+    _draft: Vec<Subscription>,
 }
 
 impl SettingsDialog {
@@ -199,6 +200,11 @@ impl SettingsDialog {
             error: None,
             saving: false,
             views: HashMap::new(),
+            nav_focus: GROUPS
+                .iter()
+                .flat_map(|(_, sections)| sections.iter().copied())
+                .map(|section| (section, cx.focus_handle()))
+                .collect(),
             _observing: observing,
         };
         dialog.load(window, cx);
@@ -237,7 +243,16 @@ impl SettingsDialog {
         let editable = app.admin;
         let saved = settings.clone();
         let draft = cx.new(|_| SettingsDraft::new(settings));
-        let observing = cx.observe(&draft, |_, _, cx| cx.notify());
+        let observing = vec![
+            cx.observe(&draft, |_, _, cx| cx.notify()),
+            cx.subscribe_in(
+                &draft,
+                window,
+                |this: &mut Self, _, _: &DraftEvent, window, cx| {
+                    this.save(window, cx);
+                },
+            ),
+        ];
         let requirements = self.requirements.clone();
         let workspace = self.workspace.clone();
         let workspace_id = workspace.read(cx).id().to_owned();
@@ -252,6 +267,9 @@ impl SettingsDialog {
             chat::ChatForm::new(draft.clone(), workspace, workspace_id, editable, window, cx)
         });
         let files = cx.new(|cx| files::FilesForm::new(draft.clone(), editable, window, cx));
+        if let Some(handle) = self.nav_focus.get(&self.active) {
+            window.focus(handle, cx);
+        }
         self.loaded = Some(Loaded {
             app,
             saved,
@@ -324,7 +342,12 @@ impl SettingsDialog {
         self.views.insert(section, view);
     }
 
-    fn nav_item(section: Section, active: Section, cx: &mut Context<Self>) -> impl IntoElement {
+    fn nav_item(
+        section: Section,
+        active: Section,
+        focus: FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = cx.palette().clone();
         let selected = section == active;
         div()
@@ -345,9 +368,16 @@ impl SettingsDialog {
             .when(!selected, |item| item.hover(|item| item.bg(p.bg_hover)))
             .cursor_pointer()
             .truncate()
+            .track_focus(&focus.tab_stop(true))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.active = section;
                 cx.notify();
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    this.active = section;
+                    cx.notify();
+                }
             }))
             .child(section.label())
     }
@@ -464,7 +494,12 @@ impl SettingsDialog {
                     .child(*group),
             );
             for section in sections.iter().copied() {
-                nav = nav.child(Self::nav_item(section, active, cx));
+                nav = nav.child(Self::nav_item(
+                    section,
+                    active,
+                    self.nav_focus[&section].clone(),
+                    cx,
+                ));
             }
         }
 
@@ -579,19 +614,24 @@ pub(super) fn text_input<T: 'static>(
             .default_value(value)
             .placeholder(placeholder)
             .masked(masked)
+            .submit_on_enter(true)
     });
     let draft = draft.clone();
     let subscription = cx.subscribe_in(
         &state,
         window,
-        move |_: &mut T, state: &Entity<InputState>, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
+        move |_: &mut T, state: &Entity<InputState>, event: &InputEvent, _, cx| match event {
+            InputEvent::Change => {
                 let text = state.read(cx).value().to_string();
                 draft.update(cx, |draft, cx| {
                     write(draft, text);
                     cx.notify();
                 });
             }
+            InputEvent::PressEnter { .. } => {
+                draft.update(cx, |_, cx| cx.emit(DraftEvent::Submit));
+            }
+            _ => {}
         },
     );
     (state, subscription)

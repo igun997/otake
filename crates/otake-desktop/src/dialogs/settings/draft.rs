@@ -7,6 +7,15 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use crate::api::Settings;
+use gpui_kit::EventEmitter;
+
+/// What the settings dialog hears from its forms.
+pub enum DraftEvent {
+    /// Enter in a text field submits the form, as the web's form does.
+    Submit,
+}
+
+impl EventEmitter<DraftEvent> for SettingsDraft {}
 
 /// The settings being edited. Secrets are write-only: the server says only
 /// whether one is set, so a secret is sent only when the user typed it.

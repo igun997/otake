@@ -24,7 +24,23 @@ use crate::workspace::{Changed, Workspace};
 
 /// Shows the tags of the workspace in a dialog.
 pub fn open(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
-    let body = cx.new(|cx| TagsView::new(workspace.clone(), cx));
+    show(workspace, None, window, cx);
+}
+
+/// Shows the tags with `tag` picked: a click on a tag in a note asks for this.
+pub fn open_with(workspace: &Entity<Workspace>, tag: &str, window: &mut Window, cx: &mut App) {
+    show(workspace, Some(tag), window, cx);
+}
+
+fn show(workspace: &Entity<Workspace>, tag: Option<&str>, window: &mut Window, cx: &mut App) {
+    let tag = tag.map(str::to_owned);
+    let body = cx.new(|cx| {
+        let mut view = TagsView::new(workspace.clone(), cx);
+        if let Some(tag) = tag {
+            view.select(tag, cx);
+        }
+        view
+    });
     ui::open_modal(
         window,
         cx,

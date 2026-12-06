@@ -46,6 +46,7 @@ pub struct Button {
     id: ElementId,
     label: Option<SharedString>,
     icon: Option<IconName>,
+    trailing: Option<IconName>,
     variant: ButtonVariant,
     size: ButtonSize,
     disabled: bool,
@@ -60,6 +61,7 @@ impl Button {
             id: id.into(),
             label: None,
             icon: None,
+            trailing: None,
             variant: ButtonVariant::Default,
             size: ButtonSize::Medium,
             disabled: false,
@@ -76,6 +78,11 @@ impl Button {
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+    /// An icon after the label, as the web's Next button has its arrow.
+    pub fn trailing_icon(mut self, icon: IconName) -> Self {
+        self.trailing = Some(icon);
         self
     }
 
@@ -245,6 +252,9 @@ impl RenderOnce for Button {
             .when(self.busy, |b| b.child(spinner(px(12.), c.text)))
             .when_some(self.icon, |b, name| b.child(icon(name, icon_size, c.text)))
             .when_some(self.label, |b, label| b.child(label))
+            .when_some(self.trailing, |b, name| {
+                b.child(icon(name, icon_size, c.text))
+            })
     }
 }
 
