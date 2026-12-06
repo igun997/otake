@@ -16,6 +16,10 @@ actions!(
         /// Show the list of workspaces.
         SwitchWorkspace,
         NewWorkspace,
+        /// Open a folder on this computer as a workspace.
+        OpenFolder,
+        /// Clone a workspace from a server.
+        CloneWorkspace,
         NewNote,
         NewFolder,
         OpenToday,
@@ -28,6 +32,8 @@ actions!(
         NextTab,
         PreviousTab,
         Reindex,
+        /// Re-index the workspace from scratch.
+        ReindexFull,
         Quit,
     ]
 );
