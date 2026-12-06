@@ -97,7 +97,6 @@ impl Player {
         match Tools::locate() {
             Err(reason) => player.load = Load::Failed(reason),
             Ok(tools) => {
-                tracing::info!(target: "startup", stage = "opened", epoch_ms = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as u64));
                 let ffprobe = tools.ffprobe.clone();
                 player.tools = Some(tools);
                 let reading = cx.background_spawn(async move { probe::probe(&ffprobe, &source) });
@@ -116,7 +115,6 @@ impl Player {
             Err(reason) => self.load = Load::Failed(reason),
             Ok(probe) => {
                 self.load = Load::Ready;
-                tracing::info!(target: "startup", stage = "probed", epoch_ms = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as u64));
                 self.probe = Some(probe);
                 if probe.audio {
                     match output::default_format() {
@@ -199,7 +197,6 @@ impl Player {
 
     /// Play from here, or from the start when the file has ended.
     pub fn play(&mut self, cx: &mut Context<Self>) {
-        tracing::info!(target: "startup", stage = "play-call", ready = self.is_ready(), epoch_ms = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as u64));
         if matches!(self.load, Load::Loading) {
             self.play_requested = true;
             return;
@@ -292,7 +289,6 @@ impl Player {
             match Output::start(format, blocks) {
                 Ok(output) => {
                     output.set_paused(!playing);
-                    tracing::info!(target: "startup", stage = "output", playing, epoch_ms = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as u64));
                     self.audio = Some(Audio {
                         output,
                         base: from,
@@ -347,7 +343,6 @@ impl Player {
             return false;
         }
         let position = self.position();
-        tracing::info!(target: "startup", stage = "tick", playing = self.playing, position = self.position(), awaiting = self.awaiting_picture, has_audio = self.audio.is_some(), epoch_ms = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as u64));
         if let Some(pictures) = &mut self.pictures {
             if pictures.done() {
                 self.awaiting_picture = false;
