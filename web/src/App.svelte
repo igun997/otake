@@ -11,6 +11,7 @@
   import Logo from './lib/ui/Logo.svelte';
   import MenuHost from './lib/ui/MenuHost.svelte';
   import Toasts from './lib/ui/Toasts.svelte';
+  import UploadTray from './lib/ui/UploadTray.svelte';
   import PromptHost from './lib/dialogs/PromptHost.svelte';
   import { session } from './lib/stores/session.svelte';
   import { dismissSplash } from './lib/splash';
@@ -68,6 +69,7 @@
 
 <WorkspaceDialogs />
 <Toasts />
+<UploadTray />
 <MenuHost />
 <PromptHost />
 
