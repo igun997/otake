@@ -3,6 +3,7 @@
   import { renameEntry } from '../actions';
   import { ApiError } from '../api';
   import { docs, type NoteDoc } from '../stores/docs.svelte';
+  import { session } from '../stores/session.svelte';
   import { ui } from '../stores/ui.svelte';
   import { errorMessage, noteTitle } from '../util';
   import NoteEditor from './NoteEditor.svelte';
@@ -153,12 +154,16 @@
               onblur={() => void commitRename()}
             />
           {:else}
-            <button class="title" title="Rename" onclick={startRename}>{noteTitle(path)}</button>
+            {#if session.canWrite}
+              <button class="title" title="Rename" onclick={startRename}>{noteTitle(path)}</button>
+            {:else}
+              <span class="title">{noteTitle(path)}</span>
+            {/if}
           {/if}
         </h1>
 
         {#if ui.mode === 'edit'}
-          <NoteEditor doc={current} />
+          <NoteEditor doc={current} readOnly={!session.canWrite} />
         {:else}
           <NoteReader doc={current} />
         {/if}

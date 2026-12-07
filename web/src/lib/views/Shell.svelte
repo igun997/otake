@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { createNote, openGraph } from '../actions';
+  import { session } from '../stores/session.svelte';
   import CommandPalette from '../dialogs/CommandPalette.svelte';
   import QuickSwitcher from '../dialogs/QuickSwitcher.svelte';
   import SearchDialog from '../dialogs/SearchDialog.svelte';
@@ -75,7 +76,7 @@
           <h1>No file open.</h1>
           <p class="muted">Pick a file in the sidebar, or press Ctrl+O to open one.</p>
           <div class="empty-actions">
-            <button class="btn" onclick={() => createNote('')}>New note</button>
+            {#if session.canWrite}<button class="btn" onclick={() => createNote('')}>New note</button>{/if}
             <button class="btn" onclick={openGraph}>Graph view</button>
           </div>
         </div>

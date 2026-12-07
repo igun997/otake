@@ -11,6 +11,7 @@
     uploadFiles,
   } from '../actions';
   import { menu } from '../stores/menu.svelte';
+  import { session } from '../stores/session.svelte';
   import { tabs } from '../stores/tabs.svelte';
   import { ui } from '../stores/ui.svelte';
   import { workspace } from '../stores/workspace.svelte';
@@ -106,9 +107,9 @@
     } else if (event.key === 'Enter' || event.key === ' ') {
       activate(row);
     } else if (event.key === 'F2') {
-      startRename(row.path);
+      if (session.canWrite) startRename(row.path);
     } else if (event.key === 'Delete') {
-      void deleteEntry(row.path);
+      if (session.canWrite) void deleteEntry(row.path);
     } else {
       return;
     }
@@ -116,7 +117,7 @@
   }
 
   function acceptsDrop(types: readonly string[]): boolean {
-    return types.includes(DRAG_TYPE) || types.includes('Files');
+    return session.canWrite && (types.includes(DRAG_TYPE) || types.includes('Files'));
   }
 
   function onDragStart(event: DragEvent, row: TreeRow): void {
@@ -163,9 +164,11 @@
   <div class="section-head">
     <span class="tree-label">Files</span>
     <span class="section-actions">
-      <button class="icon-btn" aria-label="New folder" title="New folder" onclick={() => createFolder('')}>
-        <FolderPlus size={14} aria-hidden="true" />
-      </button>
+      {#if session.canWrite}
+        <button class="icon-btn" aria-label="New folder" title="New folder" onclick={() => createFolder('')}>
+          <FolderPlus size={14} aria-hidden="true" />
+        </button>
+      {/if}
       <button class="icon-btn" aria-label="Collapse all" title="Collapse all" onclick={collapseAll}>
         <ChevronsDownUp size={14} aria-hidden="true" />
       </button>
@@ -196,7 +199,7 @@
         aria-selected={row.path === activePath}
         aria-expanded={row.isFolder ? row.expanded : undefined}
         data-path={row.path}
-        draggable={renaming === null}
+        draggable={renaming === null && session.canWrite}
         style:padding-left="{4 + row.depth * 12}px"
         onclick={() => activate(row)}
         onkeydown={(e) => onRowKey(e, row)}
@@ -247,7 +250,7 @@
         {:else}
           <span class="name">{row.name}</span>
           <span class="row-actions">
-            {#if row.isFolder}
+            {#if row.isFolder && session.canWrite}
               <button
                 class="row-btn"
                 tabindex="-1"

@@ -6,7 +6,8 @@
   import { ui } from '../stores/ui.svelte';
   import { workspace } from '../stores/workspace.svelte';
 
-  let { doc }: { doc: NoteDoc } = $props();
+  // A read-only note shows its text without a caret: the workspace is one the caller may only read.
+  let { doc, readOnly = false }: { doc: NoteDoc; readOnly?: boolean } = $props();
 
   let host = $state<HTMLDivElement>();
   let editor: EditorHandle | null = null;
@@ -14,13 +15,18 @@
   $effect(() => {
     const el = host;
     if (!el) return;
-    const handle = createEditor(el, untrack(() => doc.text), {
-      onChange: (text) => doc.edit(text),
-      onBlur: () => void doc.flush(),
-      onOpenLink: (target) => void openLink(target, doc.path),
-      linkNames: () => workspace.linkNames,
-      upload: (files) => uploadFiles(files),
-    });
+    const handle = createEditor(
+      el,
+      untrack(() => doc.text),
+      {
+        onChange: (text) => doc.edit(text),
+        onBlur: () => void doc.flush(),
+        onOpenLink: (target) => void openLink(target, doc.path),
+        linkNames: () => workspace.linkNames,
+        upload: (files) => uploadFiles(files),
+      },
+      untrack(() => readOnly),
+    );
     editor = handle;
     return () => {
       handle.destroy();

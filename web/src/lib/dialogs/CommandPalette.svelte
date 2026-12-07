@@ -23,9 +23,13 @@
 
   const commands = $derived.by<Command[]>(() => {
     const list: Command[] = [
-      { id: 'new-note', label: 'New note', run: () => createNote(currentFolder()) },
-      { id: 'new-folder', label: 'New folder', run: () => createFolder(currentFolder()) },
-      { id: 'daily', label: 'Open today’s daily note', run: () => void openDaily() },
+      ...(session.canWrite
+        ? [
+            { id: 'new-note', label: 'New note', run: () => createNote(currentFolder()) },
+            { id: 'new-folder', label: 'New folder', run: () => createFolder(currentFolder()) },
+            { id: 'daily', label: 'Open today’s daily note', run: () => void openDaily() },
+          ]
+        : []),
       { id: 'left', label: 'Toggle left sidebar', run: () => ui.toggleLeft() },
       { id: 'right', label: 'Toggle right sidebar', run: () => ui.toggleRight() },
       { id: 'mode', label: 'Toggle editing and reading', shortcut: 'Ctrl+E', run: () => ui.toggleMode() },

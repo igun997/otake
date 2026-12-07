@@ -2,6 +2,8 @@
   import { onMount } from 'svelte';
   import Login from './lib/views/Login.svelte';
   import Consent from './lib/views/Consent.svelte';
+  import Invite from './lib/views/Invite.svelte';
+  import Reset from './lib/views/Reset.svelte';
   import WorkspacePicker from './lib/views/WorkspacePicker.svelte';
   import Setup from './lib/views/Setup.svelte';
   import Shell from './lib/views/Shell.svelte';
@@ -34,6 +36,10 @@
   <!-- The splash of index.html covers the page. -->
 {:else if session.phase === 'login'}
   <Login />
+{:else if session.phase === 'invite' && session.route}
+  <Invite code={session.route.code} />
+{:else if session.phase === 'reset' && session.route}
+  <Reset code={session.route.code} />
 {:else if session.phase === 'consent'}
   <Consent />
 {:else if session.phase === 'picker'}

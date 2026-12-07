@@ -5,6 +5,7 @@
   import { renderNote } from '../markdown/render';
   import { meta } from '../stores/meta.svelte';
   import { theme } from '../stores/theme.svelte';
+  import { session } from '../stores/session.svelte';
   import { toasts } from '../stores/toasts.svelte';
   import { workspace } from '../stores/workspace.svelte';
   import { errorMessage, formatTime } from '../util';
@@ -251,9 +252,9 @@
         {:else if minutesState === 'done' && minutesNote}
           <div class="actions">
             <button class="btn btn-primary" onclick={() => openMinutes(minutesNote)}>Open minutes</button>
-            <button class="btn" onclick={createMinutes}>Create again</button>
+            {#if session.canWrite}<button class="btn" onclick={createMinutes}>Create again</button>{/if}
           </div>
-        {:else}
+        {:else if session.canWrite}
           <button class="btn btn-primary" onclick={createMinutes}>
             {minutesState === 'failed' ? 'Try again' : 'Create meeting minutes'}
           </button>
@@ -278,9 +279,13 @@
                   onblur={saveRename}
                 />
               {:else}
-                <button type="button" class="speaker-name" title="Rename" onclick={() => startRename(s)}>
-                  {speakerLabel(s)}
-                </button>
+                {#if session.canWrite}
+                  <button type="button" class="speaker-name" title="Rename" onclick={() => startRename(s)}>
+                    {speakerLabel(s)}
+                  </button>
+                {:else}
+                  <span class="speaker-name">{speakerLabel(s)}</span>
+                {/if}
               {/if}
               <span class="speaker-time">{formatDuration(s.seconds)}</span>
               <span class="speaker-pct">{Math.round(shareOf(s))}%</span>
@@ -300,7 +305,7 @@
       <div class="markdown generated" bind:this={generated}>{@html html}</div>
     {/if}
 
-    {#if !isPdf}
+    {#if !isPdf && session.canWrite}
       <button class="btn" onclick={process} disabled={busy || busyStatus} aria-busy={busy}>
         {#if busy}<span class="spinner"></span>{/if}
         {processLabel}

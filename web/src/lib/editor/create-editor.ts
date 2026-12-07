@@ -28,7 +28,7 @@ export type EditorHandle = {
 };
 
 /** Source-mode Markdown editor with the note extensions (wikilinks, completion, uploads, search). */
-export function createEditor(parent: HTMLElement, initial: string, hooks: EditorHooks): EditorHandle {
+export function createEditor(parent: HTMLElement, initial: string, hooks: EditorHooks, readOnly = false): EditorHandle {
   const extensions: Extension[] = [
     minimalSetup,
     // GitHub-flavoured Markdown: without it a task's `[x]` parses as a link, and tables as text.
@@ -54,6 +54,7 @@ export function createEditor(parent: HTMLElement, initial: string, hooks: Editor
       },
     }),
   ];
+  if (readOnly) extensions.push(EditorState.readOnly.of(true), EditorView.editable.of(false));
 
   const view = new EditorView({
     parent,
