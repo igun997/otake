@@ -25,7 +25,7 @@ use super::focus_handle_for;
 use super::icon;
 use super::modal::Modal;
 use super::popover::Popover;
-use super::toast::ToastKind;
+use super::toast::{ToastAction, ToastKind};
 use crate::assets::IconName;
 use crate::theme::{self, ActivePalette as _, Palette};
 
@@ -71,6 +71,7 @@ struct Toast {
     id: u64,
     kind: ToastKind,
     message: SharedString,
+    action: Option<ToastAction>,
 }
 
 /// The overlays of one window. Opened and closed through [`crate::ui`].
@@ -184,17 +185,28 @@ impl Overlays {
     }
 
     /// Shows a toast. It leaves by itself: errors after 7 seconds, the rest
-    /// after 3.5, or when its close button is pressed.
+    /// after 3.5, or when its close button is pressed. A toast with an action
+    /// stays until the action or its close button is pressed.
     pub(crate) fn push_toast(
         &mut self,
         kind: ToastKind,
         message: SharedString,
+        action: Option<ToastAction>,
         cx: &mut Context<Self>,
     ) {
         let id = self.next_toast;
         self.next_toast += 1;
-        self.toasts.push(Toast { id, kind, message });
+        let stays = action.is_some();
+        self.toasts.push(Toast {
+            id,
+            kind,
+            message,
+            action,
+        });
         cx.notify();
+        if stays {
+            return;
+        }
         let lifetime = match kind {
             ToastKind::Error => Duration::from_secs(7),
             ToastKind::Info | ToastKind::Ok => Duration::from_millis(3500),
@@ -559,6 +571,29 @@ fn render_toasts(
                 .shadow(palette.shadow())
                 .child(div().flex_none().size(px(7.)).rounded_full().bg(dot))
                 .child(div().min_w_0().child(toast.message.clone()))
+                .children(toast.action.as_ref().map(|action| {
+                    let label = action.label.clone();
+                    let press = action.clone();
+                    let hover = palette.bg_hover;
+                    div()
+                        .id(("toast-action", toast.id as usize))
+                        .flex_none()
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(theme::RADIUS_SM)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover))
+                        .on_click(cx.listener(
+                            move |this: &mut Overlays, _: &ClickEvent, window, cx| {
+                                this.dismiss_toast(id, cx);
+                                // After this handler: the press may open toasts of its own.
+                                let press = press.clone();
+                                cx.defer_in(window, move |_, window, cx| press.press(window, cx));
+                            },
+                        ))
+                        .child(label)
+                }))
                 .child(
                     div()
                         .id(("toast-dismiss", toast.id as usize))

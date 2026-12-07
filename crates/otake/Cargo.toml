@@ -13,6 +13,7 @@ axum = { version = "0.8", features = ["ws"] }
 base64.workspace = true
 clap = { version = "4", features = ["derive", "env"] }
 dirs.workspace = true
+flate2 = "1"
 futures-util = "0.3"
 hmac = "0.12"
 mime_guess = "2"
@@ -21,9 +22,12 @@ otake-core.workspace = true
 otake-uteke.workspace = true
 reqwest.workspace = true
 rust-embed = { version = "8", features = ["debug-embed"] }
+semver = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tar = "0.4"
+tempfile.workspace = true
 tokio.workspace = true
 toml = "0.8"
 tokio-stream = { version = "0.1", features = ["sync"] }
@@ -33,9 +37,6 @@ tracing.workspace = true
 tracing-subscriber = "0.3"
 url = "2"
 uuid.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

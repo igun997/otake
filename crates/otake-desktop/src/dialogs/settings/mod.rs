@@ -34,6 +34,7 @@ use crate::ui::{
     close_modal, field_hint, notice, open_modal, show_toast, spinner, Button, Modal, ModalSize,
     Select, SelectOption, ToastKind, Tone,
 };
+use crate::updates::Updates;
 use crate::workspace::Workspace;
 
 use self::draft::{DraftEvent, SettingsDraft};
@@ -191,6 +192,7 @@ impl SettingsDialog {
         let observing = vec![
             cx.observe(&requirements, |_, _, cx| cx.notify()),
             cx.observe(&workspace, |_, _, cx| cx.notify()),
+            cx.observe_global::<Updates>(|_, cx| cx.notify()),
         ];
         let mut dialog = SettingsDialog {
             workspace,
@@ -399,9 +401,7 @@ impl SettingsDialog {
                 requirements::list(&self.requirements, admin, cx).into_any_element()
             }
             Section::Appearance => appearance::render(cx).into_any_element(),
-            Section::About => {
-                about::render(&self.workspace, &loaded.app.version, cx).into_any_element()
-            }
+            Section::About => about::render(&self.workspace, cx).into_any_element(),
             Section::Sync | Section::Mcp | Section::Servers | Section::Tokens => {
                 match self.views.get(&section) {
                     Some(view) => view.clone().into_any_element(),

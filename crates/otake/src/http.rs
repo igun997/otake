@@ -1215,6 +1215,7 @@ pub fn router(state: Arc<AppState>) -> Router {
                 .delete(crate::mcp::method_not_allowed),
         )
         .nest("/api/w/{id}", workspace)
+        .merge(crate::update::routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     Router::new()

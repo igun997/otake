@@ -92,6 +92,19 @@ volumes:
 
 The release binaries are built on Ubuntu 22.04, so they need glibc 2.35 or newer. The desktop app needs an X11 or XWayland display and Vulkan (any current graphics driver; Mesa's software Vulkan works where there is no graphics card). Media needs ffmpeg and ffprobe on `PATH` (Debian and Ubuntu: `sudo apt install ffmpeg`). The Docker image includes both.
 
+## Update
+
+Otake asks GitHub for the latest release and says when a newer one is out. How the new version gets onto a machine depends on how Otake was installed.
+
+- **Desktop app** (the AppImage, or `otake-desktop` from the tarball): it installs a newer release by itself. A notice says when it is ready, and its Restart button starts the new version. Settings, About shows the state, with Check for updates and Install update.
+- **Server and command line** (the `otake` program from the tarball, or `otake` from the AppImage): run `otake update`. It downloads the release, checks it and replaces the program. `otake update --check` only reports and exits 0 when the check worked. `otake update` exits 1 when an update is needed and this copy cannot install it. A running server keeps the old version until it restarts: `POST /api/update/restart` with an admin token restarts it into the new program, or restart the process yourself.
+- **Container image**: the image does not update itself. Pull the new one and start a container from it: `docker pull ghcr.io/igun997/otake:latest`.
+- **Automatic checks off**: switch off Update automatically in Settings, About. Otake then asks GitHub only when you press Check for updates or run `otake update`.
+
+While automatic updates are on, the desktop app asks GitHub for the latest release once a day. Otake asks GitHub at most once an hour, unless you ask it to check again.
+
+Authenticity rests on HTTPS to GitHub and on the release's SHA256SUMS; there is no signing key.
+
 ## First steps
 
 Desktop app: start `otake`. The first start asks for a folder: create a workspace in a new folder, or open a folder that already holds Markdown files. The first run of a workspace lists what is missing. Install the knowledge engine there, or with `otake uteke install`. Starting Otake does not download it on its own.

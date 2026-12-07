@@ -21,6 +21,7 @@ mod prefs;
 mod shell;
 mod theme;
 mod ui;
+mod updates;
 mod views;
 mod workspace;
 
@@ -67,7 +68,7 @@ fn open_window(cx: &mut App) {
 }
 
 fn run_window(hosted: Hosted, runtime: tokio::runtime::Handle) {
-    let api = api::Api::new(&hosted.url, &hosted.token, runtime);
+    let api = api::Api::new(&hosted.url, &hosted.token, runtime.clone());
     let prefs = Prefs::load(&hosted.config_dir);
     gpui_kit::application()
         .with_assets(assets::Assets)
@@ -77,6 +78,7 @@ fn run_window(hosted: Hosted, runtime: tokio::runtime::Handle) {
             let appearance = Appearance::from_name(&prefs.appearance);
             cx.set_global(Otake { api, prefs });
             theme::init(appearance, cx);
+            updates::init(cx, runtime);
             actions::bind_keys(cx);
             cx.on_action(|_: &actions::Quit, cx| cx.quit());
             open_window(cx);
@@ -116,5 +118,7 @@ fn main() -> ExitCode {
 
     // The window is gone: let the app stop its engines.
     let _ = close.send(());
-    cli::report(ended(hosting))
+    let outcome = ended(hosting);
+    // A restart asked for starts the new program now that the workspaces are closed.
+    cli::report(outcome.and_then(|()| otake::update::relaunch_if_requested()))
 }

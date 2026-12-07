@@ -14,4 +14,5 @@ mod requirements;
 mod running;
 mod setup;
 mod state;
+pub mod update;
 mod window;

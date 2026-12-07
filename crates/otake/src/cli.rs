@@ -13,7 +13,7 @@ use otake_core::{diarize, whisper};
 
 use crate::instance::{Instance, Role};
 use crate::state::{AppState, Mode, VERSION};
-use crate::{http, mcp, running, setup, window};
+use crate::{http, mcp, running, setup, update, window};
 
 const DEFAULT_PORT: u16 = 7878;
 
@@ -70,6 +70,12 @@ enum Command {
     },
     /// Check what this machine has of what Otake needs
     Doctor,
+    /// Install the newest release of Otake; with --check only say whether there is one
+    Update {
+        /// Only report whether a newer release exists; install nothing
+        #[arg(long)]
+        check: bool,
+    },
     /// Speak the Model Context Protocol on stdin and stdout, for agents.
     /// Uses the Otake on this machine, or with --url and --token an Otake server
     Mcp {
@@ -422,6 +428,7 @@ async fn serve(cli: Cli, config: PathBuf, root: Option<PathBuf>) -> Result<(), S
     let served = tokio::select! {
         result = async { axum::serve(listener, app).await } => result.map_err(|e| e.to_string()),
         () = shutdown_signal() => Ok(()),
+        () = update::restart_requested() => Ok(()),
     };
     // Stops the adapters' child processes.
     state.close_all().await;
@@ -511,6 +518,7 @@ async fn desktop(cli: Cli, config: PathBuf) -> Result<(), String> {
     let served = tokio::select! {
         result = async { axum::serve(listener, app).await } => result.map_err(|e| e.to_string()),
         () = shutdown_signal() => Ok(()),
+        () = update::restart_requested() => Ok(()),
         () = window_closed => Ok(()),
     };
     state.close_all().await;
@@ -576,6 +584,7 @@ pub async fn host(
         result = async { axum::serve(listener, app).await } => result.map_err(|e| e.to_string()),
         () = shutdown_signal() => Ok(()),
         () = closed => Ok(()),
+        () = update::restart_requested() => Ok(()),
     };
     state.close_all().await;
     served
@@ -608,6 +617,7 @@ async fn mcp_stdio(
         result = async { axum::serve(listener, app).await } => result.map_err(|e| e.to_string()),
         result = mcp::serve_stdio(state.clone()) => result,
         () = shutdown_signal() => Ok(()),
+        () = update::restart_requested() => Ok(()),
     };
     state.close_all().await;
     served
@@ -677,6 +687,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
             ServerAction::Token { action } => token_command(&config, action),
         },
         Some(Command::Doctor) => setup::doctor().await,
+        Some(Command::Update { check }) => update::command(check).await,
         Some(Command::Mcp { url }) => {
             let bridge = match (url, cli.token.clone()) {
                 (Some(url), Some(token)) => Some((url, token)),
@@ -697,7 +708,8 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
 pub fn main() -> ExitCode {
     let cli = Cli::from_args();
     cli.init_logging();
-    report(block_on(run(cli)))
+    let outcome = block_on(run(cli));
+    report(outcome.and_then(|()| update::relaunch_if_requested()))
 }
 
 /// Run a future of the app to its end on a runtime of its own.
