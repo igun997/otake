@@ -45,7 +45,7 @@ What a role may not do answers 403 `forbidden`. The desktop app's own token is a
 
 | Route | Body | Answer |
 |---|---|---|
-| `GET /api/session` | | `{"authenticated": bool, "admin": bool, "write": bool, "mode": "desktop" \| "server", "version": "0.3.0"}`. `write` is false for a read-only token |
+| `GET /api/session` | | `{"authenticated": bool, "admin": bool, "write": bool, "mode": "desktop" \| "server", "version": "0.4.0"}`. `write` is false for a read-only token |
 | `POST /api/login` | `{"token": "..."}` | 204 and the cookie; 401 `unauthorized` |
 | `POST /api/logout` | | 204, cookie cleared |
 

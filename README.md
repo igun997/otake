@@ -24,7 +24,8 @@ notes) to a pluggable knowledge engine. The default engine is
 - **Server and sync**: `otake serve` is the same app headless, behind access tokens; a desktop
   workspace links to a server workspace and files flow both ways, live.
 - **Agents**: an [MCP](docs/api.md#mcp) server over HTTP and stdio, and the same
-  [HTTP API](docs/api.md) the UI uses.
+  [HTTP API](docs/api.md) the UI uses. Agents read, write, edit, upload files, start
+  processing and change settings; apps sign in with OAuth, and a token can be read only.
 
 ![Otake: a note in reading view with outline, links, backlinks and similar notes](docs/screenshots/03-reading-view.png)
 
@@ -41,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/igun997/otake/main/install.sh | sh
 The script downloads the AppImage of the latest release, checks it against the release's
 `SHA256SUMS`, and installs it as `~/.local/bin/otake`, with a menu entry. Start it with `otake`.
 The app stops when its window is closed. `OTAKE_BIN_DIR` picks another folder, and
-`OTAKE_VERSION=v0.3.0` another release.
+`OTAKE_VERSION=v0.4.0` another release.
 
 **Server and command line**, the same app headless and in the browser:
 
