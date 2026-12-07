@@ -194,7 +194,7 @@ impl Render for TokensSection {
 
         let name_empty = self.name.read(cx).value().trim().is_empty();
         let create_this = this.clone();
-        let role_options = [TokenRole::Device, TokenRole::Admin]
+        let role_options = [TokenRole::Device, TokenRole::Admin, TokenRole::ReadOnly]
             .into_iter()
             .map(|role| {
                 let this = this.clone();
@@ -343,7 +343,10 @@ fn token_row(i: usize, token: &Token, this: &WeakEntity<TokensSection>, cx: &App
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(name),
                         )
-                        .child(chip(role_name(token.role), Tone::Neutral, cx)),
+                        .child(chip(role_name(token.role), Tone::Neutral, cx))
+                        .when(token.oauth, |row| {
+                            row.child(chip("Connected app", Tone::Neutral, cx))
+                        }),
                 )
                 .child(
                     div()
@@ -375,6 +378,7 @@ pub fn role_name(role: TokenRole) -> &'static str {
     match role {
         TokenRole::Admin => "admin",
         TokenRole::Device => "device",
+        TokenRole::ReadOnly => "Read only",
     }
 }
 
@@ -383,6 +387,7 @@ pub fn role_option(role: TokenRole) -> &'static str {
     match role {
         TokenRole::Device => "Device: reads and writes workspaces",
         TokenRole::Admin => "Admin: everything",
+        TokenRole::ReadOnly => "Read only: can read and search. Cannot change anything.",
     }
 }
 
@@ -474,10 +479,15 @@ mod tests {
     fn roles_have_the_words_of_the_web() {
         assert_eq!(role_name(TokenRole::Admin), "admin");
         assert_eq!(role_name(TokenRole::Device), "device");
+        assert_eq!(role_name(TokenRole::ReadOnly), "Read only");
         assert_eq!(
             role_option(TokenRole::Device),
             "Device: reads and writes workspaces"
         );
         assert_eq!(role_option(TokenRole::Admin), "Admin: everything");
+        assert_eq!(
+            role_option(TokenRole::ReadOnly),
+            "Read only: can read and search. Cannot change anything."
+        );
     }
 }
