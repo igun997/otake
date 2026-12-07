@@ -117,7 +117,7 @@
     {/each}
   </ul>
 
-  {#if session.write}
+  {#if session.canManage}
     <div class="sep" role="separator"></div>
 
     <button type="button" class="action" onclick={() => ui.openDialog('new-workspace')}>

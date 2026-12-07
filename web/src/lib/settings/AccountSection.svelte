@@ -61,8 +61,8 @@
       next = '';
       toasts.show('Password changed.', 'ok');
     } catch (err) {
-      // A wrong current password is 401: the server's text says so.
-      passwordError = err instanceof ApiError && err.status === 401 ? 'The current password is not correct.' : errorMessage(err);
+      // A wrong current password is refused with 403.
+      passwordError = err instanceof ApiError && err.status === 403 ? 'The current password is not correct.' : errorMessage(err);
     } finally {
       savingPassword = false;
     }

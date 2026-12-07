@@ -511,7 +511,7 @@ export type Member = {
   last_seen: number | null;
 };
 export type Invite = { id: string; email: string; role: MemberRole; created: number; expires: number; mailed: boolean };
-export type InvitePreview = { email: string; workspace: string; role: MemberRole; known: boolean };
+export type InvitePreview = { email: string; workspace: string; workspace_id: string; role: MemberRole; known: boolean };
 export type MembersPage = { members: Member[]; invites: Invite[]; mail: boolean };
 /** The answer to an invitation: the link is always there, so an admin can pass it on by hand. */
 export type InviteResult = { invite: Invite; link: string; mailed: boolean; mail_error: string | null };

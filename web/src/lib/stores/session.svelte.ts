@@ -74,7 +74,7 @@ class SessionStore {
   /** A line the sign-in screen shows, e.g. after a password change. */
   notice = $state('');
   /** Name of the workspace an invitation just joined: it opens first. */
-  #joinedName: string | null = null;
+  #joinedId: string | null = null;
   #listening = false;
 
   constructor() {
@@ -86,6 +86,11 @@ class SessionStore {
   /** The workspace on screen, as the registry lists it. */
   get current(): WorkspaceInfo | null {
     return this.app?.workspaces.find((w) => w.id === this.workspaceId) ?? null;
+  }
+
+  /** Whether the caller may create, open or clone workspaces: a token that writes, never a member. */
+  get canManage(): boolean {
+    return this.write && this.user === null;
   }
 
   /** Whether the caller may change the workspace on screen: a read-only workspace never, else the app-wide right. */
@@ -193,8 +198,8 @@ class SessionStore {
   }
 
   /** An invitation was accepted: the app opens the workspace it named. */
-  async joined(workspaceName: string): Promise<void> {
-    this.#joinedName = workspaceName;
+  async joined(workspaceId: string): Promise<void> {
+    this.#joinedId = workspaceId;
     window.history.replaceState(null, '', '/');
     await this.boot();
   }
@@ -222,10 +227,9 @@ class SessionStore {
   /** The workspace to show: the one on screen, else the one in the address, else the most recent. */
   #choose(app: AppInfo): string | null {
     const known = (id: string | null): id is string => id !== null && app.workspaces.some((w) => w.id === id);
-    const joined = this.#joinedName;
-    this.#joinedName = null;
-    const named = joined === null ? undefined : app.workspaces.find((w) => w.name === joined);
-    if (named) return named.id;
+    const joined = this.#joinedId;
+    this.#joinedId = null;
+    if (known(joined)) return joined;
     if (known(this.workspaceId)) return this.workspaceId;
     const fromUrl = urlWorkspaceId();
     if (known(fromUrl)) return fromUrl;

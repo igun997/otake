@@ -815,6 +815,20 @@ fn tools() -> Vec<ToolDef> {
             hints: READ_ONLY,
         },
         ToolDef {
+            name: "history",
+            title: "History",
+            description: "Show who changed a file and when, newest first: each line gives the time (UTC), who did it and what (created, edited, moved, deleted, restored). A change made outside Otake has no author.",
+            input: schema(
+                true,
+                vec![
+                    ("path", text(PATH)),
+                    ("limit", whole("Number of changes, from 1 to 100.", 1, 100, 20)),
+                ],
+                &["path"],
+            ),
+            hints: READ_ONLY,
+        },
+        ToolDef {
             name: "list",
             title: "List",
             description: "List the entries below a folder, the whole workspace by default, as an indented tree. Folders end with '/'; attachments show their kind in brackets. Hidden files are not listed.",
@@ -1236,6 +1250,10 @@ enum Action {
     Read {
         path: String,
     },
+    History {
+        path: String,
+        limit: usize,
+    },
     List {
         folder: String,
     },
@@ -1346,6 +1364,10 @@ fn parse_call(name: &str, args: &Map<String, Value>) -> Result<Invocation, Strin
         }),
         "read" => in_workspace(Action::Read {
             path: required_text(args, "path")?,
+        }),
+        "history" => in_workspace(Action::History {
+            path: required_text(args, "path")?,
+            limit: number_arg(args, "limit", 20, 1..=100)?,
         }),
         "list" => in_workspace(Action::List {
             folder: text_arg(args, "folder")?.unwrap_or_default(),
@@ -1674,6 +1696,7 @@ async fn session_tool(session: &Session, local: bool, action: Action) -> Result<
         }
         Action::Search { query, mode, limit } => search(session, &query, mode, limit).await?,
         Action::Read { path } => read(session, &checked(&path)?)?,
+        Action::History { path, limit } => history(session, &checked(&path)?, limit)?,
         Action::List { folder } => list(session, &folder_arg(&folder)?)?,
         Action::WriteNote {
             path,
@@ -1799,6 +1822,41 @@ fn read(session: &Session, path: &str) -> Result<Output, ApiError> {
     } else {
         attachment(&session.meta(path)?)
     }
+}
+
+fn history(session: &Session, path: &str, limit: usize) -> Result<Output, ApiError> {
+    let revisions = session.history(path, limit)?;
+    if revisions.is_empty() {
+        return Ok(Output::text(format!(
+            "No changes of {path} are recorded: it has not changed since history began."
+        )));
+    }
+    let lines: Vec<String> = revisions
+        .iter()
+        .map(|revision| {
+            let when = chrono::DateTime::from_timestamp_millis(revision.time)
+                .map_or_else(String::new, |time| {
+                    time.format("%Y-%m-%d %H:%M").to_string()
+                });
+            let who = revision
+                .by
+                .as_ref()
+                .map_or("outside Otake", |by| by.name.as_str());
+            let what = to_json(&revision.action);
+            let what = what.as_str().unwrap_or("changed");
+            match &revision.from {
+                Some(from) => format!("- {when}  {who}  {what} (from {from})"),
+                None => format!("- {when}  {who}  {what}"),
+            }
+        })
+        .collect();
+    Ok(Output::with(
+        format!(
+            "Changes of {path}, newest first (UTC):\n{}",
+            lines.join("\n")
+        ),
+        json!({"revisions": to_json(&revisions)}),
+    ))
 }
 
 fn note_output(doc: &NoteDoc) -> Output {
@@ -2333,7 +2391,7 @@ mod tests {
         let reply =
             answer(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).expect("a reply");
         let tools = reply["result"]["tools"].as_array().expect("a tools array");
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         for tool in tools {
             assert!(tool["name"].as_str().is_some_and(|name| !name.is_empty()));
             assert!(tool["title"].is_string());
@@ -2570,7 +2628,7 @@ mod tests {
         assert!(writer.contains(&"edit_note".to_owned()));
         assert!(writer.contains(&"create_workspace".to_owned()));
         assert!(!writer.contains(&"update_settings".to_owned()));
-        assert_eq!(names(who(Access::Admin, true)).len(), 22);
+        assert_eq!(names(who(Access::Admin, true)).len(), 23);
 
         // Calling what is hidden is refused in words the model can act on.
         let refused = answer_to(

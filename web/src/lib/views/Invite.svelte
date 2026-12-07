@@ -37,7 +37,7 @@
     error = '';
     try {
       await team.acceptInvite(code, invite.known ? {} : { name: name.trim(), password });
-      await session.joined(invite.workspace);
+      await session.joined(invite.workspace_id);
     } catch (err) {
       error = err instanceof ApiError && err.status === 404 ? GONE : errorMessage(err);
       busy = false;

@@ -425,11 +425,14 @@ async fn serve(cli: Cli, config: PathBuf, root: Option<PathBuf>) -> Result<(), S
     }
 
     let app = http::router(state.clone());
+    // Mails members the summaries of what changed in their workspaces.
+    let notifier = tokio::spawn(crate::members::notifier(state.clone()));
     let served = tokio::select! {
         result = async { axum::serve(listener, app).await } => result.map_err(|e| e.to_string()),
         () = shutdown_signal() => Ok(()),
         () = update::restart_requested() => Ok(()),
     };
+    notifier.abort();
     // Stops the adapters' child processes.
     state.close_all().await;
     served

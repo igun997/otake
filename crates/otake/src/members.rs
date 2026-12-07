@@ -816,6 +816,130 @@ async fn mail_test(State(state): App, _: Admin, Json(body): Json<TestBody>) -> A
     Ok(StatusCode::NO_CONTENT)
 }
 
+// ----- summaries of changes, by mail ----------------------------------------
+
+/// A summary goes out once the first change it tells of is this old, so that
+/// an afternoon of edits is one mail and not thirty.
+const DIGEST_QUIET_MS: i64 = 10 * 60 * 1000;
+/// What is older than this is not mailed any more (mail was off, or down).
+const DIGEST_BACKLOG_MS: i64 = 24 * 60 * 60 * 1000;
+const DIGEST_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+/// Changes looked at for one summary.
+const DIGEST_SCAN: usize = 500;
+
+/// One change as a sentence: "Sari edited Plans/Launch.md".
+fn sentence(revision: &otake_core::history::Revision) -> String {
+    use otake_core::history::Action;
+    let who = revision
+        .by
+        .as_ref()
+        .map_or("Someone outside Otake", |by| by.name.as_str());
+    match (&revision.action, &revision.from) {
+        (Action::Moved, Some(from)) => format!("{who} moved {from} to {}", revision.path),
+        (action, _) => {
+            let did = match action {
+                Action::Created => "created",
+                Action::Edited => "edited",
+                Action::Deleted => "deleted",
+                Action::Moved => "moved",
+                Action::Restored => "restored an earlier version of",
+            };
+            format!("{who} {did} {}", revision.path)
+        }
+    }
+}
+
+/// Mail every member who wants it what others changed in their workspaces
+/// since their last summary. Returns how many mails went out.
+pub async fn notify_once(state: &AppState, now: i64) -> usize {
+    let (settings, base) = {
+        let instance = state.instance();
+        let fixed = instance
+            .file()
+            .server
+            .public_url
+            .trim()
+            .trim_end_matches('/')
+            .to_owned();
+        let base = if fixed.is_empty() {
+            state
+                .seen_origin
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        } else {
+            Some(fixed)
+        };
+        (instance.file().mail.clone(), base)
+    };
+    if !settings.configured() {
+        return 0;
+    }
+    let mut sent = 0;
+    for session in state.open_sessions().await {
+        let id = session.id();
+        let readers: Vec<(String, String, i64)> = state
+            .instance()
+            .members_of(&id)
+            .into_iter()
+            .filter(|(_, membership)| membership.notify)
+            .map(|(user, membership)| {
+                let since = membership.notified.max(now - DIGEST_BACKLOG_MS);
+                (user.id.clone(), user.email.clone(), since)
+            })
+            .collect();
+        let Some(earliest) = readers.iter().map(|(_, _, since)| *since).min() else {
+            continue;
+        };
+        // Newest first.
+        let activity = session.activity(earliest, DIGEST_SCAN);
+        let link = base.as_ref().map(|base| format!("{base}/w/{id}"));
+        for (user, email, since) in readers {
+            let news: Vec<&otake_core::history::Revision> = activity
+                .iter()
+                .filter(|change| change.time > since)
+                .filter(|change| change.by.as_ref().is_none_or(|by| by.id != user))
+                .collect();
+            let waited = news
+                .last()
+                .is_some_and(|first| now - first.time >= DIGEST_QUIET_MS);
+            if !waited {
+                continue;
+            }
+            let lines: Vec<String> = news.iter().map(|change| sentence(change)).collect();
+            let mail = mail::digest(session.workspace().name(), &lines, link.as_deref());
+            match mail::send(&settings, &email, &mail).await {
+                Ok(()) => {
+                    sent += 1;
+                    let mut instance = state.instance();
+                    if let Some(membership) = instance
+                        .user_mut(&user)
+                        .and_then(|user| user.workspaces.iter_mut().find(|m| m.workspace == id))
+                    {
+                        membership.notified = now;
+                    }
+                    if let Err(e) = instance.save() {
+                        tracing::warn!("could not record the summary sent to {email}: {e}");
+                    }
+                }
+                // Tried again on the next round.
+                Err(e) => tracing::warn!("the summary for {email} was not sent: {e}"),
+            }
+        }
+    }
+    sent
+}
+
+/// Runs for as long as the server does.
+pub async fn notifier(state: Arc<AppState>) {
+    let mut round = tokio::time::interval(DIGEST_EVERY);
+    round.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        round.tick().await;
+        notify_once(&state, otake_core::now_ms()).await;
+    }
+}
+
 // ----- routes ---------------------------------------------------------------
 
 /// What works without being signed in.
@@ -1494,6 +1618,44 @@ mod tests {
     /// The text of a quoted-printable part, as written.
     fn unfolded(data: &str) -> String {
         data.replace("=\r\n", "").replace("=3D", "=")
+    }
+
+    #[tokio::test]
+    async fn members_are_mailed_what_others_changed_once_it_has_settled() {
+        let root = tempfile::tempdir().expect("a folder");
+        let (state, app, admin, notes, _) = team(root.path()).await;
+        let sari = join(&app, &admin, &notes, "sari@example.com", "editor").await;
+        let _budi = join(&app, &admin, &notes, "budi@example.com", "viewer").await;
+        let (port, received) = mailbox().await;
+        let saved = call(&app, &admin, Method::PUT, "/api/mail", Some(json!({
+            "host": "127.0.0.1", "port": port, "security": "none",
+            "from": "otake@example.com", "from_name": "Otake", "public_url": "https://wiki.example.com",
+        }))).await;
+        assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+
+        // Sari writes a note. Nothing is mailed while the change is fresh.
+        let made = call(
+            &app,
+            &sari,
+            Method::POST,
+            &format!("/api/w/{notes}/note"),
+            Some(json!({"path": "Launch.md", "content": "# Launch\n"})),
+        )
+        .await;
+        assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+        let now = otake_core::now_ms();
+        assert_eq!(notify_once(&state, now + 60_000).await, 0);
+
+        // Once it has settled, Budi hears of it. Sari does not: it was her change.
+        assert_eq!(notify_once(&state, now + DIGEST_QUIET_MS + 1000).await, 1);
+        let (envelope, data, _) = received.await.expect("the mail");
+        assert!(envelope.contains("-> <budi@example.com>"), "{envelope}");
+        let text = unfolded(&data);
+        assert!(text.contains("Subject: Changes in Notes"), "{text}");
+        assert!(text.contains("Sari created Launch.md"), "{text}");
+        assert!(text.contains("https://wiki.example.com/w/"), "{text}");
+        // Told once.
+        assert_eq!(notify_once(&state, now + 2 * DIGEST_QUIET_MS).await, 0);
     }
 
     #[tokio::test]
