@@ -35,6 +35,7 @@ pub enum Mode {
 pub enum TokenRole {
     Admin,
     Device,
+    ReadOnly,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -44,6 +45,9 @@ pub struct Token {
     pub role: TokenRole,
     pub created: i64,
     pub last_used: Option<i64>,
+    /// True for a connection an app made through the OAuth consent screen.
+    #[serde(default)]
+    pub oauth: bool,
     /// The secret: present only in the answer that creates the token.
     #[serde(default)]
     pub token: Option<String>,
