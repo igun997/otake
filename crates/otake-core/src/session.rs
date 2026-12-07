@@ -297,6 +297,11 @@ impl Session {
         self.events.subscribe()
     }
 
+    /// Tell listeners that this workspace's status changed: the storage sync reports through it.
+    pub fn announce_status(&self) {
+        self.emit(Event::Status);
+    }
+
     /// The workspace's id: stable for the folder.
     pub fn id(&self) -> String {
         self.settings().workspace_id

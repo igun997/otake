@@ -74,6 +74,10 @@ impl ApiError {
     pub fn too_many(message: impl Into<String>) -> ApiError {
         ApiError::new(StatusCode::TOO_MANY_REQUESTS, "too_many", message)
     }
+
+    pub fn too_large(message: impl Into<String>) -> ApiError {
+        ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", message)
+    }
 }
 
 impl From<Error> for ApiError {
@@ -667,8 +671,10 @@ async fn llm_test(Ws(session): Ws, _: Operator, body: Bytes) -> Api {
     Ok(Json(session.llm_test(&overrides).await))
 }
 
-async fn status(Ws(session): Ws) -> Json<Value> {
-    Json(session.status().await)
+async fn status(State(state): App, Ws(session): Ws) -> Json<Value> {
+    let mut value = session.status().await;
+    value["storage"] = crate::storage::status(&state, &session);
+    Json(value)
 }
 
 async fn reindex(Ws(session): Ws, body: Bytes) -> Api<StatusCode> {
@@ -748,18 +754,23 @@ async fn entry_delete(Ws(session): Ws, Query(query): Query<PathQuery>) -> Api<St
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Write a request body to a new temporary file of the workspace.
-async fn receive(session: &Session, body: Body) -> Result<PathBuf, Error> {
+/// Write a request body to a new temporary file of the workspace. Above `limit` bytes it is refused.
+async fn receive(session: &Session, body: Body, limit: Option<u64>) -> Result<PathBuf, ApiError> {
     let tmp = session.workspace().temp_path()?;
     let written = async {
-        let mut file = tokio::fs::File::create(&tmp).await?;
+        let mut file = tokio::fs::File::create(&tmp).await.map_err(Error::from)?;
+        let mut received = 0u64;
         let mut chunks = body.into_data_stream();
         while let Some(chunk) = chunks.next().await {
             let chunk = chunk.map_err(|e| Error::invalid(format!("upload interrupted: {e}")))?;
-            file.write_all(&chunk).await?;
+            received += chunk.len() as u64;
+            if limit.is_some_and(|limit| received > limit) {
+                return Err(ApiError::too_large(crate::storage::TOO_LARGE));
+            }
+            file.write_all(&chunk).await.map_err(Error::from)?;
         }
-        file.flush().await?;
-        Ok::<_, Error>(())
+        file.flush().await.map_err(Error::from)?;
+        Ok::<_, ApiError>(())
     }
     .await;
     match written {
@@ -778,7 +789,7 @@ struct UploadQuery {
 }
 
 async fn upload(Ws(session): Ws, Query(query): Query<UploadQuery>, body: Body) -> Api {
-    let tmp = receive(&session, body).await?;
+    let tmp = receive(&session, body, Some(crate::storage::MAX_UPLOAD)).await?;
     let stored = session
         .import_file(&tmp, query.dir.as_deref(), &query.name)
         .await;
@@ -1070,7 +1081,7 @@ struct SyncFileQuery {
 }
 
 async fn sync_file_put(Ws(session): Ws, Query(query): Query<SyncFileQuery>, body: Body) -> Api {
-    let tmp = receive(&session, body).await?;
+    let tmp = receive(&session, body, None).await?;
     let stored = session.sync_store(&query.path, &query.base, &tmp).await?;
     Ok(Json(json!({"hash": stored.hash, "mtime": stored.mtime})))
 }
@@ -1407,7 +1418,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/history/{rev}", get(history_revision))
         .route("/history/{rev}/restore", post(history_restore))
         .route("/activity", get(activity_get))
-        .merge(crate::members::workspace_routes());
+        .merge(crate::members::workspace_routes())
+        .merge(crate::storage::workspace_routes())
+        .merge(crate::uploads::workspace_routes());
 
     let protected = Router::new()
         .route("/api/logout", post(logout))
@@ -1437,6 +1450,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/oauth/request", get(crate::oauth::request))
         .route("/api/oauth/decision", post(crate::oauth::decision))
         .merge(crate::members::routes())
+        .merge(crate::storage::routes())
         .route(
             "/mcp",
             post(crate::mcp::http)
@@ -1450,6 +1464,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/session", get(session_info))
         .merge(crate::members::public_routes())
+        .merge(crate::uploads::public_routes())
         .merge(crate::oauth::public_routes())
         .merge(protected)
         .fallback(ui)

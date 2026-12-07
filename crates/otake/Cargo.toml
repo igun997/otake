@@ -40,6 +40,9 @@ tracing.workspace = true
 tracing-subscriber = "0.3"
 url = "2"
 uuid.workspace = true
+rusty-s3 = "0.12"
+jiff = "1"
+md-5 = "0.10"
 
 [lints]
 workspace = true

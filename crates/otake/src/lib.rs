@@ -16,5 +16,7 @@ mod requirements;
 mod running;
 mod setup;
 mod state;
+mod storage;
 pub mod update;
+mod uploads;
 mod window;

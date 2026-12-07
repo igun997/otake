@@ -196,6 +196,29 @@ A server can be shared. The app on your own machine needs none of this.
   current one and restored. Up to 100 versions are kept per file. Agents read it with the
   `history` tool.
 
+### Storage and uploads
+
+A server keeps its workspace files in its folders, or also in an S3-compatible bucket:
+Cloudflare R2, MinIO, AWS S3. The admin chooses in Settings, Storage. For R2 the defaults fit:
+the endpoint is `https://<account id>.r2.cloudflarestorage.com`, the region `auto`, with
+path-style addresses; Test connection writes, reads and deletes one small object.
+
+- The folder on the server stays the working copy, so the knowledge engine and the media tools
+  read the same files; the bucket holds the same files under `<prefix>/<workspace id>/`. A
+  change in the workspace goes to the bucket, an object that appears or changes in the bucket
+  comes into the workspace, a deletion on one side follows on the other (a file deleted in the
+  bucket lands in the workspace trash), and when both changed the newer one wins.
+- One file may be up to 300 MB. Uploads do not go in one request: with a bucket the browser
+  and agents send the file straight to it through a temporary address that takes exactly that
+  file; without one the file goes to the server in 8 MB parts and resumes where it stopped. So
+  large files also pass proxies that refuse large requests.
+- For uploads from the browser the bucket must allow them (CORS): Settings, Storage shows the
+  rule and can set it on the bucket. Until then the browser falls back to sending parts
+  through the server.
+- Agents: `request_upload` gives the temporary address and the `curl` command for it,
+  `finish_upload` brings the file into the workspace. See
+  [Storage and Uploads](docs/api.md#storage) for the routes and the sync rules.
+
 ### Speech to text and minutes
 
 ```bash
