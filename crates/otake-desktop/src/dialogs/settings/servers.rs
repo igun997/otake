@@ -1,10 +1,13 @@
 //! Settings: the servers this Otake knows, as `ServersSection.svelte`: the
-//! list, the form that adds one (its URL and token are checked by the server
-//! when added), and removing one with a confirmation.
+//! list, the form that adds one, and removing one with a confirmation. A
+//! server is signed in to with an email and password (the default), or with
+//! an access token.
 
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, App, AsyncApp, Context, Div, Entity, WeakEntity, Window};
+use gpui_kit::{
+    div, px, App, AsyncApp, Context, Div, Entity, Stateful, Subscription, WeakEntity, Window,
+};
 
 use crate::api::{Api, Connection};
 use crate::assets::IconName;
@@ -15,6 +18,13 @@ use crate::ui::{
 };
 use crate::workspace::Workspace;
 
+/// How the form signs in to the new server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Via {
+    Password,
+    Token,
+}
+
 /// The body of the section, without its title: the settings dialog lays
 /// it out among the others.
 pub struct ServersSection {
@@ -22,11 +32,16 @@ pub struct ServersSection {
     admin: bool,
     connections: Vec<Connection>,
     connection_error: String,
+    via: Via,
     url: Entity<InputState>,
+    email: Entity<InputState>,
+    password: Entity<InputState>,
     token: Entity<InputState>,
     name: Entity<InputState>,
     adding: bool,
     add_error: String,
+    /// Enter in any field adds the server.
+    _submits: Vec<Subscription>,
 }
 
 impl ServersSection {
@@ -36,19 +51,41 @@ impl ServersSection {
         cx: &mut Context<Self>,
     ) -> ServersSection {
         let api = workspace.read(cx).api().clone();
-        let url = cx.new(|cx| InputState::new(window, cx).placeholder("https://otake.example"));
-        let token = cx.new(|cx| InputState::new(window, cx).masked(true));
-        let name = cx.new(|cx| InputState::new(window, cx));
+        let url = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("https://otake.example")
+                .submit_on_enter(true)
+        });
+        let email = cx.new(|cx| InputState::new(window, cx).submit_on_enter(true));
+        let password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .submit_on_enter(true)
+        });
+        let token = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .submit_on_enter(true)
+        });
+        let name = cx.new(|cx| InputState::new(window, cx).submit_on_enter(true));
+        let _submits = [&url, &email, &password, &token, &name]
+            .into_iter()
+            .map(|input| submit_on_enter(input, window, cx))
+            .collect();
         let section = ServersSection {
             api,
             admin: false,
             connections: Vec::new(),
             connection_error: String::new(),
+            via: Via::Password,
             url,
+            email,
+            password,
             token,
             name,
             adding: false,
             add_error: String::new(),
+            _submits,
         };
         section.load_admin(cx);
         section.load_connections(cx);
@@ -89,31 +126,70 @@ impl ServersSection {
         .detach();
     }
 
+    /// The form has what its sign-in needs: an address, and an email and
+    /// password, or a token.
+    fn ready(&self, cx: &App) -> bool {
+        if self.url.read(cx).value().trim().is_empty() {
+            return false;
+        }
+        match self.via {
+            Via::Password => {
+                !self.email.read(cx).value().trim().is_empty()
+                    && !self.password.read(cx).value().is_empty()
+            }
+            Via::Token => !self.token.read(cx).value().is_empty(),
+        }
+    }
+
+    fn switch_to(&mut self, via: Via, cx: &mut Context<Self>) {
+        self.via = via;
+        cx.notify();
+    }
+
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = self.url.read(cx).value().trim().to_owned();
-        let token = self.token.read(cx).value().to_string();
-        let name = self.name.read(cx).value().trim().to_owned();
-        if self.adding || url.is_empty() || token.is_empty() {
+        if self.adding || !self.ready(cx) {
             return;
         }
+        let url = self.url.read(cx).value().trim().to_owned();
+        let name = self.name.read(cx).value().trim().to_owned();
+        let name = (!name.is_empty()).then_some(name);
+        let via = self.via;
+        let call = match via {
+            Via::Password => {
+                let email = self.email.read(cx).value().trim().to_owned();
+                let password = self.password.read(cx).value().to_string();
+                self.api
+                    .add_connection_with_password(&url, &email, &password, name.as_deref())
+            }
+            Via::Token => {
+                let token = self.token.read(cx).value().to_string();
+                self.api.add_connection(&url, &token, name.as_deref())
+            }
+        };
         self.adding = true;
         self.add_error.clear();
         cx.notify();
-        let call =
-            self.api
-                .add_connection(&url, &token, (!name.is_empty()).then_some(name.as_str()));
         cx.spawn_in(window, async move |this, cx| {
             let answer = call.await;
             this.update_in(cx, |this, window, cx| {
                 this.adding = false;
+                // The password does not stay in the field after an attempt.
+                this.password
+                    .update(cx, |input, cx| input.set_value("", window, cx));
                 match answer {
                     Ok(_) => {
-                        for input in [&this.url, &this.token, &this.name] {
+                        for input in [&this.url, &this.email, &this.token, &this.name] {
                             input.update(cx, |input, cx| input.set_value("", window, cx));
                         }
                         this.load_connections(cx);
                     }
-                    Err(e) => this.add_error = e.message,
+                    Err(e) => {
+                        this.add_error = if e.status == 401 && via == Via::Password {
+                            "Wrong email or password for that server.".to_owned()
+                        } else {
+                            e.message
+                        };
+                    }
                 }
                 cx.notify();
             })
@@ -156,11 +232,28 @@ impl ServersSection {
     }
 }
 
+/// Enter in `input` adds the server.
+fn submit_on_enter(
+    input: &Entity<InputState>,
+    window: &mut Window,
+    cx: &mut Context<ServersSection>,
+) -> Subscription {
+    cx.subscribe_in(
+        input,
+        window,
+        |this: &mut ServersSection, _: &Entity<InputState>, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.add(window, cx);
+            }
+        },
+    )
+}
+
 impl Render for ServersSection {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
         let mut body = stack().child(field_hint(
-            "Other Otake servers this one can sync workspaces with. The token is stored here and never shown again.",
+            "Other Otake servers this one can sync workspaces with. The sign-in is kept here and never shown again.",
             cx,
         ));
 
@@ -193,16 +286,34 @@ impl Render for ServersSection {
             return body;
         }
 
-        body = body
-            .child(field("Server URL", TextField::new(&self.url), cx))
-            .child(field("Access token", TextField::new(&self.token), cx))
-            .child(field("Name (optional)", TextField::new(&self.name), cx));
+        body = body.child(field("Server URL", TextField::new(&self.url), cx));
+        body = match self.via {
+            Via::Password => body
+                .child(field("Email", TextField::new(&self.email), cx))
+                .child(field("Password", TextField::new(&self.password), cx))
+                .child(field_hint("Admins sign in with a token.", cx))
+                .child(link_button(
+                    "use-token",
+                    "Use an access token",
+                    Via::Token,
+                    &this,
+                    cx,
+                )),
+            Via::Token => body
+                .child(field("Access token", TextField::new(&self.token), cx))
+                .child(link_button(
+                    "use-password",
+                    "Sign in with email and password",
+                    Via::Password,
+                    &this,
+                    cx,
+                )),
+        };
+        body = body.child(field("Name (optional)", TextField::new(&self.name), cx));
         if !self.add_error.is_empty() {
             body = body.child(notice(self.add_error.clone(), Tone::Danger, None, cx));
         }
-        let disabled = self.adding
-            || self.url.read(cx).value().trim().is_empty()
-            || self.token.read(cx).value().is_empty();
+        let disabled = self.adding || !self.ready(cx);
         body.child(
             div().flex().child(
                 Button::new("add-server")
@@ -215,6 +326,31 @@ impl Render for ServersSection {
             ),
         )
     }
+}
+
+/// A text link that switches the sign-in of the form: underlined, as the
+/// web's `.link-btn`.
+fn link_button(
+    id: &'static str,
+    label: &'static str,
+    via: Via,
+    this: &WeakEntity<ServersSection>,
+    cx: &App,
+) -> Stateful<Div> {
+    let palette = cx.palette().clone();
+    let this = this.clone();
+    div()
+        .id(id)
+        .self_start()
+        .cursor_pointer()
+        .text_size(px(13.))
+        .text_color(palette.text)
+        .underline()
+        .text_decoration_color(palette.link_underline)
+        .child(label)
+        .on_click(move |_, _, cx| {
+            this.update(cx, |this, cx| this.switch_to(via, cx)).ok();
+        })
 }
 
 /// One server: its name over its URL, and a remove button for admins.

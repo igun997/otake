@@ -5,19 +5,24 @@
 use std::collections::HashSet;
 
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, relative, AnyWindowHandle, AsyncApp, ClickEvent, Context, Div, Entity, FontWeight,
-    SharedString, Stateful, Subscription, WeakEntity, Window,
+    div, px, relative, AnyElement, AnyWindowHandle, App, AsyncApp, ClickEvent, Context, Div,
+    Entity, FontWeight, SharedString, Stateful, Subscription, WeakEntity, Window,
 };
 
 use crate::actions::ToggleDetails;
-use crate::api::{Backlink, FileMeta, Hit, Kind, Link};
+use crate::api::{Backlink, FileMeta, Hit, Kind, Link, Revision};
 use crate::assets::IconName;
 use crate::paths;
 use crate::theme::{self, ActivePalette as _, Palette};
-use crate::ui::{self, ToastKind};
-use crate::workspace::{Changed, Workspace};
+use crate::times::{format_time, now_ms, relative_time};
+use crate::ui::{self, Button, ToastKind, Tone};
+use crate::workspace::{Changed, Viewing, Workspace};
+
+/// The saved states of a file shown before "Show more".
+const HISTORY_SHOWN: usize = 10;
 
 /// Below this window width the panel lies over the page instead of beside
 /// it (web: `max-width: 1100px`).
@@ -35,11 +40,21 @@ pub struct Details {
     path: Option<String>,
     meta: Option<FileMeta>,
     similar: Vec<Hit>,
+    /// The saved states of the file, newest first; `None` until they come in.
+    revisions: Option<Vec<Revision>>,
+    /// Why the saved states could not be read, when they could not.
+    revisions_error: String,
+    /// Whether every saved state is shown, not only the first ten.
+    revisions_expanded: bool,
+    /// The saved state being opened: its row waits for it.
+    opening: Option<String>,
     /// The sections the user folded.
     folded: HashSet<&'static str>,
     /// Counts the questions asked, so that a late answer to an old one is
     /// not shown.
     asked: u64,
+    /// Counts the questions about the saved states, as `asked` does for the meta.
+    revisions_asked: u64,
     /// The window the panel is in, for the toasts of its late answers.
     window: Option<AnyWindowHandle>,
     _following: Subscription,
@@ -95,10 +110,12 @@ impl Details {
                 |this: &mut Self, _, change: &Changed, cx| match change {
                     Changed::Tabs => this.follow(cx),
                     Changed::Tree => this.refresh(cx),
-                    Changed::File { path, .. } | Changed::Meta { path }
-                        if this.path.as_deref() == Some(path.as_str()) =>
-                    {
+                    Changed::File { path, .. } if this.path.as_deref() == Some(path.as_str()) => {
                         this.refresh(cx);
+                    }
+                    Changed::Meta { path } if this.path.as_deref() == Some(path.as_str()) => {
+                        this.refresh(cx);
+                        this.load_revisions(cx);
                     }
                     Changed::Moved { .. } => this.follow(cx),
                     Changed::Status => this.load_similar(cx),
@@ -110,8 +127,13 @@ impl Details {
             path: None,
             meta: None,
             similar: Vec::new(),
+            revisions: None,
+            revisions_error: String::new(),
+            revisions_expanded: false,
+            opening: None,
             folded: HashSet::new(),
             asked: 0,
+            revisions_asked: 0,
             window: None,
             _following: following,
         };
@@ -133,9 +155,96 @@ impl Details {
         self.path = active;
         self.meta = None;
         self.similar.clear();
+        self.revisions = None;
+        self.revisions_error.clear();
+        self.revisions_expanded = false;
         self.refresh(cx);
         self.load_similar(cx);
+        self.load_revisions(cx);
         cx.notify();
+    }
+
+    /// The saved states of the file on screen, newest first.
+    fn load_revisions(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        self.revisions_asked += 1;
+        let asked = self.revisions_asked;
+        let workspace = self.workspace.read(cx);
+        let call = workspace.api().revisions(workspace.id(), &path);
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let answer = call.await;
+            this.update(cx, |this, cx| {
+                if this.revisions_asked != asked {
+                    return;
+                }
+                match answer {
+                    Ok(list) => {
+                        this.revisions = Some(list);
+                        this.revisions_error.clear();
+                    }
+                    Err(error) => this.revisions_error = error.message,
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens a saved state in the reading view of its note. A state whose text
+    /// is not kept says so.
+    fn open_revision(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        if self.opening.is_some() {
+            return;
+        }
+        self.opening = Some(id.clone());
+        cx.notify();
+        let workspace = self.workspace.read(cx);
+        let call = workspace.api().revision(workspace.id(), &id);
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let answer = call.await;
+            this.update(cx, |this, cx| {
+                this.opening = None;
+                match answer {
+                    Ok(saved) => match saved.content {
+                        Some(content) => {
+                            let viewing = Viewing {
+                                path,
+                                revision: saved.revision,
+                                content,
+                            };
+                            this.workspace.update(cx, |workspace, cx| {
+                                workspace.view_revision(viewing, cx);
+                            });
+                        }
+                        None => this.toast(
+                            ToastKind::Error,
+                            "The text of this version is not kept.".to_owned(),
+                            cx,
+                        ),
+                    },
+                    Err(error) => this.toast(ToastKind::Error, error.message, cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A toast in the window of the panel, when it has one.
+    fn toast(&self, kind: ToastKind, message: String, cx: &mut App) {
+        if let Some(window) = self.window {
+            cx.update_window(window, |_, window, cx| {
+                ui::show_toast(window, cx, kind, message);
+            })
+            .ok();
+        }
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -220,7 +329,7 @@ impl Details {
     fn section(
         &self,
         name: &'static str,
-        count: usize,
+        count: Option<usize>,
         rows: Div,
         palette: &Palette,
         cx: &mut Context<Self>,
@@ -262,12 +371,14 @@ impl Details {
                         palette.text_muted,
                     ))
                     .child(div().flex_1().child(name))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(palette.text_faint)
-                            .child(count.to_string()),
-                    ),
+                    .when_some(count, |head, count| {
+                        head.child(
+                            div()
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(palette.text_faint)
+                                .child(count.to_string()),
+                        )
+                    }),
             )
             .when(open, |section| {
                 section.child(
@@ -317,6 +428,151 @@ fn badge(text: impl Into<SharedString>, palette: &Palette) -> Div {
 
 fn quiet(text: &'static str, palette: &Palette) -> Div {
     div().px_2().text_color(palette.text_muted).child(text)
+}
+
+impl Details {
+    /// The saved states of the file on screen: a row that opens one, with
+    /// its author and its time, and "Show more" past the first ten.
+    fn history_section(&self, palette: &Palette, cx: &mut Context<Self>) -> Div {
+        let mut rows = div();
+        if !self.revisions_error.is_empty() {
+            rows = rows.child(ui::notice(
+                self.revisions_error.clone(),
+                Tone::Danger,
+                None,
+                cx,
+            ));
+        } else {
+            match &self.revisions {
+                None => {
+                    rows = rows.child(
+                        div()
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .text_color(palette.text_muted)
+                            .child(ui::spinner(px(12.), palette.accent))
+                            .child("Loading…"),
+                    );
+                }
+                Some(list) if list.is_empty() => {
+                    rows = rows.child(quiet("No changes recorded.", palette));
+                }
+                Some(list) => {
+                    let shown = if self.revisions_expanded {
+                        list.len()
+                    } else {
+                        HISTORY_SHOWN.min(list.len())
+                    };
+                    for (index, revision) in list.iter().take(shown).enumerate() {
+                        rows = rows.child(self.revision_row(index, revision, palette, cx));
+                    }
+                    if list.len() > HISTORY_SHOWN && !self.revisions_expanded {
+                        let this = cx.entity().downgrade();
+                        rows = rows.child(
+                            div().flex().child(
+                                Button::new("history-more")
+                                    .small()
+                                    .ghost()
+                                    .label("Show more")
+                                    .on_click(move |_, cx| {
+                                        this.update(cx, |this, cx| {
+                                            this.revisions_expanded = true;
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    }),
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        self.section(
+            "History",
+            self.revisions.as_ref().map(Vec::len),
+            rows,
+            palette,
+            cx,
+        )
+    }
+
+    /// One saved state: who made it, what they did, and when. A state whose
+    /// text is kept opens when it is clicked.
+    fn revision_row(
+        &self,
+        index: usize,
+        revision: &Revision,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let who = revision
+            .by
+            .as_ref()
+            .map_or("Outside Otake", |by| by.name.as_str())
+            .to_owned();
+        let when = revision.time;
+        let text = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_shrink_1()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(SharedString::from(who)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .ml(px(4.))
+                    .child(SharedString::from(revision.action.clone())),
+            );
+        let time = div()
+            .id(("revision-when", index))
+            .flex_none()
+            .whitespace_nowrap()
+            .text_size(theme::TEXT_SMALL)
+            .text_color(palette.text_faint)
+            .tooltip(move |window, cx| Tooltip::new(format_time(when)).build(window, cx))
+            .child(relative_time(when, now_ms()));
+
+        if !revision.text {
+            return div()
+                .id(("revision-static", index))
+                .w_full()
+                .min_h(px(28.))
+                .px_2()
+                .py(px(3.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .rounded(theme::RADIUS)
+                .text_size(theme::TEXT_UI)
+                .text_color(palette.text)
+                .tooltip(|window, cx| {
+                    Tooltip::new("The text of this version is not kept").build(window, cx)
+                })
+                .child(text)
+                .child(time)
+                .into_any_element();
+        }
+        let id = revision.id.clone();
+        let opening = self.opening.is_some();
+        item(("revision", index), palette)
+            .when(opening, |row| row.opacity(0.5))
+            .tooltip(|window, cx| Tooltip::new("Open this version").build(window, cx))
+            .child(text)
+            .child(time)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.open_revision(id.clone(), cx);
+            }))
+            .into_any_element()
+    }
 }
 
 impl Render for Details {
@@ -407,7 +663,8 @@ impl Render for Details {
                         })),
                 );
             }
-            frame = frame.child(self.section("Outline", meta.headings.len(), rows, &palette, cx));
+            frame =
+                frame.child(self.section("Outline", Some(meta.headings.len()), rows, &palette, cx));
 
             let links = outgoing(&meta.links);
             let mut rows = div();
@@ -453,7 +710,8 @@ impl Render for Details {
                         )),
                 );
             }
-            frame = frame.child(self.section("Outgoing links", links.len(), rows, &palette, cx));
+            frame =
+                frame.child(self.section("Outgoing links", Some(links.len()), rows, &palette, cx));
         }
 
         let groups = grouped(&meta.backlinks);
@@ -511,7 +769,9 @@ impl Render for Details {
             }
             rows = rows.child(group);
         }
-        frame = frame.child(self.section("Backlinks", meta.backlinks.len(), rows, &palette, cx));
+        frame =
+            frame.child(self.section("Backlinks", Some(meta.backlinks.len()), rows, &palette, cx));
+        frame = frame.child(self.history_section(&palette, cx));
 
         if can_tell_similar {
             let mut rows = div();
@@ -534,7 +794,8 @@ impl Render for Details {
                         ),
                 );
             }
-            frame = frame.child(self.section("Similar", self.similar.len(), rows, &palette, cx));
+            frame =
+                frame.child(self.section("Similar", Some(self.similar.len()), rows, &palette, cx));
         }
         frame
     }

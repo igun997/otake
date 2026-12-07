@@ -2,7 +2,6 @@
 //! the state of a linked workspace, or the form that links an unlinked one.
 //! Follows the link as the workspace reports it (`Changed::Remote`).
 
-use chrono::{DateTime, Local};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     div, px, App, AsyncApp, Context, Div, Entity, FontWeight, Hsla, Subscription, WeakEntity,
@@ -11,6 +10,7 @@ use gpui_kit::{
 
 use crate::api::{Api, Connection, RemoteStatus, RemoteWorkspace};
 use crate::theme::{self, ActivePalette as _, Palette};
+use crate::times::format_time;
 use crate::ui::{
     ask_confirm, close_modal, field_hint, notice, row, rows, setting, show_toast, stack, Button,
     ConfirmPrompt, Select, SelectOption, ToastKind, Tone,
@@ -495,21 +495,6 @@ pub fn last_sync_label(last_sync: Option<i64>) -> String {
         Some(ms) if ms != 0 => format_time(ms),
         _ => "Not yet".to_owned(),
     }
-}
-
-/// A time in milliseconds since the epoch, as `Dec 6, 2026, 7:29 AM` in local
-/// time. Empty for no time (zero).
-pub fn format_time(ms: i64) -> String {
-    if ms == 0 {
-        return String::new();
-    }
-    DateTime::from_timestamp_millis(ms)
-        .map(|at| {
-            at.with_timezone(&Local)
-                .format("%b %-d, %Y, %-I:%M %p")
-                .to_string()
-        })
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

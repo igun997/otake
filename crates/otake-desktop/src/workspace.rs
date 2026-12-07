@@ -6,7 +6,9 @@ use std::collections::HashSet;
 
 use gpui_kit::{App, AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
 
-use crate::api::{Api, ApiError, Entry, Kind, Live, RemoteStatus, Settings, Status, WorkspaceInfo};
+use crate::api::{
+    Api, ApiError, Entry, Kind, Live, RemoteStatus, Revision, Settings, Status, WorkspaceInfo,
+};
 use crate::app::Otake;
 use crate::docs::Docs;
 use crate::paths::{self, TreeRow};
@@ -55,6 +57,14 @@ impl Target {
     }
 }
 
+/// A saved state of a note, open in its reading view in place of the note.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Viewing {
+    pub path: String,
+    pub revision: Revision,
+    pub content: String,
+}
+
 /// Something about the workspace changed. Views that show it look again.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Changed {
@@ -65,10 +75,12 @@ pub enum Changed {
         path: String,
         mtime: i64,
     },
-    /// Backlinks, generated text or minutes of a file changed.
+    /// Backlinks, generated text, minutes or the history of a file changed.
     Meta {
         path: String,
     },
+    /// The revision viewer of a note opened, closed or changed what it marks.
+    Viewer,
     /// Engine, index or media queue state.
     Status,
     /// The link to a server.
@@ -115,6 +127,10 @@ pub struct Workspace {
     pub loaded: bool,
     /// A row the file tree shows, and renames, the next time it draws.
     pub tree_request: Option<TreeRequest>,
+    /// The saved state of a note the reading view shows instead of the note.
+    pub revision: Option<Viewing>,
+    /// Whether the saved state marks what differs from the note.
+    pub show_changes: bool,
 }
 
 impl EventEmitter<Changed> for Workspace {}
@@ -155,6 +171,8 @@ impl Workspace {
             docs: Docs::default(),
             loaded: false,
             tree_request: None,
+            revision: None,
+            show_changes: false,
         };
         workspace.load_settings(cx);
         workspace.load_tree(cx);
@@ -411,8 +429,51 @@ impl Workspace {
 
     fn tabs_changed(&mut self, cx: &mut Context<Self>) {
         self.remember(cx);
+        self.leave_revision(cx);
         cx.emit(Changed::Tabs);
         cx.notify();
+    }
+
+    /// Opens a saved state of a note in its reading view.
+    pub fn view_revision(&mut self, viewing: Viewing, cx: &mut Context<Self>) {
+        self.revision = Some(viewing);
+        self.show_changes = false;
+        cx.emit(Changed::Viewer);
+        cx.notify();
+    }
+
+    /// Shows the note again. Nothing is closed when no saved state is open.
+    pub fn close_revision(&mut self, cx: &mut Context<Self>) {
+        if self.revision.take().is_none() {
+            return;
+        }
+        self.show_changes = false;
+        cx.emit(Changed::Viewer);
+        cx.notify();
+    }
+
+    pub fn toggle_changes(&mut self, cx: &mut Context<Self>) {
+        self.show_changes = !self.show_changes;
+        cx.emit(Changed::Viewer);
+        cx.notify();
+    }
+
+    /// The saved states of a file changed here: the views that list them look again.
+    pub fn history_changed(&mut self, path: &str, cx: &mut Context<Self>) {
+        cx.emit(Changed::Meta {
+            path: path.to_owned(),
+        });
+    }
+
+    /// A saved state stays open only while its note is the active tab.
+    fn leave_revision(&mut self, cx: &mut Context<Self>) {
+        let on_screen = match &self.revision {
+            Some(viewing) => self.active().and_then(Target::path) == Some(viewing.path.as_str()),
+            None => return,
+        };
+        if !on_screen {
+            self.close_revision(cx);
+        }
     }
 
     /// After a new file list: bring back the tabs of the last run once, and

@@ -22,6 +22,10 @@ use super::right;
 /// query at 640 px).
 const COUNT_MIN_W: Pixels = px(640.);
 
+/// The "Edited by" line hides below this width of the bar (web: a container
+/// query at 720 px).
+const EDITED_MIN_W: Pixels = px(720.);
+
 /// A folder above a file: its name, and the path that reveals it.
 #[derive(Debug, PartialEq)]
 pub struct Folder {
@@ -93,6 +97,8 @@ pub struct Header {
     /// view that is not a file: it has no folders, no count and no menu.
     file: Option<(Entity<Workspace>, String)>,
     title: SharedString,
+    /// The latest change to the file, with the exact time as its tooltip.
+    edited: Option<(SharedString, SharedString)>,
     status: Option<SharedString>,
     actions: Vec<AnyElement>,
 }
@@ -108,6 +114,7 @@ impl Header {
         Header {
             file: Some((workspace.clone(), path.to_owned())),
             title: title.into(),
+            edited: None,
             status: None,
             actions: Vec::new(),
         }
@@ -118,9 +125,20 @@ impl Header {
         Header {
             file: None,
             title: title.into(),
+            edited: None,
             status: None,
             actions: Vec::new(),
         }
+    }
+
+    /// The latest change to the file: its text, and the exact time it shows as.
+    pub fn edited(
+        mut self,
+        text: impl Into<SharedString>,
+        exact: impl Into<SharedString>,
+    ) -> Header {
+        self.edited = Some((text.into(), exact.into()));
+        self
     }
 
     /// Quiet text before the buttons: counts, "Saved".
@@ -146,6 +164,7 @@ impl RenderOnce for Header {
         let Header {
             file,
             title,
+            edited,
             status,
             actions,
         } = self;
@@ -173,6 +192,7 @@ impl RenderOnce for Header {
         };
         let bar_w = window.viewport_size().width - beside_sidebar - beside_details;
         let count = count.filter(|_| bar_w > COUNT_MIN_W);
+        let edited = edited.filter(|_| bar_w > EDITED_MIN_W);
 
         let hover = palette.bg_hover;
         let text = palette.text;
@@ -261,6 +281,19 @@ impl RenderOnce for Header {
                         .whitespace_nowrap()
                         .text_size(theme::TEXT_SMALL)
                         .text_color(muted)
+                        .child(text),
+                )
+            })
+            .when_some(edited, |bar, (text, exact)| {
+                bar.child(
+                    div()
+                        .id("edited")
+                        .min_w_0()
+                        .max_w(px(280.))
+                        .truncate()
+                        .text_size(theme::TEXT_SMALL)
+                        .text_color(faint)
+                        .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
                         .child(text),
                 )
             })
