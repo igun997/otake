@@ -108,10 +108,23 @@ otake mcp                                        # stdio, the Otake on this mach
 otake mcp --url https://otake.example --token …  # stdio, bridged to a server
 ```
 
-or point an MCP client at `POST <address>/mcp` with `Authorization: Bearer <token>`. Settings,
-Connect shows the exact configuration. Tools: `list_workspaces`, `search`, `read`, `list`,
-`write_note`, `append_note`, `move`, `delete`, `tags`, `similar`, `daily_note`,
-`create_minutes`, `export_note`, `create_document`, `create_spreadsheet`.
+or point an MCP client at `<address>/mcp`. A client that signs in with OAuth (Claude, ChatGPT,
+Cursor and others) needs only that address when Otake runs as a server: it opens a page of your
+Otake that asks which access to give, read only, read and write, or full. Any other client
+sends `Authorization: Bearer <token>`. Settings, Connect shows the exact configuration.
+
+| An agent can | With |
+|---|---|
+| find and read | `list_workspaces`, `list`, `search`, `read`, `tags`, `similar` |
+| write | `write_note`, `append_note`, `edit_note` (change part of a note), `daily_note`, `move`, `delete` (to the trash) |
+| send files and have them processed | `upload_file`, `process_media` (transcribe or describe now), `create_minutes`, `reindex` |
+| make documents | `export_note`, `create_document`, `create_spreadsheet` |
+| manage | `create_workspace`, `get_settings`, `update_settings` (admin access) |
+
+A read-only token (`otake server token add <name> --role readonly`, or Settings, Tokens) sees
+and can call only the tools that read. To send a recording from your machine to a server, run
+`otake mcp --url … --token …` there and give `upload_file` the file's path: it is sent whatever
+its size.
 
 ### Documents
 

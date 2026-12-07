@@ -759,6 +759,8 @@ fn commit(instance: &mut Instance, choices: &Choices) -> Result<(), String> {
         host: choices.host.clone(),
         port: choices.port,
         root: choices.root.to_string_lossy().into_owned(),
+        // Set by hand; running the setup again keeps it.
+        public_url: std::mem::take(&mut file.server.public_url),
     };
     // The default model is stored as "" so a later change of the default
     // applies to this instance too.

@@ -10,7 +10,8 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::{Extension, Json};
+use base64::Engine as _;
 use otake_core::adapter::SearchMode;
 use otake_core::export::Format;
 use otake_core::kind::Kind;
@@ -21,18 +22,22 @@ use serde_json::{json, Map, Value};
 use tokio::sync::mpsc;
 
 use crate::http::ApiError;
-use crate::state::AppState;
+use crate::instance::Access;
+use crate::state::{AppState, Caller};
 
 const LATEST: &str = "2025-06-18";
 const SUPPORTED: &[&str] = &[LATEST, "2025-03-26", "2024-11-05"];
 const PROTOCOL_HEADER: &str = "mcp-protocol-version";
 const INSTRUCTIONS: &str = "Otake is a knowledge base of Markdown notes and attachments in workspaces \
 on this machine, with links, tags, search by meaning and meeting minutes made from recordings. \
-Every tool except list_workspaces takes a `workspace` argument (an id or a name), which may be left \
-out while exactly one workspace is registered.";
+Every tool except list_workspaces and create_workspace takes a `workspace` argument (an id or a name), \
+which may be left out while exactly one workspace is registered. To change part of a note use edit_note; \
+to add a recording or another file use upload_file, then process_media to have it transcribed or described.";
 
 /// Longest tool result given to the model, in characters.
 const MAX_RESULT_CHARS: usize = 60_000;
+/// Most replacements one edit_note call makes.
+const MAX_EDITS: usize = 50;
 /// Room kept inside that limit for a notice that the result was cut.
 const NOTICE_ROOM: usize = 400;
 
@@ -58,20 +63,38 @@ pub fn tool_summaries() -> Vec<Value> {
         .collect()
 }
 
+/// Who is on the other end of the protocol.
+#[derive(Debug, Clone, Copy)]
+pub struct Who {
+    pub access: Access,
+    /// The MCP process runs on the user's machine (`otake mcp`), so a tool may
+    /// read a file the user names there.
+    pub local: bool,
+}
+
 /// One JSON-RPC message in, its response out (`None` for notifications and for
 /// responses, which this server never waits for).
-pub async fn handle(state: &Arc<AppState>, message: Value) -> Option<Value> {
-    match route(message) {
+pub async fn handle(state: &Arc<AppState>, who: Who, message: Value) -> Option<Value> {
+    match route(message, who) {
         Routed::Answer(answer) => answer,
         Routed::Invoke { id, invocation } => Some(result_response(
             id,
-            tool_result(run(state, invocation).await),
+            tool_result(run(state, who, invocation).await),
         )),
     }
 }
 
 /// `POST /mcp`: Streamable HTTP with plain JSON answers.
-pub async fn http(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
+pub async fn http(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let who = Who {
+        access: caller.access,
+        local: false,
+    };
     // Checked first: a page on another site must not reach the tools by DNS rebinding.
     if !origin_allowed(&headers) {
         return (
@@ -130,7 +153,7 @@ pub async fn http(State(state): State<Arc<AppState>>, headers: HeaderMap, body: 
             }
             let mut answers = Vec::with_capacity(items.len());
             for item in items {
-                if let Some(answer) = handle(&state, item).await {
+                if let Some(answer) = handle(&state, who, item).await {
                     answers.push(answer);
                 }
             }
@@ -140,7 +163,7 @@ pub async fn http(State(state): State<Arc<AppState>>, headers: HeaderMap, body: 
                 Json(Value::Array(answers)).into_response()
             }
         }
-        message => match handle(&state, message).await {
+        message => match handle(&state, who, message).await {
             Some(answer) => Json(answer).into_response(),
             None => StatusCode::ACCEPTED.into_response(),
         },
@@ -159,9 +182,14 @@ pub async fn method_not_allowed() -> Response {
 
 /// `otake mcp` on this machine: newline-delimited JSON-RPC on stdin and stdout.
 pub async fn serve_stdio(state: Arc<AppState>) -> Result<(), String> {
+    // Whoever starts `otake mcp` on this machine already owns its files.
+    let who = Who {
+        access: Access::Admin,
+        local: true,
+    };
     run_stdio(move |message| {
         let state = state.clone();
-        async move { handle(&state, message).await }
+        async move { handle(&state, who, message).await }
     })
     .await
 }
@@ -171,9 +199,11 @@ pub async fn bridge_stdio(url: &str, token: &str) -> Result<(), String> {
     let client = reqwest::Client::builder()
         .build()
         .map_err(|error| format!("cannot start the HTTP client: {error}"))?;
+    let base = url.trim_end_matches('/').to_string();
     let bridge = Arc::new(Bridge {
         client,
-        endpoint: format!("{}/mcp", url.trim_end_matches('/')),
+        endpoint: format!("{base}/mcp"),
+        base,
         authorization: format!("Bearer {token}"),
         version: Mutex::new(None),
     });
@@ -297,6 +327,8 @@ async fn send(tx: &mpsc::Sender<String>, reply: &Value) {
 /// Forwards each message to a running Otake and carries its answer back.
 struct Bridge {
     client: reqwest::Client,
+    /// The server's address, without a trailing slash.
+    base: String,
     endpoint: String,
     authorization: String,
     /// The protocol version the server agreed to, sent on every later request.
@@ -308,6 +340,9 @@ impl Bridge {
         let id = message.get("id").cloned().unwrap_or(Value::Null);
         let is_request = message.get("id").is_some() && message.get("method").is_some();
         let initializing = message.get("method").and_then(Value::as_str) == Some("initialize");
+        if let Some(upload) = LocalUpload::of(&message) {
+            return Some(result_response(id, tool_text(self.upload(upload).await)));
+        }
         match (self.post(&message).await, is_request) {
             (Ok(Some(reply)), true) => {
                 if initializing {
@@ -372,6 +407,51 @@ impl Bridge {
         ))
     }
 
+    /// `upload_file` with `source_path`: the file is on this machine, so it is
+    /// read here and sent to the server's upload route, whatever its size.
+    async fn upload(&self, upload: LocalUpload) -> Result<String, String> {
+        let listed = self
+            .post(&json!({
+                "jsonrpc": "2.0",
+                "id": "otake-bridge",
+                "method": "tools/call",
+                "params": {"name": "list_workspaces", "arguments": {}},
+            }))
+            .await?
+            .unwrap_or(Value::Null);
+        let workspaces = listed["result"]["structuredContent"]["workspaces"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let id = pick_workspace(&workspaces, upload.workspace.as_deref())?;
+        let file = tokio::fs::File::open(&upload.source)
+            .await
+            .map_err(|error| format!("cannot read {}: {error}", upload.source))?;
+        let response = self
+            .client
+            .post(format!("{}/api/w/{id}/upload", self.base))
+            .header("Authorization", self.authorization.as_str())
+            .query(&[
+                ("dir", paths::parent(&upload.path)),
+                ("name", paths::name(&upload.path)),
+            ])
+            .body(reqwest::Body::from(file))
+            .send()
+            .await
+            .map_err(|error| format!("cannot reach {}: {error}", self.base))?;
+        let status = response.status();
+        let body: Value = response.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            return Err(body["message"]
+                .as_str()
+                .map_or_else(|| format!("the server answered {status}"), str::to_owned));
+        }
+        Ok(stored_text(
+            body["path"].as_str().unwrap_or(&upload.path),
+            body["size"].as_u64().unwrap_or(0),
+        ))
+    }
+
     fn remember_version(&self, reply: &Value) {
         let Some(version) = reply["result"]["protocolVersion"].as_str() else {
             return;
@@ -389,6 +469,66 @@ impl Bridge {
     }
 }
 
+/// An `upload_file` call that names a file on the machine `otake mcp` runs on.
+struct LocalUpload {
+    workspace: Option<String>,
+    path: String,
+    source: String,
+}
+
+impl LocalUpload {
+    fn of(message: &Value) -> Option<LocalUpload> {
+        let params = &message["params"];
+        if message["method"] != "tools/call" || params["name"] != "upload_file" {
+            return None;
+        }
+        let args = &params["arguments"];
+        Some(LocalUpload {
+            source: args["source_path"].as_str()?.to_owned(),
+            path: args["path"].as_str()?.to_owned(),
+            workspace: args["workspace"]
+                .as_str()
+                .map(str::trim)
+                .filter(|workspace| !workspace.is_empty())
+                .map(str::to_owned),
+        })
+    }
+}
+
+/// The id of the workspace `wanted` names among those the server listed: an
+/// id, a name, or nothing while there is exactly one.
+fn pick_workspace(workspaces: &[Value], wanted: Option<&str>) -> Result<String, String> {
+    let id = |workspace: &Value| workspace["id"].as_str().unwrap_or_default().to_owned();
+    let Some(wanted) = wanted else {
+        return match workspaces {
+            [only] => Ok(id(only)),
+            [] => Err("no workspace is registered on the server".to_owned()),
+            _ => Err("several workspaces exist: name one with `workspace`".to_owned()),
+        };
+    };
+    if let Some(found) = workspaces.iter().find(|w| w["id"] == wanted) {
+        return Ok(id(found));
+    }
+    let mut named = workspaces.iter().filter(|w| {
+        w["name"]
+            .as_str()
+            .is_some_and(|name| name.to_lowercase() == wanted.to_lowercase())
+    });
+    match (named.next(), named.next()) {
+        (Some(found), None) => Ok(id(found)),
+        (Some(_), Some(_)) => Err(format!(
+            "several workspaces are named {wanted}: use the id from list_workspaces"
+        )),
+        (None, _) => Err(format!(
+            "no workspace {wanted}: list_workspaces shows the ones there are"
+        )),
+    }
+}
+
+fn stored_text(path: &str, size: u64) -> String {
+    format!("Stored {path} ({size} bytes).")
+}
+
 // ----- protocol ---------------------------------------------------------
 
 /// What a message needs: an answer that does not touch a workspace, or a tool
@@ -398,7 +538,7 @@ enum Routed {
     Invoke { id: Value, invocation: Invocation },
 }
 
-fn route(message: Value) -> Routed {
+fn route(message: Value, who: Who) -> Routed {
     let Some(object) = message.as_object() else {
         return Routed::Answer(Some(error_response(
             Value::Null,
@@ -468,9 +608,9 @@ fn route(message: Value) -> Routed {
         "ping" => Routed::Answer(Some(result_response(reply_id, json!({})))),
         "tools/list" => Routed::Answer(Some(result_response(
             reply_id,
-            json!({"tools": tool_catalogue()}),
+            json!({"tools": tool_catalogue(who.access)}),
         ))),
-        "tools/call" => tool_call(reply_id, params),
+        "tools/call" => tool_call(reply_id, params, who.access),
         other => Routed::Answer(Some(error_response(
             reply_id,
             METHOD_NOT_FOUND,
@@ -501,7 +641,7 @@ fn negotiate(requested: &str) -> &'static str {
         .unwrap_or(LATEST)
 }
 
-fn tool_call(id: Value, params: &Map<String, Value>) -> Routed {
+fn tool_call(id: Value, params: &Map<String, Value>, access: Access) -> Routed {
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return Routed::Answer(Some(error_response(id, INVALID_PARAMS, "name is required")));
     };
@@ -517,10 +657,32 @@ fn tool_call(id: Value, params: &Map<String, Value>) -> Routed {
             )));
         }
     };
+    let needed = tools()
+        .iter()
+        .find(|tool| tool.name == name)
+        .map_or(Access::Read, ToolDef::needs);
+    if access < needed {
+        // A result the model can read and act on, as any failed tool.
+        let message = if needed == Access::Admin {
+            format!("{name} needs admin access: use an admin token, or connect again and choose Full access.")
+        } else {
+            format!("This connection is read-only and {name} changes data: use a token or a connection that may write.")
+        };
+        return Routed::Answer(Some(result_response(id, tool_text(Err(message)))));
+    }
     match parse_call(name, args) {
         Ok(invocation) => Routed::Invoke { id, invocation },
         Err(message) => Routed::Answer(Some(error_response(id, INVALID_PARAMS, &message))),
     }
+}
+
+/// A tool result that is one line of text.
+fn tool_text(outcome: Result<String, String>) -> Value {
+    let (text, failed) = match outcome {
+        Ok(text) => (text, false),
+        Err(text) => (text, true),
+    };
+    json!({"content": [{"type": "text", "text": text}], "isError": failed})
 }
 
 fn result_response(id: Value, result: Value) -> Value {
@@ -591,6 +753,12 @@ const REPLACE: Hints = Hints {
     read_only: false,
     destructive: true,
     idempotent: true,
+};
+/// Rewrites part of a note; a repeat no longer finds the text it replaced.
+const EDIT: Hints = Hints {
+    read_only: false,
+    destructive: true,
+    idempotent: false,
 };
 /// Moves a file to the trash; a repeat finds nothing to move.
 const REMOVE: Hints = Hints {
@@ -685,6 +853,17 @@ fn tools() -> Vec<ToolDef> {
             hints: APPEND,
         },
         ToolDef {
+            name: "edit_note",
+            title: "Edit note",
+            description: "Change parts of a note without sending all of it. Each edit replaces `old_text` with `new_text`; `old_text` must match the note exactly (spaces and line breaks included) and exactly once, unless `replace_all` is true. The edits apply in order, and if one does not match nothing is written. Read the note first.",
+            input: schema(
+                true,
+                vec![("path", text(PATH)), ("edits", edits_property())],
+                &["path", "edits"],
+            ),
+            hints: EDIT,
+        },
+        ToolDef {
             name: "move",
             title: "Move",
             description: "Rename or move a note or folder. Links in other notes that point at it are rewritten. Fails when the new path exists.",
@@ -704,6 +883,39 @@ fn tools() -> Vec<ToolDef> {
             description: "Move a note, folder or attachment to the workspace trash. Nothing is erased.",
             input: schema(true, vec![("path", text(PATH))], &["path"]),
             hints: REMOVE,
+        },
+        ToolDef {
+            name: "upload_file",
+            title: "Upload file",
+            description: "Put a file into a workspace: an image, a recording, a PDF, any attachment. Give its bytes as `content_base64` (up to about 40 MB), or, when Otake's MCP process runs on the machine that has the file (`otake mcp`), where it is there as `source_path` (any size). A name that is taken gets a number; the answer gives the path written. Audio, video and images are transcribed or described by themselves when their kind is set to advanced in the settings, or on request with process_media.",
+            input: schema(
+                true,
+                vec![
+                    ("path", text("Where the file goes inside the workspace, with its name, e.g. \"recordings/standup.mp3\". Folders are created.")),
+                    ("content_base64", text("The file's bytes in standard base64. Give this or `source_path`.")),
+                    ("source_path", text("Absolute path of the file on the machine that runs `otake mcp`. Give this or `content_base64`.")),
+                ],
+                &["path"],
+            ),
+            hints: APPEND,
+        },
+        ToolDef {
+            name: "process_media",
+            title: "Process media",
+            description: "Send one image, audio or video file to the models now, whatever the workspace's media mode: a recording is transcribed (its speakers told apart when that is on), an image or a video described. The file is queued and worked on in the background, which takes from seconds to many minutes; `read` it later for the result and its status.",
+            input: schema(true, vec![("path", text("Path of the image, audio or video file."))], &["path"]),
+            hints: APPEND,
+        },
+        ToolDef {
+            name: "reindex",
+            title: "Reindex",
+            description: "Send the workspace to the knowledge engine again: only what failed or changed, or with full: true everything from scratch, which is slow on a large workspace. Use it when search misses notes that exist.",
+            input: schema(
+                true,
+                vec![("full", flag("Empty the engine's store for this workspace and send everything again."))],
+                &[],
+            ),
+            hints: CREATE_ONCE,
         },
         ToolDef {
             name: "tags",
@@ -797,7 +1009,61 @@ fn tools() -> Vec<ToolDef> {
             ),
             hints: REPLACE,
         },
+        ToolDef {
+            name: "create_workspace",
+            title: "Create workspace",
+            description: "Create a workspace: a new folder for notes, registered and opened, with a welcome note. A server keeps it in its root folder; the app on a desktop needs `parent`, the folder to create it in. The answer gives its id and folder.",
+            input: schema(
+                false,
+                vec![
+                    ("name", text("The workspace's name, which is also its folder's name.")),
+                    ("parent", text("Absolute path of the folder to create it in. Needed by the app on a desktop, ignored by a server.")),
+                ],
+                &["name"],
+            ),
+            hints: APPEND,
+        },
+        ToolDef {
+            name: "get_settings",
+            title: "Get settings",
+            description: "Show a workspace's settings: knowledge engine, chat model, speech to text, media modes, folders. Secrets are never shown, only whether they are set. Needs admin access.",
+            input: schema(true, Vec::new(), &[]),
+            hints: READ_ONLY,
+        },
+        ToolDef {
+            name: "update_settings",
+            title: "Update settings",
+            description: "Change a workspace's settings. `settings` holds only what changes, in the shape get_settings shows, e.g. {\"media\": {\"audio\": \"advanced\"}}; everything else stays as it is. A secret (an api_key) is set by giving it and cleared with an empty string. Setting a media kind to advanced sends every such file of the workspace that has no result yet to the models, which can cost model usage. Needs admin access.",
+            input: schema(
+                true,
+                vec![(
+                    "settings",
+                    json!({"type": "object", "description": "The settings to change, nested as get_settings shows them."}),
+                )],
+                &["settings"],
+            ),
+            hints: REPLACE,
+        },
     ]
+}
+
+fn edits_property() -> Value {
+    json!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": MAX_EDITS,
+        "description": "The replacements, applied in order.",
+        "items": {
+            "type": "object",
+            "properties": {
+                "old_text": {"type": "string", "minLength": 1, "description": "Text in the note, copied exactly."},
+                "new_text": {"type": "string", "description": "What replaces it. Empty removes the text."},
+                "replace_all": {"type": "boolean", "default": false, "description": "Replace every occurrence instead of requiring exactly one."},
+            },
+            "required": ["old_text", "new_text"],
+            "additionalProperties": false,
+        },
+    })
 }
 
 fn format_property(formats: &[&str]) -> Value {
@@ -837,11 +1103,27 @@ fn sheets_property() -> Value {
     })
 }
 
-fn tool_catalogue() -> Value {
-    Value::Array(tools().iter().map(ToolDef::to_json).collect())
+/// The tools a caller with this access may use.
+fn tool_catalogue(access: Access) -> Value {
+    Value::Array(
+        tools()
+            .iter()
+            .filter(|tool| tool.needs() <= access)
+            .map(ToolDef::to_json)
+            .collect(),
+    )
 }
 
 impl ToolDef {
+    /// The least access that may call the tool.
+    fn needs(&self) -> Access {
+        match self.name {
+            "get_settings" | "update_settings" => Access::Admin,
+            _ if self.hints.read_only => Access::Read,
+            _ => Access::Write,
+        }
+    }
+
     fn to_json(&self) -> Value {
         json!({
             "name": self.name,
@@ -903,16 +1185,35 @@ struct Invocation {
 
 enum Call {
     Workspaces,
+    CreateWorkspace {
+        name: String,
+        parent: Option<String>,
+    },
     Session(Action),
 }
 
 impl Call {
     fn hint(&self) -> &'static str {
         match self {
-            Call::Workspaces => "Narrow the request.",
+            Call::Workspaces | Call::CreateWorkspace { .. } => "Narrow the request.",
             Call::Session(action) => action.hint(),
         }
     }
+}
+
+/// One replacement of `edit_note`.
+#[derive(Debug, PartialEq)]
+struct Edit {
+    old: String,
+    new: String,
+    all: bool,
+}
+
+/// Where the bytes of `upload_file` come from.
+enum Source {
+    Base64(String),
+    /// A file on the machine the MCP process runs on.
+    Local(String),
 }
 
 /// A tool that works inside one workspace.
@@ -936,6 +1237,24 @@ enum Action {
     AppendNote {
         path: String,
         content: String,
+    },
+    EditNote {
+        path: String,
+        edits: Vec<Edit>,
+    },
+    UploadFile {
+        path: String,
+        source: Source,
+    },
+    ProcessMedia {
+        path: String,
+    },
+    Reindex {
+        full: bool,
+    },
+    GetSettings,
+    UpdateSettings {
+        settings: Value,
     },
     Move {
         from: String,
@@ -1030,6 +1349,41 @@ fn parse_call(name: &str, args: &Map<String, Value>) -> Result<Invocation, Strin
             path: required_text(args, "path")?,
             content: required_text(args, "content")?,
         }),
+        "edit_note" => in_workspace(Action::EditNote {
+            path: required_text(args, "path")?,
+            edits: edits_arg(args)?,
+        }),
+        "upload_file" => in_workspace(Action::UploadFile {
+            path: required_text(args, "path")?,
+            source: match (
+                text_arg(args, "content_base64")?,
+                text_arg(args, "source_path")?,
+            ) {
+                (Some(data), None) => Source::Base64(data),
+                (None, Some(path)) => Source::Local(path),
+                _ => {
+                    return Err("give exactly one of `content_base64` and `source_path`".to_string())
+                }
+            },
+        }),
+        "process_media" => in_workspace(Action::ProcessMedia {
+            path: required_text(args, "path")?,
+        }),
+        "reindex" => in_workspace(Action::Reindex {
+            full: flag_arg(args, "full")?,
+        }),
+        "get_settings" => in_workspace(Action::GetSettings),
+        "update_settings" => in_workspace(Action::UpdateSettings {
+            settings: match args.get("settings") {
+                Some(settings @ Value::Object(_)) => settings.clone(),
+                Some(_) => return Err("`settings` must be an object".to_string()),
+                None => return Err("`settings` is required".to_string()),
+            },
+        }),
+        "create_workspace" => Ok(Call::CreateWorkspace {
+            name: required_text(args, "name")?,
+            parent: text_arg(args, "parent")?,
+        }),
         "move" => in_workspace(Action::Move {
             from: required_text(args, "from")?,
             to: required_text(args, "to")?,
@@ -1091,6 +1445,47 @@ fn text_arg(args: &Map<String, Value>, key: &str) -> Result<Option<String>, Stri
 
 fn required_text(args: &Map<String, Value>, key: &str) -> Result<String, String> {
     text_arg(args, key)?.ok_or_else(|| format!("`{key}` is required"))
+}
+
+/// The `edits` argument of edit_note, checked as its schema says.
+fn edits_arg(args: &Map<String, Value>) -> Result<Vec<Edit>, String> {
+    let items = match args.get("edits") {
+        Some(Value::Array(items)) => items,
+        Some(_) => return Err("`edits` must be an array of edits".to_string()),
+        None => return Err("`edits` is required".to_string()),
+    };
+    if items.is_empty() || items.len() > MAX_EDITS {
+        return Err(format!("`edits` holds 1 to {MAX_EDITS} edits"));
+    }
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let at = index + 1;
+            let item = item
+                .as_object()
+                .ok_or_else(|| format!("edit {at} must be an object"))?;
+            if let Some(key) = item
+                .keys()
+                .find(|key| !matches!(key.as_str(), "old_text" | "new_text" | "replace_all"))
+            {
+                return Err(format!("edit {at} has no field `{key}`"));
+            }
+            let old = required_text(item, "old_text").map_err(|e| format!("edit {at}: {e}"))?;
+            let new = required_text(item, "new_text").map_err(|e| format!("edit {at}: {e}"))?;
+            if old.is_empty() {
+                return Err(format!("edit {at}: `old_text` is empty"));
+            }
+            if old == new {
+                return Err(format!("edit {at}: `new_text` is the same as `old_text`"));
+            }
+            Ok(Edit {
+                old,
+                new,
+                all: flag_arg(item, "replace_all").map_err(|e| format!("edit {at}: {e}"))?,
+            })
+        })
+        .collect()
 }
 
 fn flag_arg(args: &Map<String, Value>, key: &str) -> Result<bool, String> {
@@ -1169,14 +1564,26 @@ impl Output {
     }
 }
 
-async fn run(state: &Arc<AppState>, invocation: Invocation) -> Result<Output, ApiError> {
+async fn run(state: &Arc<AppState>, who: Who, invocation: Invocation) -> Result<Output, ApiError> {
     let hint = invocation.call.hint();
     let Invocation { workspace, call } = invocation;
     let mut output = match call {
         Call::Workspaces => list_workspaces(state).await,
+        Call::CreateWorkspace { name, parent } => {
+            let created = state
+                .create_workspace(&name, parent.as_deref(), true)
+                .await?;
+            Output::with(
+                format!(
+                    "Created the workspace {} (id {}) in {}.",
+                    created.name, created.id, created.path
+                ),
+                to_json(&created),
+            )
+        }
         Call::Session(action) => {
             let session = state.resolve(workspace.as_deref()).await?;
-            session_tool(&session, action).await?
+            session_tool(&session, who, action).await?
         }
     };
     output.text = fit(output.text, hint);
@@ -1208,8 +1615,33 @@ async fn list_workspaces(state: &AppState) -> Output {
     Output::with(text, json!({"workspaces": to_json(&workspaces)}))
 }
 
-async fn session_tool(session: &Session, action: Action) -> Result<Output, ApiError> {
+async fn session_tool(session: &Session, who: Who, action: Action) -> Result<Output, ApiError> {
     Ok(match action {
+        Action::EditNote { path, edits } => edit_note(session, &checked(&path)?, &edits).await?,
+        Action::UploadFile { path, source } => {
+            upload_file(session, &checked(&path)?, source, who.local).await?
+        }
+        Action::ProcessMedia { path } => {
+            let path = checked(&path)?;
+            session.process_media(&path)?;
+            Output::text(format!(
+                "Queued {path} for the models. Read it later for the result and its status."
+            ))
+        }
+        Action::Reindex { full } => {
+            session.reindex(full).await?;
+            Output::text(if full {
+                "Emptied the engine's store for this workspace; everything is being sent again."
+            } else {
+                "What failed or changed is being sent to the engine again."
+            })
+        }
+        Action::GetSettings => settings_output("Settings", session.settings_view()),
+        Action::UpdateSettings { settings } => {
+            let mut next = session.settings_view();
+            merge(&mut next, settings);
+            settings_output("Settings now", session.update_settings(next).await?)
+        }
         Action::Search { query, mode, limit } => search(session, &query, mode, limit).await?,
         Action::Read { path } => read(session, &checked(&path)?)?,
         Action::List { folder } => list(session, &folder_arg(&folder)?)?,
@@ -1528,6 +1960,118 @@ async fn append_note(session: &Session, path: &str, addition: &str) -> Result<Ou
     Ok(Output::text(format!("Appended to {path}.")))
 }
 
+async fn edit_note(session: &Session, path: &str, edits: &[Edit]) -> Result<Output, ApiError> {
+    let doc = session.read_note(path)?;
+    let (content, replaced) = apply_edits(&doc.content, edits)
+        .map_err(|problem| ApiError::invalid(format!("{path} was not changed: {problem}")))?;
+    // Based on the read's mtime, so an edit made in between is refused, not lost.
+    session.write_note(path, &content, Some(doc.mtime)).await?;
+    Ok(Output::text(format!(
+        "Edited {path}: {replaced} replacement(s)."
+    )))
+}
+
+/// `content` after every edit in turn, and how many replacements that took.
+/// One edit that does not apply fails them all.
+fn apply_edits(content: &str, edits: &[Edit]) -> Result<(String, usize), String> {
+    let mut content = content.to_string();
+    let mut replaced = 0;
+    for (index, edit) in edits.iter().enumerate() {
+        let at = index + 1;
+        match content.matches(edit.old.as_str()).count() {
+            0 => {
+                return Err(format!(
+                    "edit {at}: `old_text` is not in the note. It must match exactly, spaces and line breaks included: read the note again"
+                ))
+            }
+            1 => content = content.replacen(edit.old.as_str(), &edit.new, 1),
+            many if edit.all => {
+                content = content.replace(edit.old.as_str(), &edit.new);
+                replaced += many - 1;
+            }
+            many => {
+                return Err(format!(
+                    "edit {at}: `old_text` occurs {many} times. Add surrounding text until it is unique, or pass replace_all: true"
+                ))
+            }
+        }
+        replaced += 1;
+    }
+    Ok((content, replaced))
+}
+
+async fn upload_file(
+    session: &Session,
+    path: &str,
+    source: Source,
+    local: bool,
+) -> Result<Output, ApiError> {
+    let tmp = session.workspace().temp_path()?;
+    let written = match source {
+        Source::Base64(data) => {
+            let compact: String = data.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+            match base64::engine::general_purpose::STANDARD.decode(compact) {
+                Ok(bytes) => tokio::fs::write(&tmp, bytes).await.map_err(Error::from),
+                Err(error) => Err(Error::invalid(format!(
+                    "`content_base64` is not standard base64: {error}"
+                ))),
+            }
+        }
+        Source::Local(_) if !local => Err(Error::invalid(
+            "`source_path` is read by `otake mcp` on the machine that has the file. This connection goes straight to a server: give `content_base64`, or connect through `otake mcp --url`",
+        )),
+        Source::Local(from) => {
+            let from = std::path::Path::new(&from);
+            if from.is_absolute() && from.is_file() {
+                tokio::fs::copy(from, &tmp)
+                    .await
+                    .map(|_| ())
+                    .map_err(Error::from)
+            } else {
+                Err(Error::invalid(format!(
+                    "{} is not an absolute path of a file on this machine",
+                    from.display()
+                )))
+            }
+        }
+    };
+    let stored = match written {
+        Ok(()) => {
+            session
+                .import_file(&tmp, Some(paths::parent(path)), paths::name(path))
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    match stored {
+        Ok(entry) => Ok(Output::with(
+            stored_text(&entry.path, entry.size),
+            to_json(&entry),
+        )),
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            Err(error.into())
+        }
+    }
+}
+
+fn settings_output(title: &str, view: Value) -> Output {
+    let shown = serde_json::to_string_pretty(&view).unwrap_or_default();
+    Output::with(format!("{title}:\n{shown}"), view)
+}
+
+/// `patch` laid over `base`: objects are merged key by key, anything else replaces.
+fn merge(base: &mut Value, patch: Value) {
+    match (base, patch) {
+        (Value::Object(base), Value::Object(patch)) => {
+            for (key, value) in patch {
+                merge(base.entry(key).or_insert(Value::Null), value);
+            }
+        }
+        (base, patch) => *base = patch,
+    }
+}
+
 /// Old content, one blank line, then the addition; the result ends with one newline.
 fn join_append(old: &str, addition: &str) -> String {
     let base = old.trim_end();
@@ -1692,8 +2236,25 @@ fn to_json<T: Serialize + ?Sized>(value: &T) -> Value {
 mod tests {
     use super::*;
 
+    const OWNER: Who = Who {
+        access: Access::Admin,
+        local: true,
+    };
+    const REMOTE: Who = Who {
+        access: Access::Write,
+        local: false,
+    };
+    const READER: Who = Who {
+        access: Access::Read,
+        local: false,
+    };
+
     fn answer(message: Value) -> Option<Value> {
-        match route(message) {
+        answer_to(OWNER, message)
+    }
+
+    fn answer_to(who: Who, message: Value) -> Option<Value> {
+        match route(message, who) {
             Routed::Answer(answer) => answer,
             Routed::Invoke { .. } => panic!("expected an answer without a tool call"),
         }
@@ -1748,7 +2309,7 @@ mod tests {
         let reply =
             answer(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).expect("a reply");
         let tools = reply["result"]["tools"].as_array().expect("a tools array");
-        assert_eq!(tools.len(), 15);
+        assert_eq!(tools.len(), 22);
         for tool in tools {
             assert!(tool["name"].as_str().is_some_and(|name| !name.is_empty()));
             assert!(tool["title"].is_string());
@@ -1840,10 +2401,13 @@ mod tests {
 
     #[test]
     fn valid_tool_call_is_parsed_and_an_empty_workspace_means_the_default() {
-        match route(call(
-            "search",
-            json!({"workspace": "  ", "query": "plan", "mode": "fts", "limit": 5}),
-        )) {
+        match route(
+            call(
+                "search",
+                json!({"workspace": "  ", "query": "plan", "mode": "fts", "limit": 5}),
+            ),
+            OWNER,
+        ) {
             Routed::Invoke { id, invocation } => {
                 assert_eq!(id, json!(9));
                 assert!(invocation.workspace.is_none());
@@ -1888,6 +2452,7 @@ mod tests {
 
         let exported = handle(
             &state,
+            OWNER,
             call("export_note", json!({"path": "Plan.md", "format": "xlsx"})),
         )
         .await
@@ -1898,6 +2463,7 @@ mod tests {
 
         let pdf = handle(
             &state,
+            OWNER,
             call(
                 "export_note",
                 json!({"path": "Plan.md", "format": "pdf", "destination": "Exports/Plan"}),
@@ -1912,6 +2478,7 @@ mod tests {
 
         let refused = handle(
             &state,
+            OWNER,
             call(
                 "export_note",
                 json!({"path": "Plan.md", "format": "pdf", "destination": "Exports/Plan.pdf"}),
@@ -1927,6 +2494,7 @@ mod tests {
 
         let document = handle(
             &state,
+            OWNER,
             call("create_document", json!({"path": "Reports/Plan.docx", "format": "docx", "markdown": "# Plan\n\nHello.\n"})),
         )
         .await
@@ -1936,6 +2504,7 @@ mod tests {
 
         let sheet = handle(
             &state,
+            OWNER,
             call(
                 "create_spreadsheet",
                 json!({"path": "Budget.xlsx", "sheets": [{"name": "Items", "rows": [["Item"], [1], ["=SUM(A2:A2)"]]}]}),
@@ -1945,6 +2514,284 @@ mod tests {
         .expect("a reply");
         assert_eq!(sheet["result"]["isError"], false, "{sheet}");
         assert!(workspace.join("Budget.xlsx").is_file());
+    }
+
+    #[test]
+    fn a_caller_sees_and_uses_only_what_its_access_allows() {
+        let names = |who: Who| -> Vec<String> {
+            let reply = answer_to(
+                who,
+                json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+            )
+            .expect("a reply");
+            reply["result"]["tools"]
+                .as_array()
+                .expect("tools")
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap_or_default().to_owned())
+                .collect()
+        };
+        let reader = names(READER);
+        assert!(reader.contains(&"search".to_owned()) && reader.contains(&"read".to_owned()));
+        for hidden in [
+            "write_note",
+            "edit_note",
+            "delete",
+            "upload_file",
+            "get_settings",
+        ] {
+            assert!(!reader.contains(&hidden.to_owned()), "{hidden}");
+        }
+        let writer = names(REMOTE);
+        assert!(writer.contains(&"edit_note".to_owned()));
+        assert!(writer.contains(&"create_workspace".to_owned()));
+        assert!(!writer.contains(&"update_settings".to_owned()));
+        assert_eq!(names(OWNER).len(), 22);
+
+        // Calling what is hidden is refused in words the model can act on.
+        let refused = answer_to(
+            READER,
+            call("write_note", json!({"path": "A.md", "content": "x"})),
+        )
+        .expect("a reply");
+        assert_eq!(refused["result"]["isError"], true);
+        assert!(refused["result"]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("read-only")));
+        let settings = answer_to(REMOTE, call("get_settings", json!({}))).expect("a reply");
+        assert_eq!(settings["result"]["isError"], true);
+        assert!(settings["result"]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("admin")));
+    }
+
+    fn edit(old: &str, new: &str, all: bool) -> Edit {
+        Edit {
+            old: old.into(),
+            new: new.into(),
+            all,
+        }
+    }
+
+    #[test]
+    fn edits_apply_in_order_and_all_or_nothing() {
+        let note = "# Plan\n\n- [ ] ship\n- [ ] ship\nOwner: A\n";
+        assert_eq!(
+            apply_edits(note, &[edit("Owner: A", "Owner: B", false)]),
+            Ok(("# Plan\n\n- [ ] ship\n- [ ] ship\nOwner: B\n".to_owned(), 1))
+        );
+        // The second edit sees what the first one wrote.
+        assert_eq!(
+            apply_edits("a b", &[edit("a", "c", false), edit("c b", "done", false)]),
+            Ok(("done".to_owned(), 2))
+        );
+        assert_eq!(
+            apply_edits(note, &[edit("- [ ] ship", "- [x] ship", true)]),
+            Ok(("# Plan\n\n- [x] ship\n- [x] ship\nOwner: A\n".to_owned(), 2))
+        );
+        let twice = apply_edits(note, &[edit("- [ ] ship", "- [x] ship", false)]).unwrap_err();
+        assert!(twice.contains("occurs 2 times"), "{twice}");
+        let missing = apply_edits(
+            note,
+            &[
+                edit("Owner: A", "Owner: B", false),
+                edit("nope", "x", false),
+            ],
+        )
+        .unwrap_err();
+        assert!(missing.starts_with("edit 2"), "{missing}");
+    }
+
+    #[test]
+    fn bad_edit_lists_are_invalid_params() {
+        for arguments in [
+            json!({"path": "A.md"}),
+            json!({"path": "A.md", "edits": []}),
+            json!({"path": "A.md", "edits": [{"old_text": "a"}]}),
+            json!({"path": "A.md", "edits": [{"old_text": "", "new_text": "b"}]}),
+            json!({"path": "A.md", "edits": [{"old_text": "a", "new_text": "a"}]}),
+            json!({"path": "A.md", "edits": [{"old_text": "a", "new_text": "b", "all": true}]}),
+        ] {
+            let reply = answer(call("edit_note", arguments.clone()));
+            assert_eq!(error_of(reply).1, -32602, "{arguments}");
+        }
+        let both = answer(call(
+            "upload_file",
+            json!({"path": "a.png", "content_base64": "eA==", "source_path": "/tmp/a.png"}),
+        ));
+        assert_eq!(error_of(both).1, -32602);
+        let neither = answer(call("upload_file", json!({"path": "a.png"})));
+        assert_eq!(error_of(neither).1, -32602);
+    }
+
+    #[test]
+    fn a_settings_patch_changes_only_what_it_names() {
+        let mut settings =
+            json!({"media": {"audio": "reference", "video": "reference"}, "llm": {"model": "m"}});
+        merge(
+            &mut settings,
+            json!({"media": {"audio": "advanced"}, "extra": 1}),
+        );
+        assert_eq!(
+            settings,
+            json!({"media": {"audio": "advanced", "video": "reference"}, "llm": {"model": "m"}, "extra": 1})
+        );
+    }
+
+    #[test]
+    fn the_bridge_picks_the_workspace_the_server_would() {
+        let list = [
+            json!({"id": "a1", "name": "Notes"}),
+            json!({"id": "b2", "name": "Work"}),
+        ];
+        assert_eq!(pick_workspace(&list, Some("b2")), Ok("b2".to_owned()));
+        assert_eq!(pick_workspace(&list, Some("notes")), Ok("a1".to_owned()));
+        assert!(pick_workspace(&list, None).is_err());
+        assert!(pick_workspace(&list, Some("Other")).is_err());
+        assert_eq!(pick_workspace(&list[..1], None), Ok("a1".to_owned()));
+        assert!(pick_workspace(&[], None).is_err());
+    }
+
+    #[tokio::test]
+    async fn agents_edit_upload_configure_and_create() {
+        let root = tempfile::tempdir().expect("a folder");
+        let (state, id, _) = crate::state::testing::served(root.path()).await;
+        let session = state.session(&id).await.expect("the session");
+        session
+            .create_note("Plan.md", "# Plan\n\nOwner: A\n")
+            .await
+            .expect("a note");
+        let workspace = root.path().join("Notes");
+        let text_of = |reply: &Value| {
+            reply["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        };
+
+        let edited = handle(
+            &state,
+            OWNER,
+            call(
+                "edit_note",
+                json!({"path": "Plan.md", "edits": [{"old_text": "Owner: A", "new_text": "Owner: B"}]}),
+            ),
+        )
+        .await
+        .expect("a reply");
+        assert_eq!(edited["result"]["isError"], false, "{edited}");
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("Plan.md")).expect("the note"),
+            "# Plan\n\nOwner: B\n"
+        );
+        let stale = handle(
+            &state,
+            OWNER,
+            call(
+                "edit_note",
+                json!({"path": "Plan.md", "edits": [{"old_text": "Owner: A", "new_text": "Owner: C"}]}),
+            ),
+        )
+        .await
+        .expect("a reply");
+        assert_eq!(stale["result"]["isError"], true);
+        assert!(text_of(&stale).contains("was not changed"), "{stale}");
+
+        // "aGVsbG8=" is "hello"; the second upload of the name gets a number.
+        let upload = |who: Who, arguments: Value| {
+            let state = state.clone();
+            async move {
+                handle(&state, who, call("upload_file", arguments))
+                    .await
+                    .expect("a reply")
+            }
+        };
+        let stored = upload(
+            REMOTE,
+            json!({"path": "files/a.txt", "content_base64": "aGVs\nbG8="}),
+        )
+        .await;
+        assert_eq!(stored["result"]["isError"], false, "{stored}");
+        assert_eq!(stored["result"]["structuredContent"]["path"], "files/a.txt");
+        assert_eq!(
+            std::fs::read(workspace.join("files/a.txt")).expect("the file"),
+            b"hello"
+        );
+        let again = upload(
+            REMOTE,
+            json!({"path": "files/a.txt", "content_base64": "aGVsbG8="}),
+        )
+        .await;
+        assert_ne!(again["result"]["structuredContent"]["path"], "files/a.txt");
+        let garbage = upload(REMOTE, json!({"path": "b.bin", "content_base64": "***"})).await;
+        assert_eq!(garbage["result"]["isError"], true);
+
+        // A file of the machine is read only by the process that runs on it.
+        let source = root.path().join("outside.bin");
+        std::fs::write(&source, b"12345").expect("a source");
+        let from = json!({"path": "in/outside.bin", "source_path": source.to_string_lossy()});
+        let refused = upload(REMOTE, from.clone()).await;
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        assert!(!workspace.join("in/outside.bin").exists());
+        let local = upload(OWNER, from).await;
+        assert_eq!(local["result"]["isError"], false, "{local}");
+        assert_eq!(
+            std::fs::read(workspace.join("in/outside.bin")).expect("the copy"),
+            b"12345"
+        );
+        let tmp = workspace.join(otake_core::workspace::DATA_DIR).join("tmp");
+        assert_eq!(
+            std::fs::read_dir(&tmp).map(Iterator::count).unwrap_or(0),
+            0,
+            "no upload is left half-way"
+        );
+
+        let patched = handle(
+            &state,
+            OWNER,
+            call(
+                "update_settings",
+                json!({"settings": {"media": {"audio": "advanced"}}}),
+            ),
+        )
+        .await
+        .expect("a reply");
+        assert_eq!(patched["result"]["isError"], false, "{patched}");
+        let view = &patched["result"]["structuredContent"];
+        assert_eq!(view["media"]["audio"], "advanced");
+        assert_eq!(view["media"]["video"], "reference");
+        assert_eq!(session.settings_view()["media"]["audio"], "advanced");
+        let unknown = handle(
+            &state,
+            OWNER,
+            call(
+                "update_settings",
+                json!({"settings": {"media": {"audio": "loud"}}}),
+            ),
+        )
+        .await
+        .expect("a reply");
+        assert_eq!(unknown["result"]["isError"], true);
+
+        let created = handle(
+            &state,
+            REMOTE,
+            call("create_workspace", json!({"name": "Second"})),
+        )
+        .await
+        .expect("a reply");
+        assert_eq!(created["result"]["isError"], false, "{created}");
+        assert!(root.path().join("Second").is_dir());
+        assert_eq!(state.workspaces().await.len(), 2);
+
+        let not_media = handle(
+            &state,
+            REMOTE,
+            call("process_media", json!({"path": "Plan.md"})),
+        )
+        .await
+        .expect("a reply");
+        assert_eq!(not_media["result"]["isError"], true);
     }
 
     #[test]

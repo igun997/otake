@@ -23,7 +23,8 @@ knowledge base for scripts and agents too. Agents can also use the [MCP endpoint
 
 ## Authentication
 
-Every route except `GET /api/session` and `POST /api/login` needs a token.
+Every route except `GET /api/session`, `POST /api/login` and the ones an app calls to sign in
+by itself (see [OAuth](#oauth)) needs a token.
 
 - `Authorization: Bearer <token>`, or
 - the `otake_session` cookie that `POST /api/login` sets (HttpOnly, SameSite=Strict).
@@ -32,20 +33,29 @@ Every route except `GET /api/session` and `POST /api/login` needs a token.
   desktop app opens itself uses `/?launch=<code>` instead: a code that works once, so the token
   never appears in a process list.
 
-A token is `admin` or `device`. A device token reads and writes workspaces (UI, MCP, sync); it
-cannot manage tokens, install requirements, change settings, or remove workspaces: those
-answer 403 `forbidden`. The desktop app's own token is an admin token.
+A token is `admin`, `device` or `readonly`.
+
+| Role | May |
+|---|---|
+| `admin` | everything |
+| `device` | read and write workspaces (UI, MCP, sync) and create workspaces. Not: manage tokens, install requirements, change settings, remove workspaces |
+| `readonly` | read and search. Every `GET`, the read-only MCP tools, and the `POST`s that change nothing (`/api/logout`, `/api/w/{id}/resolve`) |
+
+What a role may not do answers 403 `forbidden`. The desktop app's own token is an admin token.
 
 | Route | Body | Answer |
 |---|---|---|
-| `GET /api/session` | | `{"authenticated": bool, "admin": bool, "mode": "desktop" \| "server", "version": "0.3.0"}` |
+| `GET /api/session` | | `{"authenticated": bool, "admin": bool, "write": bool, "mode": "desktop" \| "server", "version": "0.3.0"}`. `write` is false for a read-only token |
 | `POST /api/login` | `{"token": "..."}` | 204 and the cookie; 401 `unauthorized` |
 | `POST /api/logout` | | 204, cookie cleared |
 
 ### Tokens
 
 ```ts
-type Token = { id: string; name: string; role: "admin" | "device"; created: number; last_used: number | null };
+type Token = {
+  id: string; name: string; role: "admin" | "device" | "readonly"; created: number; last_used: number | null;
+  oauth: boolean; // a connection an app made by signing in (see OAuth); revoking it disconnects the app
+};
 ```
 
 | Route | Body | Answer |
@@ -56,6 +66,42 @@ type Token = { id: string; name: string; role: "admin" | "device"; created: numb
 
 Only hashes are stored (`instance.toml`). `otake serve` does not start without at least one
 admin token, from `otake server init`, `otake server token add`, `--token` or `OTAKE_TOKEN`.
+`otake server token add <name> --role readonly` makes a read-only token.
+
+### OAuth
+
+A server (`otake serve`) lets an MCP client sign in by itself, so nobody pastes a token into
+it: the client needs only `<address>/mcp`. The desktop app offers none of this (its routes
+answer 404): `otake mcp` on the same machine needs no sign-in. This follows the MCP
+authorization specification: OAuth 2.1 with PKCE, protected resource metadata (RFC 9728),
+authorization server metadata (RFC 8414) and dynamic client registration (RFC 7591).
+
+| Route | Does |
+|---|---|
+| `POST /mcp` without a valid token | 401 with `WWW-Authenticate: Bearer resource_metadata="<address>/.well-known/oauth-protected-resource", scope="read write"` |
+| `GET /.well-known/oauth-protected-resource` (also `…/mcp`) | names `<address>/mcp` as the resource and `<address>` as its authorization server |
+| `GET /.well-known/oauth-authorization-server` | the endpoints below; `code_challenge_methods_supported: ["S256"]` |
+| `POST /oauth/register` | `{"client_name", "redirect_uris"}` → 201 with a `client_id`. Public clients only. A return address is `https`, `http` on loopback, or an app's own scheme. Nothing is stored: the id is the registration, signed |
+| `GET /oauth/authorize?…` | the consent screen of the web UI. It needs someone signed in, shows the app's name and where the browser returns to, and asks which access to give |
+| `POST /oauth/token` | form-encoded. `grant_type=authorization_code` with `code`, `client_id`, `code_verifier` (and `redirect_uri`), or `grant_type=refresh_token` with `refresh_token`, `client_id` → `{"access_token", "token_type": "Bearer", "expires_in": 3600, "refresh_token", "scope"}` |
+
+- Access is `read`, `read write` or `read write admin`, the same three levels as the token
+  roles. The person at the consent screen chooses, and cannot give more than their own token
+  has. An app's request never preselects `admin`.
+- An access token works for one hour. A refresh token works once: renewing replaces both.
+  A connection whose refresh token goes unused for 90 days is gone.
+- A connection is a token: it is listed by `GET /api/tokens` with `oauth: true`, under the
+  app's name, and `DELETE /api/tokens/{id}` disconnects the app.
+- The consent screen calls `GET /api/oauth/request?<the authorization request>` (what to show:
+  `{"client_name", "redirect_uri", "redirect_host", "loopback", "requested", "max"}`, or
+  `{"redirect"}` when the request must go back to the app as an error) and
+  `POST /api/oauth/decision` `{"query", "approve", "access"?}` → `{"redirect"}`.
+- The address in these answers is the one the request came to (`Host`, or `X-Forwarded-Host`
+  and `X-Forwarded-Proto` behind a proxy). Set `public_url` under `[server]` in
+  `instance.toml` to fix it, e.g. `public_url = "https://notes.example.com"`. OAuth clients
+  expect `https`: put the server behind a proxy that ends TLS.
+- A client that runs in a browser page on another site is refused by `/mcp` (its `Origin` is
+  not this server's), so only programs and server-side clients can connect.
 
 ## App and workspaces
 
@@ -410,10 +456,16 @@ Otake running on this machine (starting one when none runs); with `--url` and `-
 bridges to a server.
 
 `GET /api/mcp` answers what a settings page needs to show:
-`{"http_url": string, "stdio": {"command": string, "args": string[]}, "tools": [{"name", "description"}]}`.
+`{"http_url": string, "oauth": bool, "stdio": {"command": string, "args": string[]}, "tools": [{"name", "description"}]}`.
+`oauth` is true on a server: a client that signs in with [OAuth](#oauth) needs only `http_url`.
 
-Tools (every tool but `list_workspaces` takes `workspace`: an id or a name; it may be left
-out while exactly one workspace is registered):
+What a caller may use follows its token: a `readonly` token is offered the tools that only
+read, and the two settings tools need `admin`. `tools/list` shows only what the caller may
+call; calling another tool answers a tool error that says why. `otake mcp` on the machine
+itself has full access.
+
+Tools (every tool but `list_workspaces` and `create_workspace` takes `workspace`: an id or a
+name; it may be left out while exactly one workspace is registered):
 
 | Tool | Arguments | Does |
 |---|---|---|
@@ -423,8 +475,12 @@ out while exactly one workspace is registered):
 | `list` | `folder`? | entries below a folder |
 | `write_note` | `path`, `content`, `overwrite`? | creates a note; replaces one only with `overwrite` |
 | `append_note` | `path`, `content` | appends to a note, creating it when missing |
+| `edit_note` | `path`, `edits`: `[{old_text, new_text, replace_all?}]` | replaces parts of a note. Each `old_text` must match exactly and once (or pass `replace_all`); the edits apply in order, and one that does not match changes nothing. A note changed by someone else in between is refused |
 | `move` | `from`, `to` | renames or moves, links are rewritten |
 | `delete` | `path` | moves to the workspace trash |
+| `upload_file` | `path`, `content_base64` or `source_path` | puts a file into the workspace; a taken name gets a number. `content_base64` holds the bytes (about 40 MB at most). `source_path` is a file on the machine that runs `otake mcp`, of any size: with `--url` it is sent to the server from there. Over `POST /mcp` directly `source_path` is refused |
+| `process_media` | `path` | queues one image, audio or video file for the models now, whatever the media mode; `read` it later for the result |
+| `reindex` | `full`? | sends what failed or changed to the knowledge engine again, or everything with `full` |
 | `tags` | `tag`? | all tags with counts, or the notes of one tag |
 | `similar` | `path`, `limit`? | notes close in meaning |
 | `daily_note` | | today's daily note, created when missing |
@@ -432,3 +488,6 @@ out while exactly one workspace is registered):
 | `export_note` | `path`, `format` (`docx`, `pdf`, `xlsx`), `destination`?, `overwrite`? | writes a note as a Word or PDF file, or its tables as a workbook, beside the note or at `destination`; answers the path written |
 | `create_document` | `path`, `format` (`docx`, `pdf`), `markdown`, `overwrite`? | writes a document from Markdown given in the call |
 | `create_spreadsheet` | `path`, `sheets` (see `Sheet` above), `overwrite`? | writes an Excel workbook; formulas are calculated when it is opened |
+| `create_workspace` | `name`, `parent`? | creates and opens a workspace. A server puts it in its root; the desktop app needs `parent` |
+| `get_settings` | | the workspace's settings as `GET /api/w/{id}/settings` shows them, secrets left out (admin) |
+| `update_settings` | `settings` | changes only what `settings` names, e.g. `{"media": {"audio": "advanced"}}`; answers the settings after the change (admin) |

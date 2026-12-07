@@ -10,9 +10,12 @@ struct Ui;
 
 const INDEX: &str = "index.html";
 /// The page only talks to its own origin. Notes may show images from the web;
-/// inline styles come from the UI framework and the editor.
-const CSP: &str = "default-src 'self'; img-src 'self' data: blob: https: http:; media-src 'self' blob: https:; \
-style-src 'self' 'unsafe-inline'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'";
+/// inline styles come from the UI framework and the editor. No other site may
+/// frame it: the consent screen must not be clicked through someone's overlay.
+const CSP: &str =
+    "default-src 'self'; img-src 'self' data: blob: https: http:; media-src 'self' blob: https:; \
+style-src 'self' 'unsafe-inline'; frame-src 'self'; frame-ancestors 'self'; object-src 'none'; \
+base-uri 'none'; form-action 'self'";
 const NOT_BUILT: &str = "Otake is running, but this binary was built without the web UI.\n\
 Build it (sh scripts/build-web.sh) and compile Otake again.\n\
 The HTTP API under /api works regardless: see docs/api.md.\n";
@@ -58,7 +61,11 @@ fn file(path: &str) -> Option<Response> {
 /// that the UI was not built in.
 pub fn serve(uri: &Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
-    if path.starts_with("api/") {
+    // Programs probe these for JSON: the app shell would be a wrong answer.
+    let for_programs = path.starts_with("api/")
+        || path.starts_with(".well-known/")
+        || (path.starts_with("oauth/") && path != "oauth/authorize");
+    if for_programs {
         return StatusCode::NOT_FOUND.into_response();
     }
     file(path)

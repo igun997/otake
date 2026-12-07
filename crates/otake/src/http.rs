@@ -9,7 +9,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
 use axum::http::request::Parts;
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::sse::{self, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -63,7 +63,7 @@ impl ApiError {
         ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized", message)
     }
 
-    fn forbidden(message: impl Into<String>) -> ApiError {
+    pub fn forbidden(message: impl Into<String>) -> ApiError {
         ApiError::new(StatusCode::FORBIDDEN, "forbidden", message)
     }
 
@@ -131,13 +131,36 @@ fn session_cookie(value: &str) -> HeaderValue {
 }
 
 async fn require_auth(State(state): App, mut request: Request, next: Next) -> Response {
+    let path = request.uri().path();
     match caller(request.headers(), &state) {
-        Some(caller) => {
+        Some(caller) if caller.write() || reads_only(request.method(), path) => {
             request.extensions_mut().insert(caller);
             next.run(request).await
         }
-        None => ApiError::unauthorized().into_response(),
+        Some(_) => ApiError::forbidden("this token is read-only").into_response(),
+        None => {
+            let mut response = ApiError::unauthorized().into_response();
+            if path == "/mcp" {
+                if let Some(challenge) = crate::oauth::challenge(&state, request.headers()) {
+                    response
+                        .headers_mut()
+                        .insert(header::WWW_AUTHENTICATE, challenge);
+                }
+            }
+            response
+        }
     }
+}
+
+/// What a read-only token may call: every read, and the few `POST`s that
+/// change nothing in a workspace. `/mcp` decides tool by tool.
+fn reads_only(method: &Method, path: &str) -> bool {
+    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return true;
+    }
+    *method == Method::POST
+        && (matches!(path, "/mcp" | "/api/logout" | "/api/oauth/decision")
+            || (path.starts_with("/api/w/") && path.ends_with("/resolve")))
 }
 
 /// Proof that the request carries an admin token.
@@ -148,7 +171,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Admin {
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Admin, ApiError> {
         match parts.extensions.get::<Caller>() {
-            Some(Caller { admin: true }) => Ok(Admin),
+            Some(caller) if caller.admin() => Ok(Admin),
             _ => Err(ApiError::forbidden("this needs an admin token")),
         }
     }
@@ -181,7 +204,8 @@ async fn session_info(State(state): App, headers: HeaderMap) -> Json<Value> {
     let caller = caller(&headers, &state);
     Json(json!({
         "authenticated": caller.is_some(),
-        "admin": caller.is_some_and(|caller| caller.admin),
+        "admin": caller.is_some_and(Caller::admin),
+        "write": caller.is_some_and(Caller::write),
         "mode": state.mode,
         "version": VERSION,
     }))
@@ -253,6 +277,7 @@ fn token_json(token: &crate::instance::TokenEntry) -> Value {
         "role": token.role,
         "created": token.created,
         "last_used": token.last_used,
+        "oauth": token.oauth.is_some(),
     })
 }
 
@@ -294,10 +319,12 @@ fn home() -> PathBuf {
 
 async fn app_info(State(state): App, headers: HeaderMap) -> Json<Value> {
     let desktop = state.mode == Mode::Desktop;
+    let caller = caller(&headers, &state);
     Json(json!({
         "version": VERSION,
         "mode": state.mode,
-        "admin": caller(&headers, &state).is_some_and(|caller| caller.admin),
+        "admin": caller.is_some_and(Caller::admin),
+        "write": caller.is_some_and(Caller::write),
         "workspaces": state.workspaces().await,
         "home": desktop.then(|| home().to_string_lossy().into_owned()),
         "root": state.root.as_ref().map(|root| root.to_string_lossy().into_owned()),
@@ -900,8 +927,14 @@ async fn sync_derived(Ws(session): Ws, Query(query): Query<HashQuery>) -> Json<V
 
 // ----- MCP ----------------------------------------------------------------
 
-/// The address this server was reached at, as the caller wrote it.
-fn origin(headers: &HeaderMap) -> String {
+/// The address this server is reached at: the one its configuration names,
+/// else the one the caller wrote.
+pub fn origin(state: &AppState, headers: &HeaderMap) -> String {
+    let fixed = state.instance().file().server.public_url.clone();
+    let fixed = fixed.trim().trim_end_matches('/');
+    if !fixed.is_empty() {
+        return fixed.to_owned();
+    }
     let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
     let scheme = text("x-forwarded-proto").unwrap_or("http");
     let host = text("x-forwarded-host")
@@ -911,7 +944,7 @@ fn origin(headers: &HeaderMap) -> String {
 }
 
 async fn mcp_info(State(state): App, headers: HeaderMap) -> Json<Value> {
-    let origin = origin(&headers);
+    let origin = origin(&state, &headers);
     let command = std::env::current_exe()
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_else(|_| "otake".into());
@@ -927,6 +960,8 @@ async fn mcp_info(State(state): App, headers: HeaderMap) -> Json<Value> {
     };
     Json(json!({
         "http_url": format!("{origin}/mcp"),
+        // Apps that sign in by themselves need only the address above.
+        "oauth": state.mode == Mode::Server,
         "stdio": {"command": command, "args": args},
         "tools": crate::mcp::tool_summaries(),
     }))
@@ -1171,6 +1206,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/api/connections/{id}/clone", post(connection_clone))
         .route("/api/mcp", get(mcp_info))
+        .route("/api/oauth/request", get(crate::oauth::request))
+        .route("/api/oauth/decision", post(crate::oauth::decision))
         .route(
             "/mcp",
             post(crate::mcp::http)
@@ -1183,6 +1220,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/session", get(session_info))
         .route("/api/login", post(login))
+        .merge(crate::oauth::public_routes())
         .merge(protected)
         .fallback(ui)
         .layer(DefaultBodyLimit::max(JSON_BODY_LIMIT))
@@ -1234,16 +1272,16 @@ mod tests {
         let (state, device) = state(Some("the-runtime-admin-token"));
         assert!(caller(&HeaderMap::new(), &state).is_none());
         assert!(caller(&bearer("the-runtime-admin-tokeN"), &state).is_none());
-        assert!(caller(&bearer("the-runtime-admin-token"), &state).is_some_and(|c| c.admin));
-        assert!(caller(&bearer(&device), &state).is_some_and(|c| !c.admin));
+        assert!(caller(&bearer("the-runtime-admin-token"), &state).is_some_and(Caller::admin));
+        assert!(caller(&bearer(&device), &state).is_some_and(|c| !c.admin()));
 
         // The cookie holds a digest, never the token itself.
         assert!(caller(&cookie(&device), &state).is_none());
         let (_, value) = state.authenticate(&device).unwrap();
         assert!(!value.contains(&device));
-        assert!(caller(&cookie(&value), &state).is_some_and(|c| !c.admin));
+        assert!(caller(&cookie(&value), &state).is_some_and(|c| !c.admin()));
         let (_, admin_value) = state.authenticate("the-runtime-admin-token").unwrap();
-        assert!(caller(&cookie(&admin_value), &state).is_some_and(|c| c.admin));
+        assert!(caller(&cookie(&admin_value), &state).is_some_and(Caller::admin));
     }
 
     #[test]
@@ -1274,6 +1312,459 @@ mod tests {
             None => builder.body(Body::empty()).expect("a request"),
         };
         app.clone().oneshot(request).await.expect("a response")
+    }
+
+    async fn json_of(response: Response) -> Value {
+        serde_json::from_slice(&bytes_of(response).await).unwrap_or(Value::Null)
+    }
+
+    async fn form(app: &axum::Router, uri: &str, pairs: &[(&str, &str)]) -> Response {
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(pairs)
+            .finish();
+        let request = axum::http::Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(header::HOST, "notes.example")
+            .header("x-forwarded-proto", "https")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .expect("a request");
+        app.clone().oneshot(request).await.expect("a response")
+    }
+
+    #[tokio::test]
+    async fn a_read_only_token_reads_and_changes_nothing() {
+        let root = tempfile::tempdir().expect("a folder");
+        let (state, id, _) = crate::state::testing::served(root.path()).await;
+        let (_, reader) = state
+            .instance()
+            .add_token("viewer", Role::ReadOnly, None)
+            .expect("a token");
+        let session = state.session(&id).await.expect("the session");
+        session
+            .create_note("Plan.md", "# Plan\n")
+            .await
+            .expect("a note");
+        let app = router(state.clone());
+        let on = |path: &str| format!("/api/w/{id}{path}");
+
+        for read in ["/tree", "/note?path=Plan.md", "/tags", "/settings"] {
+            let response = send(&app, Method::GET, &on(read), Some(&reader), None).await;
+            assert_eq!(response.status(), StatusCode::OK, "{read}");
+        }
+        let resolved = send(
+            &app,
+            Method::POST,
+            &on("/resolve"),
+            Some(&reader),
+            Some(json!({"from": "Plan.md", "links": ["Plan"]})),
+        )
+        .await;
+        assert_eq!(resolved.status(), StatusCode::OK);
+        let info =
+            json_of(send(&app, Method::GET, "/api/session", Some(&reader), None).await).await;
+        assert_eq!(
+            (&info["write"], &info["admin"]),
+            (&json!(false), &json!(false))
+        );
+
+        let writes = [
+            (
+                Method::PUT,
+                on("/note"),
+                json!({"path": "Plan.md", "content": "gone"}),
+            ),
+            (
+                Method::POST,
+                on("/note"),
+                json!({"path": "New.md", "content": "x"}),
+            ),
+            (Method::DELETE, on("/entry?path=Plan.md"), Value::Null),
+            (
+                Method::POST,
+                on("/move"),
+                json!({"from": "Plan.md", "to": "P.md"}),
+            ),
+            (Method::POST, on("/media/process"), json!({"path": "a.mp3"})),
+            (Method::POST, on("/upload?name=a.txt"), Value::Null),
+            (
+                Method::POST,
+                "/api/workspaces".to_owned(),
+                json!({"name": "Mine"}),
+            ),
+        ];
+        for (method, uri, body) in writes {
+            let response = send(&app, method.clone(), &uri, Some(&reader), Some(body)).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {uri}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("Notes/Plan.md")).expect("the note"),
+            "# Plan\n"
+        );
+        assert!(!root.path().join("Mine").exists());
+
+        // Over MCP it reads, and a tool that writes is refused.
+        let mcp = |name: &str, arguments: Value| {
+            send(
+                &app,
+                Method::POST,
+                "/mcp",
+                Some(&reader),
+                Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments}})),
+            )
+        };
+        let read = json_of(mcp("read", json!({"path": "Plan.md"})).await).await;
+        assert_eq!(read["result"]["isError"], false, "{read}");
+        let write =
+            json_of(mcp("append_note", json!({"path": "Plan.md", "content": "x"})).await).await;
+        assert_eq!(write["result"]["isError"], true, "{write}");
+    }
+
+    #[tokio::test]
+    async fn an_app_signs_in_with_oauth_and_is_disconnected_by_revoking() {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine as _;
+        use sha2::{Digest, Sha256};
+
+        let root = tempfile::tempdir().expect("a folder");
+        let (state, _, device) = crate::state::testing::served(root.path()).await;
+        let app = router(state.clone());
+        let call = |method: Method, uri: &str, token: Option<&str>, body: Option<Value>| {
+            let mut builder = axum::http::Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::HOST, "notes.example")
+                .header("x-forwarded-proto", "https");
+            if let Some(token) = token {
+                builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+            let request = match body {
+                Some(json) => builder
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json.to_string())),
+                None => builder.body(Body::empty()),
+            }
+            .expect("a request");
+            let app = app.clone();
+            async move { app.oneshot(request).await.expect("a response") }
+        };
+        let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+
+        // 1. The app is refused and told where to learn how to sign in.
+        let refused = call(Method::POST, "/mcp", None, Some(list.clone())).await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+        let challenge = refused.headers()[header::WWW_AUTHENTICATE]
+            .to_str()
+            .expect("text")
+            .to_owned();
+        assert!(
+            challenge.contains(
+                "resource_metadata=\"https://notes.example/.well-known/oauth-protected-resource\""
+            ),
+            "{challenge}"
+        );
+        let resource = json_of(
+            call(
+                Method::GET,
+                "/.well-known/oauth-protected-resource",
+                None,
+                None,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(resource["resource"], "https://notes.example/mcp");
+        assert_eq!(
+            resource["authorization_servers"],
+            json!(["https://notes.example"])
+        );
+        let server = json_of(
+            call(
+                Method::GET,
+                "/.well-known/oauth-authorization-server",
+                None,
+                None,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(server["issuer"], "https://notes.example");
+        assert_eq!(server["code_challenge_methods_supported"], json!(["S256"]));
+
+        // 2. It registers itself.
+        let registered = call(
+            Method::POST,
+            "/oauth/register",
+            None,
+            Some(json!({"client_name": "Claude", "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"]})),
+        )
+        .await;
+        assert_eq!(registered.status(), StatusCode::CREATED);
+        let client_id = json_of(registered).await["client_id"]
+            .as_str()
+            .expect("an id")
+            .to_owned();
+        let unsafe_return = call(
+            Method::POST,
+            "/oauth/register",
+            None,
+            Some(json!({"client_name": "X", "redirect_uris": ["http://evil.example/cb"]})),
+        )
+        .await;
+        assert_eq!(unsafe_return.status(), StatusCode::BAD_REQUEST);
+
+        // 3. The signed-in person sees who asks, and allows reading only.
+        let verifier = "a-verifier-of-at-least-forty-three-characters-000";
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs([
+                ("response_type", "code"),
+                ("client_id", client_id.as_str()),
+                ("redirect_uri", "https://claude.ai/api/mcp/auth_callback"),
+                ("code_challenge", challenge.as_str()),
+                ("code_challenge_method", "S256"),
+                ("state", "s-1"),
+                ("resource", "https://notes.example/mcp"),
+            ])
+            .finish();
+        let anonymous = call(
+            Method::GET,
+            &format!("/api/oauth/request?{query}"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        let shown = json_of(
+            call(
+                Method::GET,
+                &format!("/api/oauth/request?{query}"),
+                Some(&device),
+                None,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(shown["client_name"], "Claude");
+        assert_eq!(shown["redirect_host"], "claude.ai");
+        assert_eq!(
+            (&shown["requested"], &shown["max"]),
+            (&json!("write"), &json!("write"))
+        );
+        let elsewhere = query.replace("claude.ai", "evil.example");
+        let wrong = call(
+            Method::GET,
+            &format!("/api/oauth/request?{elsewhere}"),
+            Some(&device),
+            None,
+        )
+        .await;
+        assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+        let too_much = call(
+            Method::POST,
+            "/api/oauth/decision",
+            Some(&device),
+            Some(json!({"query": query, "approve": true, "access": "admin"})),
+        )
+        .await;
+        assert_eq!(too_much.status(), StatusCode::FORBIDDEN);
+        let allowed = json_of(
+            call(
+                Method::POST,
+                "/api/oauth/decision",
+                Some(&device),
+                Some(json!({"query": query, "approve": true, "access": "read"})),
+            )
+            .await,
+        )
+        .await;
+        let back =
+            url::Url::parse(allowed["redirect"].as_str().expect("a redirect")).expect("a URL");
+        assert_eq!(back.host_str(), Some("claude.ai"));
+        let answer: std::collections::HashMap<_, _> = back.query_pairs().into_owned().collect();
+        assert_eq!(answer["state"], "s-1");
+        assert_eq!(answer["iss"], "https://notes.example");
+        let code = answer["code"].clone();
+
+        // 4. The code needs its verifier, and works once.
+        let trade = |verifier: &'static str| {
+            let (app, code, client_id) = (app.clone(), code.clone(), client_id.clone());
+            async move {
+                form(
+                    &app,
+                    "/oauth/token",
+                    &[
+                        ("grant_type", "authorization_code"),
+                        ("code", &code),
+                        ("client_id", &client_id),
+                        ("redirect_uri", "https://claude.ai/api/mcp/auth_callback"),
+                        ("code_verifier", verifier),
+                    ],
+                )
+                .await
+            }
+        };
+        let tokens = trade(verifier).await;
+        assert_eq!(tokens.status(), StatusCode::OK);
+        assert_eq!(tokens.headers()[header::CACHE_CONTROL], "no-store");
+        let tokens = json_of(tokens).await;
+        assert_eq!(tokens["scope"], "read");
+        assert_eq!(tokens["expires_in"], 3600);
+        let access = tokens["access_token"].as_str().expect("a token").to_owned();
+        let refresh = tokens["refresh_token"]
+            .as_str()
+            .expect("a token")
+            .to_owned();
+        assert_eq!(
+            trade(verifier).await.status(),
+            StatusCode::BAD_REQUEST,
+            "a code works once"
+        );
+
+        // 5. The token reads over MCP and does not write.
+        let tools =
+            json_of(call(Method::POST, "/mcp", Some(&access), Some(list.clone())).await).await;
+        let names: Vec<&str> = tools["result"]["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert!(
+            names.contains(&"search") && !names.contains(&"write_note"),
+            "{names:?}"
+        );
+
+        // 6. Renewing replaces both tokens.
+        let renew = |refresh: String| {
+            let (app, client_id) = (app.clone(), client_id.clone());
+            async move {
+                form(
+                    &app,
+                    "/oauth/token",
+                    &[
+                        ("grant_type", "refresh_token"),
+                        ("refresh_token", &refresh),
+                        ("client_id", &client_id),
+                    ],
+                )
+                .await
+            }
+        };
+        let renewed = json_of(renew(refresh.clone()).await).await;
+        let fresh = renewed["access_token"]
+            .as_str()
+            .expect("a token")
+            .to_owned();
+        assert_eq!(
+            call(Method::POST, "/mcp", Some(&access), Some(list.clone()))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(Method::POST, "/mcp", Some(&fresh), Some(list.clone()))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(renew(refresh).await.status(), StatusCode::BAD_REQUEST);
+
+        // 7. It shows among the tokens, and revoking it disconnects the app.
+        let connection = state
+            .instance()
+            .file()
+            .tokens
+            .iter()
+            .find(|token| token.oauth.is_some())
+            .map(|token| (token.name.clone(), token.role))
+            .expect("the connection");
+        assert_eq!(connection, ("Claude".to_owned(), Role::ReadOnly));
+        state.instance().revoke_token("Claude").expect("revoked");
+        assert_eq!(
+            call(Method::POST, "/mcp", Some(&fresh), Some(list))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // A wrong verifier burns the code and gives nothing.
+        let second = json_of(
+            call(
+                Method::POST,
+                "/api/oauth/decision",
+                Some(&device),
+                Some(json!({"query": query, "approve": true, "access": "read"})),
+            )
+            .await,
+        )
+        .await;
+        let back =
+            url::Url::parse(second["redirect"].as_str().expect("a redirect")).expect("a URL");
+        let stolen = back
+            .query_pairs()
+            .find(|(key, _)| key == "code")
+            .expect("a code")
+            .1
+            .into_owned();
+        let theft = form(
+            &app,
+            "/oauth/token",
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", &stolen),
+                ("client_id", &client_id),
+                (
+                    "code_verifier",
+                    "not-the-verifier-not-the-verifier-not-the-verifier",
+                ),
+            ],
+        )
+        .await;
+        assert_eq!(theft.status(), StatusCode::BAD_REQUEST);
+        let denied = json_of(
+            call(
+                Method::POST,
+                "/api/oauth/decision",
+                Some(&device),
+                Some(json!({"query": query, "approve": false})),
+            )
+            .await,
+        )
+        .await;
+        assert!(denied["redirect"]
+            .as_str()
+            .is_some_and(|url| url.contains("error=access_denied")));
+    }
+
+    #[tokio::test]
+    async fn the_app_on_a_desktop_offers_no_oauth() {
+        let (mut state, _) = state(Some("the-runtime-admin-token"));
+        state.mode = Mode::Desktop;
+        let app = router(Arc::new(state));
+        for uri in [
+            "/.well-known/oauth-protected-resource",
+            "/.well-known/oauth-protected-resource/mcp",
+            "/.well-known/oauth-authorization-server",
+            "/.well-known/openid-configuration",
+        ] {
+            let response = send(&app, Method::GET, uri, None, None).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+        }
+        let register = send(
+            &app,
+            Method::POST,
+            "/oauth/register",
+            None,
+            Some(json!({"redirect_uris": ["https://claude.ai/cb"]})),
+        )
+        .await;
+        assert_eq!(register.status(), StatusCode::NOT_FOUND);
+        let refused = send(&app, Method::POST, "/mcp", None, Some(json!({}))).await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+        assert!(refused.headers().get(header::WWW_AUTHENTICATE).is_none());
     }
 
     async fn bytes_of(response: Response) -> Vec<u8> {
@@ -1376,7 +1867,7 @@ mod tests {
         let value = state
             .redeem_launch_code(&code)
             .expect("the code works once");
-        assert!(caller(&cookie(&value), &state).is_some_and(|c| c.admin));
+        assert!(caller(&cookie(&value), &state).is_some_and(Caller::admin));
         assert!(state.redeem_launch_code(&code).is_none());
     }
 }

@@ -139,6 +139,8 @@ enum RoleArg {
     Admin,
     /// Reads and writes workspaces: the UI, MCP and sync
     Device,
+    /// Reads and searches; changes nothing
+    Readonly,
 }
 
 #[derive(Subcommand)]
@@ -296,6 +298,7 @@ fn token_command(config: &Path, action: TokenAction) -> Result<(), String> {
             let role = match role {
                 RoleArg::Admin => Role::Admin,
                 RoleArg::Device => Role::Device,
+                RoleArg::Readonly => Role::ReadOnly,
             };
             let (entry, secret) = instance.add_token(&name, role, None).map_err(text)?;
             instance.save().map_err(text)?;

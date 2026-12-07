@@ -10,9 +10,11 @@ rust-version.workspace = true
 [dependencies]
 async-trait.workspace = true
 axum = { version = "0.8", features = ["ws"] }
+base64.workspace = true
 clap = { version = "4", features = ["derive", "env"] }
 dirs.workspace = true
 futures-util = "0.3"
+hmac = "0.12"
 mime_guess = "2"
 open = "5"
 otake-core.workspace = true
@@ -21,6 +23,7 @@ reqwest.workspace = true
 rust-embed = { version = "8", features = ["debug-embed"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 toml = "0.8"
 tokio-stream = { version = "0.1", features = ["sync"] }
@@ -28,6 +31,7 @@ tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs"] }
 tracing.workspace = true
 tracing-subscriber = "0.3"
+url = "2"
 uuid.workspace = true
 
 [dev-dependencies]

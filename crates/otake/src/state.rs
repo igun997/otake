@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
 use crate::http::ApiError;
-use crate::instance::{hash_secret, Instance, ModelSection, Role};
+use crate::instance::{hash_secret, Access, Instance, ModelSection};
 use crate::requirements::Installs;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -70,7 +70,21 @@ pub enum Mode {
 /// Who makes a request.
 #[derive(Debug, Clone, Copy)]
 pub struct Caller {
-    pub admin: bool,
+    pub access: Access,
+}
+
+impl Caller {
+    const ADMIN: Caller = Caller {
+        access: Access::Admin,
+    };
+
+    pub fn admin(self) -> bool {
+        self.access == Access::Admin
+    }
+
+    pub fn write(self) -> bool {
+        self.access >= Access::Write
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +126,8 @@ pub struct AppState {
     sessions: tokio::sync::Mutex<HashMap<String, Arc<Session>>>,
     /// The unused launch code of the desktop window, if one was issued.
     launch_code: Mutex<Option<String>>,
+    /// Authorization codes OAuth apps have not traded in yet.
+    pub oauth: crate::oauth::Pending,
     host: Host,
 }
 
@@ -199,6 +215,7 @@ impl AppState {
             runtime_token,
             sessions: tokio::sync::Mutex::new(HashMap::new()),
             launch_code: Mutex::new(None),
+            oauth: crate::oauth::Pending::default(),
             host: Host {
                 factory: Arc::new(Adapters),
                 defaults,
@@ -230,7 +247,7 @@ impl AppState {
             .as_deref()
             .is_some_and(|token| same(secret, token))
         {
-            return Some((Caller { admin: true }, cookie_of(&hash_secret(secret))));
+            return Some((Caller::ADMIN, cookie_of(&hash_secret(secret))));
         }
         let mut instance = self.instance();
         let (id, role, hash) = instance
@@ -243,7 +260,7 @@ impl AppState {
         }
         Some((
             Caller {
-                admin: role == Role::Admin,
+                access: role.access(),
             },
             cookie_of(&hash),
         ))
@@ -256,14 +273,15 @@ impl AppState {
             .as_deref()
             .is_some_and(|token| same(value, &cookie_of(&hash_secret(token))))
         {
-            return Some(Caller { admin: true });
+            return Some(Caller::ADMIN);
         }
         let instance = self.instance();
+        let now = otake_core::now_ms();
         let mut found = None;
         for token in &instance.file().tokens {
             if same(value, &cookie_of(&token.hash)) && found.is_none() {
-                found = Some(Caller {
-                    admin: token.role == Role::Admin,
+                found = token.live(now).then_some(Caller {
+                    access: token.role.access(),
                 });
             }
         }
@@ -643,15 +661,16 @@ impl AppState {
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
-    use crate::instance::testing::empty_instance;
     use otake_core::app::AppStore;
 
     /// A server rooted at `root` with one workspace, `Notes`, and a device token.
     /// Returns the state, the workspace's id and the device token.
     pub async fn served(root: &std::path::Path) -> (Arc<AppState>, String, String) {
-        let mut instance = empty_instance();
+        // A file of its own, so that what the server saves has somewhere to go.
+        let mut instance =
+            crate::instance::Instance::load(&root.join("instance.toml")).expect("an instance");
         let (_, device) = instance
-            .add_token("laptop", Role::Device, None)
+            .add_token("laptop", crate::instance::Role::Device, None)
             .expect("a device token");
         let store = AppStore::at(&root.join("app.json"));
         let state = Arc::new(AppState::new(

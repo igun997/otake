@@ -9,6 +9,7 @@ pub mod cli;
 mod http;
 mod instance;
 mod mcp;
+mod oauth;
 mod requirements;
 mod running;
 mod setup;
