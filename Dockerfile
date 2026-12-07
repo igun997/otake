@@ -44,6 +44,7 @@ COPY --chmod=755 packaging/docker/entrypoint.sh /usr/local/bin/otake-entrypoint
 ENV XDG_CONFIG_HOME=/config \
     XDG_DATA_HOME=/data \
     HOME=/home/otake
+ENV OTAKE_IMAGE=1
 USER otake
 VOLUME ["/config", "/data", "/workspaces"]
 EXPOSE 7878

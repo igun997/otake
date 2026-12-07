@@ -48,7 +48,7 @@ pub use popover::{
 };
 pub use prompt::{ask_confirm, ask_text, ConfirmPrompt, TextPrompt};
 pub use select::{Select, SelectOption};
-pub use toast::{show_toast, ToastKind};
+pub use toast::{show_action_toast, show_toast, ToastAction, ToastKind};
 
 use crate::assets::IconName;
 use crate::theme::{self, ActivePalette as _};

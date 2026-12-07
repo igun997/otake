@@ -37,6 +37,10 @@ pub struct Prefs {
     pub right_open: bool,
     /// Whether notes open in editing (true) or reading (false) mode.
     pub note_editing: bool,
+    /// Whether the app checks GitHub for a new release once a day, and installs it when it can.
+    pub update_automatically: bool,
+    /// When the app last asked GitHub for the latest release (unix milliseconds).
+    pub last_update_check: Option<i64>,
     pub workspaces: BTreeMap<String, WorkspacePrefs>,
     #[serde(skip)]
     file: Option<PathBuf>,
@@ -50,6 +54,8 @@ impl Default for Prefs {
             sidebar_open: true,
             right_open: true,
             note_editing: true,
+            update_automatically: true,
+            last_update_check: None,
             workspaces: BTreeMap::new(),
             file: None,
         }
