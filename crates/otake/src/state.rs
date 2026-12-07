@@ -213,6 +213,10 @@ pub struct AppState {
     /// The address this server was last reached at by its admin: what links
     /// in mails start with while the configuration names no public address.
     pub seen_origin: Mutex<Option<String>>,
+    /// Upload sessions in progress (`uploads.rs`).
+    pub uploads: crate::uploads::Uploads,
+    /// The bucket sync of each open workspace (`storage.rs`).
+    pub storage: crate::storage::Runtime,
     host: Host,
 }
 
@@ -329,6 +333,8 @@ impl AppState {
             oauth: crate::oauth::Pending::default(),
             throttle: crate::members::Throttle::default(),
             seen_origin: Mutex::new(None),
+            uploads: crate::uploads::Uploads::default(),
+            storage: crate::storage::Runtime::default(),
             host: Host {
                 factory: Arc::new(Adapters),
                 defaults,

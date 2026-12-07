@@ -166,6 +166,17 @@ offline; a file changed on both sides is kept twice, the server's version as
 `Name (conflict <server> <date> <time>).md`. While linked, recordings are transcribed and
 minutes are written by the server.
 
+### Storage
+
+A server can keep its workspace files in an S3-compatible bucket as well as in its folders:
+Cloudflare R2, MinIO or AWS S3. Settings: the web UI under Settings, Storage, or `PUT /api/storage`
+(admin). The folder on the server stays the working copy, so the knowledge engine and the media
+tools read the same files. A file goes up to 300 MB; a file sent to the bucket by hand appears in
+its workspace after the next sync, and a file deleted in the workspace is deleted in the bucket.
+Agents upload large files through a temporary address that goes straight to the bucket (MCP
+`request_upload` and `finish_upload`). See [Storage and Uploads](docs/api.md#storage) for the
+routes and the sync rules.
+
 ### Speech to text and minutes
 
 ```bash

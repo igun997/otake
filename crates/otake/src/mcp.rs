@@ -19,11 +19,14 @@ use otake_core::session::{FileMeta, Hit, NoteDoc, Session};
 use otake_core::{paths, Error};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
 use tokio::sync::mpsc;
 
 use crate::http::ApiError;
 use crate::instance::Access;
 use crate::state::{AppState, Caller};
+use crate::storage::{xml_text, MAX_UPLOAD};
+use crate::uploads;
 
 const LATEST: &str = "2025-06-18";
 const SUPPORTED: &[&str] = &[LATEST, "2025-03-26", "2024-11-05"];
@@ -32,7 +35,7 @@ const INSTRUCTIONS: &str = "Otake is a knowledge base of Markdown notes and atta
 on this machine, with links, tags, search by meaning and meeting minutes made from recordings. \
 Every tool except list_workspaces and create_workspace takes a `workspace` argument (an id or a name), \
 which may be left out while exactly one workspace is registered. To change part of a note use edit_note; \
-to add a recording or another file use upload_file, then process_media to have it transcribed or described.";
+to add a recording or another file use upload_file (up to 10 MB), or request_upload and finish_upload for a larger one, then process_media to have it transcribed or described.";
 
 /// Longest tool result given to the model, in characters.
 const MAX_RESULT_CHARS: usize = 60_000;
@@ -70,6 +73,8 @@ pub struct Who {
     /// The MCP process runs on the user's machine (`otake mcp`), so a tool may
     /// read a file the user names there.
     pub local: bool,
+    /// The address this server is reached at: what the address of an upload session starts with.
+    pub origin: String,
 }
 
 /// One JSON-RPC message in, its response out (`None` for notifications and for
@@ -98,6 +103,7 @@ pub async fn http(
     let who = Who {
         caller,
         local: false,
+        origin: crate::http::origin(&state, &headers),
     };
     // Checked first: a page on another site must not reach the tools by DNS rebinding.
     if !origin_allowed(&headers) {
@@ -185,11 +191,12 @@ pub async fn method_not_allowed() -> Response {
 }
 
 /// `otake mcp` on this machine: newline-delimited JSON-RPC on stdin and stdout.
-pub async fn serve_stdio(state: Arc<AppState>) -> Result<(), String> {
+pub async fn serve_stdio(state: Arc<AppState>, origin: String) -> Result<(), String> {
     // Whoever starts `otake mcp` on this machine already owns its files.
     let who = Who {
         caller: state.owner(),
         local: true,
+        origin,
     };
     run_stdio(move |message| {
         let state = state.clone();
@@ -412,8 +419,8 @@ impl Bridge {
         ))
     }
 
-    /// `upload_file` with `source_path`: the file is on this machine, so it is
-    /// read here and sent to the server's upload route, whatever its size.
+    /// `upload_file` with `source_path`: the file is on this machine, so it goes through an upload
+    /// session, as any large file does: straight to the bucket when the server has one, else in parts.
     async fn upload(&self, upload: LocalUpload) -> Result<String, String> {
         let listed = self
             .post(&json!({
@@ -429,32 +436,140 @@ impl Bridge {
             .cloned()
             .unwrap_or_default();
         let id = pick_workspace(&workspaces, upload.workspace.as_deref())?;
-        let file = tokio::fs::File::open(&upload.source)
+        let size = tokio::fs::metadata(&upload.source)
             .await
-            .map_err(|error| format!("cannot read {}: {error}", upload.source))?;
+            .map_err(|error| format!("cannot read {}: {error}", upload.source))?
+            .len();
+        let offered = self
+            .client
+            .post(format!("{}/api/w/{id}/uploads", self.base))
+            .header("Authorization", self.authorization.as_str())
+            .json(&json!({
+                "name": paths::name(&upload.path),
+                "dir": paths::parent(&upload.path),
+                "size": size,
+            }))
+            .send()
+            .await
+            .map_err(|error| format!("cannot reach {}: {}", self.base, error.without_url()))?;
+        let offer = answered(offered).await?;
+        let session = offer["id"].as_str().unwrap_or_default().to_owned();
+        let url = offer["url"].as_str().unwrap_or_default().to_owned();
+        if offer["mode"] == "direct" {
+            self.to_bucket(&url, &upload.source, size).await?;
+        } else {
+            let chunk = offer["chunk"].as_u64().unwrap_or_default();
+            self.in_parts(&url, chunk, &upload.source, size).await?;
+        }
+        let finished = self
+            .client
+            .post(format!(
+                "{}/api/w/{id}/uploads/{session}/complete",
+                self.base
+            ))
+            .header("Authorization", self.authorization.as_str())
+            .send()
+            .await
+            .map_err(|error| format!("cannot reach {}: {}", self.base, error.without_url()))?;
+        let stored = answered(finished).await?;
+        Ok(stored_text(
+            stored["path"].as_str().unwrap_or(&upload.path),
+            stored["size"].as_u64().unwrap_or(0),
+        ))
+    }
+
+    /// The file straight to the bucket, at the presigned address of its session. The token is not
+    /// sent: the bucket has no use for it.
+    async fn to_bucket(&self, url: &str, source: &str, size: u64) -> Result<(), String> {
+        let file = tokio::fs::File::open(source)
+            .await
+            .map_err(|error| format!("cannot read {source}: {error}"))?;
         let response = self
             .client
-            .post(format!("{}/api/w/{id}/upload", self.base))
-            .header("Authorization", self.authorization.as_str())
-            .query(&[
-                ("dir", paths::parent(&upload.path)),
-                ("name", paths::name(&upload.path)),
-            ])
+            .put(url)
+            .header(reqwest::header::CONTENT_LENGTH, size.to_string())
             .body(reqwest::Body::from(file))
             .send()
             .await
-            .map_err(|error| format!("cannot reach {}: {error}", self.base))?;
+            .map_err(|error| {
+                format!(
+                    "cannot send the file to the bucket: {}",
+                    error.without_url()
+                )
+            })?;
         let status = response.status();
-        let body: Value = response.json().await.unwrap_or(Value::Null);
-        if !status.is_success() {
-            return Err(body["message"]
-                .as_str()
-                .map_or_else(|| format!("the server answered {status}"), str::to_owned));
+        if status.is_success() {
+            return Ok(());
         }
-        Ok(stored_text(
-            body["path"].as_str().unwrap_or(&upload.path),
-            body["size"].as_u64().unwrap_or(0),
+        let body = response.text().await.unwrap_or_default();
+        Err(format!(
+            "the bucket refused the file: {}",
+            xml_text(&body, "Message").unwrap_or_else(|| format!("the bucket answered {status}"))
         ))
+    }
+
+    /// The file in parts of the size the server gives, each at the offset the server has for it. A
+    /// part that does not reach the server is sent again; one the server answers with another offset
+    /// goes on from the offset the server gives.
+    async fn in_parts(&self, url: &str, chunk: u64, source: &str, size: u64) -> Result<(), String> {
+        if chunk == 0 {
+            return Err("the server named no part size".to_owned());
+        }
+        let mut file = tokio::fs::File::open(source)
+            .await
+            .map_err(|error| format!("cannot read {source}: {error}"))?;
+        let mut offset = 0u64;
+        let mut lost = 0u32;
+        while offset < size {
+            let mut part = vec![0u8; chunk.min(size - offset) as usize];
+            file.seek(SeekFrom::Start(offset))
+                .await
+                .map_err(|error| format!("cannot read {source}: {error}"))?;
+            file.read_exact(&mut part)
+                .await
+                .map_err(|error| format!("cannot read {source}: {error}"))?;
+            match self.send_part(url, offset, part).await {
+                Ok(received) => {
+                    offset = received;
+                    lost = 0;
+                }
+                Err(PartError::Refused(message)) => return Err(message),
+                Err(PartError::Lost) => {
+                    lost += 1;
+                    if lost == 5 {
+                        return Err(
+                            "the server could not be reached five times in a row".to_owned()
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// One part at `offset`. Answers the offset the server has in place afterwards.
+    async fn send_part(&self, url: &str, offset: u64, part: Vec<u8>) -> Result<u64, PartError> {
+        let response = self
+            .client
+            .put(format!("{url}?offset={offset}"))
+            .body(part)
+            .send()
+            .await
+            .map_err(|_| PartError::Lost)?;
+        let status = response.status();
+        let body: Value = response.json().await.map_err(|_| PartError::Lost)?;
+        let received = body["received"].as_u64();
+        match received {
+            Some(received)
+                if status == reqwest::StatusCode::OK || status == reqwest::StatusCode::CONFLICT =>
+            {
+                Ok(received)
+            }
+            _ => Err(PartError::Refused(body["message"].as_str().map_or_else(
+                || format!("the server answered {status}"),
+                str::to_owned,
+            ))),
+        }
     }
 
     fn remember_version(&self, reply: &Value) {
@@ -532,6 +647,29 @@ fn pick_workspace(workspaces: &[Value], wanted: Option<&str>) -> Result<String, 
 
 fn stored_text(path: &str, size: u64) -> String {
     format!("Stored {path} ({size} bytes).")
+}
+
+/// Why a part did not go in: the connection failed, so it is sent again, or the server refused it.
+enum PartError {
+    Lost,
+    Refused(String),
+}
+
+/// The JSON of an answer the server gives as JSON; its message when it refused.
+async fn answered(response: reqwest::Response) -> Result<Value, String> {
+    let status = response.status();
+    if !status.is_success() {
+        let body: Value = response.json().await.unwrap_or(Value::Null);
+        return Err(body["message"]
+            .as_str()
+            .map_or_else(|| format!("the server answered {status}"), str::to_owned));
+    }
+    response.json().await.map_err(|error| {
+        format!(
+            "the server's answer could not be read: {}",
+            error.without_url()
+        )
+    })
 }
 
 // ----- protocol ---------------------------------------------------------
@@ -909,16 +1047,37 @@ fn tools() -> Vec<ToolDef> {
         ToolDef {
             name: "upload_file",
             title: "Upload file",
-            description: "Put a file into a workspace: an image, a recording, a PDF, any attachment. Give its bytes as `content_base64` (up to about 40 MB), or, when Otake's MCP process runs on the machine that has the file (`otake mcp`), where it is there as `source_path` (any size). A name that is taken gets a number; the answer gives the path written. Audio, video and images are transcribed or described by themselves when their kind is set to advanced in the settings, or on request with process_media.",
+            description: "Put a file into a workspace: an image, a recording, a PDF, any attachment. Give a file of up to 10 MB as `content_base64`. For a larger file use request_upload, send the bytes there and call finish_upload. When Otake's MCP process runs on the machine that has the file (`otake mcp`), `source_path` sends a file of any size through an upload session by itself. A name that is taken gets a number; the answer gives the path written. Audio, video and images are transcribed or described by themselves when their kind is set to advanced in the settings, or on request with process_media.",
             input: schema(
                 true,
                 vec![
                     ("path", text("Where the file goes inside the workspace, with its name, e.g. \"recordings/standup.mp3\". Folders are created.")),
-                    ("content_base64", text("The file's bytes in standard base64. Give this or `source_path`.")),
+                    ("content_base64", text("The file's bytes in standard base64, for a file of up to 10 MB. Give this or `source_path`.")),
                     ("source_path", text("Absolute path of the file on the machine that runs `otake mcp`. Give this or `content_base64`.")),
                 ],
                 &["path"],
             ),
+            hints: APPEND,
+        },
+        ToolDef {
+            name: "request_upload",
+            title: "Request upload",
+            description: "Start putting a file of up to 300 MB into a workspace, for a file too large for upload_file. The answer says how to send the bytes: a curl command for the address it gives, which takes this one file and works for 30 minutes. Send the bytes there, then call finish_upload with the upload_id. Needs write access to the workspace.",
+            input: schema(
+                true,
+                vec![
+                    ("path", text("Where the file goes inside the workspace, with its name, e.g. \"recordings/standup.mp4\". Folders are created.")),
+                    ("size", json!({"type": "integer", "minimum": 0, "maximum": MAX_UPLOAD, "description": "The file's size in bytes. The bytes sent must be exactly this many."})),
+                ],
+                &["path", "size"],
+            ),
+            hints: APPEND,
+        },
+        ToolDef {
+            name: "finish_upload",
+            title: "Finish upload",
+            description: "Store a file whose bytes were sent for request_upload. It lands in the workspace under the name it was asked for (a taken name gets a number), and the answer gives the path. Needs write access to the workspace.",
+            input: schema(true, vec![("upload_id", text("The upload_id that request_upload answered."))], &["upload_id"]),
             hints: APPEND,
         },
         ToolDef {
@@ -1274,6 +1433,13 @@ enum Action {
         path: String,
         source: Source,
     },
+    RequestUpload {
+        path: String,
+        size: u64,
+    },
+    FinishUpload {
+        upload_id: String,
+    },
     ProcessMedia {
         path: String,
     },
@@ -1397,6 +1563,13 @@ fn parse_call(name: &str, args: &Map<String, Value>) -> Result<Invocation, Strin
                     return Err("give exactly one of `content_base64` and `source_path`".to_string())
                 }
             },
+        }),
+        "request_upload" => in_workspace(Action::RequestUpload {
+            path: required_text(args, "path")?,
+            size: size_arg(args)?,
+        }),
+        "finish_upload" => in_workspace(Action::FinishUpload {
+            upload_id: required_text(args, "upload_id")?,
         }),
         "process_media" => in_workspace(Action::ProcessMedia {
             path: required_text(args, "path")?,
@@ -1635,7 +1808,7 @@ async fn run(state: &Arc<AppState>, who: &Who, invocation: Invocation) -> Result
                     session.workspace().name()
                 )));
             }
-            session_tool(&session, who.local, action).await?
+            session_tool(state, who, &session, action).await?
         }
     };
     output.text = fit(output.text, hint);
@@ -1667,11 +1840,22 @@ async fn list_workspaces(state: &AppState, caller: &Caller) -> Output {
     Output::with(text, json!({"workspaces": to_json(&workspaces)}))
 }
 
-async fn session_tool(session: &Session, local: bool, action: Action) -> Result<Output, ApiError> {
+async fn session_tool(
+    state: &AppState,
+    who: &Who,
+    session: &Arc<Session>,
+    action: Action,
+) -> Result<Output, ApiError> {
     Ok(match action {
         Action::EditNote { path, edits } => edit_note(session, &checked(&path)?, &edits).await?,
         Action::UploadFile { path, source } => {
-            upload_file(session, &checked(&path)?, source, local).await?
+            upload_file(session, &checked(&path)?, source, who.local).await?
+        }
+        Action::RequestUpload { path, size } => {
+            request_upload(state, who, session, &checked(&path)?, size).await?
+        }
+        Action::FinishUpload { upload_id } => {
+            finish_upload(state, who, session, &upload_id).await?
         }
         Action::ProcessMedia { path } => {
             let path = checked(&path)?;
@@ -1768,6 +1952,64 @@ async fn session_tool(session: &Session, local: bool, action: Action) -> Result<
             Output::with(format!("Created {}.", entry.path), to_json(&entry))
         }
     })
+}
+
+/// `request_upload`: a session for a file too large for `upload_file`, and how to send its bytes.
+async fn request_upload(
+    state: &AppState,
+    who: &Who,
+    session: &Arc<Session>,
+    path: &str,
+    size: u64,
+) -> Result<Output, ApiError> {
+    let offer = uploads::start(
+        state,
+        session,
+        &who.caller.actor,
+        uploads::Request {
+            name: paths::name(path).to_owned(),
+            dir: Some(paths::parent(path).to_owned()),
+            size,
+            direct: true,
+        },
+        &who.origin,
+    )
+    .await?;
+    let id = &offer.id;
+    let text = if offer.mode == "direct" {
+        format!(
+            "Send the bytes of {path} ({size} bytes) to the address below, in one request:\n  curl -sS -X PUT --data-binary @<file> '{}'\nThe address takes this one file for 30 minutes. Then call finish_upload with upload_id {id}.",
+            offer.url
+        )
+    } else {
+        format!(
+            "Send the bytes of {path} ({size} bytes) in parts of at most {} bytes, in order, each to the address below with the offset of its first byte:\n  curl -sS -X PUT --data-binary @<part> '{}?offset=<bytes already in place>'\nA part sent at the wrong offset is answered 409 with {{\"received\": n}}: send the next part from n. When all {size} bytes are in place, call finish_upload with upload_id {id}. The address works for 30 minutes.",
+            uploads::CHUNK,
+            offer.url
+        )
+    };
+    Ok(Output::with(text, offer.json()))
+}
+
+/// `finish_upload`: stores the file of a session whose bytes were sent.
+async fn finish_upload(
+    state: &AppState,
+    who: &Who,
+    session: &Arc<Session>,
+    upload_id: &str,
+) -> Result<Output, ApiError> {
+    let stored = uploads::finish(state, session, &who.caller.actor.id, upload_id).await?;
+    Ok(Output::with(
+        stored_text(&stored.path, stored.size),
+        to_json(&stored),
+    ))
+}
+
+/// The `size` argument: a whole number of bytes.
+fn size_arg(args: &Map<String, Value>) -> Result<u64, String> {
+    args.get("size")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "`size` must be a whole number of bytes".to_string())
 }
 
 /// A path from a caller: relative to the workspace, normalised, never escaping it.
@@ -2328,6 +2570,7 @@ mod tests {
         Who {
             caller: Caller::token(access, "t1", "test"),
             local,
+            origin: "https://notes.example".to_owned(),
         }
     }
 
@@ -2391,7 +2634,7 @@ mod tests {
         let reply =
             answer(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).expect("a reply");
         let tools = reply["result"]["tools"].as_array().expect("a tools array");
-        assert_eq!(tools.len(), 23);
+        assert_eq!(tools.len(), 25);
         for tool in tools {
             assert!(tool["name"].as_str().is_some_and(|name| !name.is_empty()));
             assert!(tool["title"].is_string());
@@ -2628,7 +2871,7 @@ mod tests {
         assert!(writer.contains(&"edit_note".to_owned()));
         assert!(writer.contains(&"create_workspace".to_owned()));
         assert!(!writer.contains(&"update_settings".to_owned()));
-        assert_eq!(names(who(Access::Admin, true)).len(), 23);
+        assert_eq!(names(who(Access::Admin, true)).len(), 25);
 
         // Calling what is hidden is refused in words the model can act on.
         let refused = answer_to(

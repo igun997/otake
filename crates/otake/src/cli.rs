@@ -427,12 +427,15 @@ async fn serve(cli: Cli, config: PathBuf, root: Option<PathBuf>) -> Result<(), S
     let app = http::router(state.clone());
     // Mails members the summaries of what changed in their workspaces.
     let notifier = tokio::spawn(crate::members::notifier(state.clone()));
+    // Syncs the workspaces that keep their files in a bucket, and sweeps upload sessions.
+    let storage = tokio::spawn(crate::storage::worker(state.clone()));
     let served = tokio::select! {
         result = async { axum::serve(listener, app).await } => result.map_err(|e| e.to_string()),
         () = shutdown_signal() => Ok(()),
         () = update::restart_requested() => Ok(()),
     };
     notifier.abort();
+    storage.abort();
     // Stops the adapters' child processes.
     state.close_all().await;
     served
@@ -618,7 +621,7 @@ async fn mcp_stdio(
     let app = http::router(state.clone());
     let served = tokio::select! {
         result = async { axum::serve(listener, app).await } => result.map_err(|e| e.to_string()),
-        result = mcp::serve_stdio(state.clone()) => result,
+        result = mcp::serve_stdio(state.clone(), url.clone()) => result,
         () = shutdown_signal() => Ok(()),
         () = update::restart_requested() => Ok(()),
     };

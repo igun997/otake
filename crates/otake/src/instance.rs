@@ -202,6 +202,50 @@ impl MailSection {
     }
 }
 
+/// Where a server keeps the files of its workspaces: next to them on the disk,
+/// or in an S3-compatible bucket (Cloudflare R2, MinIO, AWS S3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StorageKind {
+    #[default]
+    Local,
+    S3,
+}
+
+/// The bucket a server with S3 storage keeps workspace files in. The secret key is
+/// stored here and never sent back.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StorageSection {
+    pub kind: StorageKind,
+    /// `https://<account id>.r2.cloudflarestorage.com` for R2.
+    pub endpoint: String,
+    /// `auto` for R2; the region of the bucket for AWS.
+    pub region: String,
+    pub bucket: String,
+    /// Folders above the workspaces; a workspace's files sit under `<prefix>/<workspace id>/`.
+    pub prefix: String,
+    /// Addresses as `<endpoint>/<bucket>/<key>` (MinIO, R2) rather than `<bucket>.<endpoint>/<key>`.
+    pub path_style: bool,
+    pub access_key: String,
+    pub secret_key: String,
+}
+
+impl Default for StorageSection {
+    fn default() -> Self {
+        StorageSection {
+            kind: StorageKind::Local,
+            endpoint: String::new(),
+            region: "auto".into(),
+            bucket: String::new(),
+            prefix: String::new(),
+            path_style: true,
+            access_key: String::new(),
+            secret_key: String::new(),
+        }
+    }
+}
+
 /// What makes a token a connection an app obtained through OAuth: it expires
 /// and is renewed with a refresh token.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -312,6 +356,8 @@ pub struct InstanceFile {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub oauth_key: String,
     pub mail: MailSection,
+    /// Where the files of workspaces are kept (`storage.rs`).
+    pub storage: StorageSection,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<UserEntry>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

@@ -331,6 +331,8 @@ type Status = {
 | `GET /api/w/{id}/status` | | `Status` |
 | `POST /api/w/{id}/reindex` | `{"full": bool}` | 202; `full` forgets what was sent and sends everything again |
 
+`status.storage` (`{"kind", "state", "pending", "last_sync", "message"}`) tells how the sync with a bucket stands; see [Storage](#storage). With local storage it is always `{"kind": "local", "state": "idle", "pending": 0, "last_sync": null, "message": null}`.
+
 ## Files
 
 ```ts
@@ -396,7 +398,7 @@ type FileMeta = {
 | `POST /api/w/{id}/folder` | `{"path": "a/b"}` | `Entry` |
 | `POST /api/w/{id}/move` | `{"from": path, "to": path}` | `{"entry": Entry, "updated_notes": number}`; file or folder, rename or move; links in other notes are rewritten; 409 when `to` exists |
 | `DELETE /api/w/{id}/entry?path=` | | 204; moved to `.otake/trash/` |
-| `POST /api/w/{id}/upload?dir=&name=` | raw file bytes (any content type) | `Entry`; without `dir` the file goes to the attachments folder, an empty `dir` is the workspace root; an existing name gets a ` 1`, ` 2` suffix |
+| `POST /api/w/{id}/upload?dir=&name=` | raw file bytes (any content type) | `Entry`; without `dir` the file goes to the attachments folder, an empty `dir` is the workspace root; an existing name gets a ` 1`, ` 2` suffix. At most 300 MB (413 `too_large` above that); for larger files and for direct uploads to a bucket see [Uploads](#uploads) |
 | `GET /api/w/{id}/raw?path=` | | the file's bytes with its content type; `Range` supported |
 | `GET /api/w/{id}/export?path=&format=` | `format`: `docx`, `pdf` or `xlsx` | the note as a download: a Word or PDF file of all of it, or an Excel workbook of its tables (one sheet each, named after the heading above). Nothing is written to the workspace; a note without tables is 400 for `xlsx` |
 | `POST /api/w/{id}/documents` | `{"path": string, "format": "docx" \| "pdf", "markdown": string, "overwrite"?: bool}` or `{"path", "format": "xlsx", "sheets": Sheet[], "overwrite"?: bool}` | `Entry`; writes a document into the workspace. The extension of `path` must match `format` (added when missing); an existing file is 409 unless `overwrite` is set |
@@ -417,6 +419,76 @@ Minutes are a Markdown note: front matter (`type: minutes`, `source`, `date`), a
 agenda, summary, discussion per topic, numbered decisions, an action-item table, risks, open
 points, and Mermaid diagrams where the meeting described a flow or a schedule. They are written
 in the language of the transcript and never state what the recording does not.
+
+## Storage
+
+Server only (404 in the desktop app). Settings live in `instance.toml` under `[storage]`. With local storage the workspace folders are the whole story. With S3 storage the bucket keeps the same files: a workspace's files are the objects `<prefix>/<workspace id>/<path>`. Cloudflare R2 works with its defaults (region `auto`, path-style addresses, endpoint `https://<account id>.r2.cloudflarestorage.com`); so does any S3-compatible store (MinIO, AWS S3).
+
+```ts
+type Storage = {
+  kind: "local" | "s3";
+  endpoint: string; region: string; bucket: string; prefix: string;
+  path_style: boolean;
+  access_key: string;
+  secret_set: boolean;               // the secret key itself is never returned
+  max_upload: number;                // 314572800 bytes: 300 MB
+  cors_rule: string;                 // the JSON for the bucket's CORS settings
+};
+type StorageSync = {
+  kind: "local" | "s3";
+  state: "idle" | "syncing" | "failed";
+  pending: number;                   // steps the running pass still has to take
+  last_sync: number | null;          // unix ms of the last pass that finished
+  message: string | null;            // why the last pass failed
+};
+```
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /api/storage` | | `Storage` (admin) |
+| `PUT /api/storage` | the fields above, `secret_key` optional | `Storage` (admin). `secret_key` absent or null keeps the stored one; `""` clears it. With `s3` the bucket is checked first: a failed check is 400 `invalid` with the store's answer, and nothing is stored. With `local` the S3 fields are kept, so switching back needs no new entry |
+| `POST /api/storage/test` | the same fields, optional | 204, or 400 `invalid` with the store's answer (admin). Fields left out are the stored ones. Writes, reads and deletes one small object under the prefix |
+| `POST /api/storage/cors` | | `{"applied": bool, "message": string \| null}` (admin). Sets `cors_rule` on the bucket, which browsers need to upload to it straight; a refusal is `applied: false`, not an error |
+| `POST /api/w/{id}/storage/sync` | | 202; runs a pass of this workspace now |
+
+The secret key is stored in `instance.toml`, which only its owner can read.
+
+With S3 storage the sync runs in the background, one pass at a time per workspace:
+
+- A file created or changed in the workspace is uploaded; a file deleted there is deleted in the bucket.
+- An object that appears or changes in the bucket is downloaded into the workspace and indexed like any file. An object deleted in the bucket moves the local file to `.otake/trash/`.
+- Changed on both sides since the last pass: the newer one wins. A deletion gives way to a change on the other side, so an edit is never lost to a delete.
+- Hidden files, `.otake` and empty folders are not synced.
+- A pass runs a few seconds after a change, after a finished upload, when asked, and every 5 minutes. Its state is in the workspace's `status`, and a `status` event is sent when it changes.
+- A pass that fails stops at that step: every file it touched is either transferred whole or left as it was, and the next pass tries again.
+- Setting `local` again stops the sync and deletes nothing on either side.
+
+## Uploads
+
+A file goes in in two steps: ask for a session, send the bytes, then finish. A file is at most 300 MB, everywhere a file comes in: above that the answer is 413 `too_large` with `a file may be up to 300 MB`. With S3 storage the bytes go straight to the bucket. With local storage, or when a caller asks for it, they come to the server in parts of 8 MiB, which proxies that refuse large bodies accept.
+
+Sessions are kept in memory and last 30 minutes; a lapsed one takes what it received with it. Only the caller who asked may finish or give a session up, and a session of one workspace cannot be used through another.
+
+```ts
+type Offer = {
+  id: string;                                  // the upload id: for complete and DELETE
+  mode: "direct" | "server";
+  url: string;
+  method: "PUT";
+  headers: { [name: string]: string };         // send them as given
+  chunk: number | null;                        // server mode: the part size, 8388608
+  expires: number;                             // unix ms
+};
+```
+
+| Route | Body / query | Answer |
+|---|---|---|
+| `POST /api/w/{id}/uploads` | `{"name", "dir"?, "size", "direct"?: bool}` | `Offer` (write). `dir` absent is the attachments folder, `""` the workspace root. `size` is exact. `"direct": false` asks for server mode. 413 `too_large` above 300 MB |
+| `PUT /api/uploads/{ticket}?offset=<n>` | raw bytes (public: the ticket in the address is the credential) | `{"received": n, "complete": bool}`. A part starts where the bytes in place end; any other offset is 409 with `{"received": n}`, so the sender goes on from `n`. A part is at most 8 MiB unless it is the rest of the file. 404 when the ticket is unknown or the session has lapsed |
+| `POST /api/w/{id}/uploads/{upload}/complete` | | `Entry` (write): the file, under a free name, with the caller as its author in the history. 400 while the bytes are incomplete. Direct: the object must be in the bucket with the announced size; it is fetched and checked |
+| `DELETE /api/w/{id}/uploads/{upload}` | | 204 (write): gives the session up and removes what was sent, in the bucket too for a direct session. 404 for an unknown or lapsed session |
+
+In direct mode `url` is a presigned `PUT` for exactly that object and size. The signature covers the length, so the bucket refuses a body of any other size. The object's name is reserved in the bucket and in the workspace when the session starts.
 
 ## History
 
@@ -566,7 +638,9 @@ name; it may be left out while exactly one workspace is registered):
 | `edit_note` | `path`, `edits`: `[{old_text, new_text, replace_all?}]` | replaces parts of a note. Each `old_text` must match exactly and once (or pass `replace_all`); the edits apply in order, and one that does not match changes nothing. A note changed by someone else in between is refused |
 | `move` | `from`, `to` | renames or moves, links are rewritten |
 | `delete` | `path` | moves to the workspace trash |
-| `upload_file` | `path`, `content_base64` or `source_path` | puts a file into the workspace; a taken name gets a number. `content_base64` holds the bytes (about 40 MB at most). `source_path` is a file on the machine that runs `otake mcp`, of any size: with `--url` it is sent to the server from there. Over `POST /mcp` directly `source_path` is refused |
+| `upload_file` | `path`, `content_base64` or `source_path` | puts a file into the workspace; a taken name gets a number. `content_base64` holds a file of up to 10 MB. `source_path` is a file on the machine that runs `otake mcp`, of any size: with `--url` it goes through an upload session (straight to the bucket with S3 storage, else in 8 MiB parts). Over `POST /mcp` directly `source_path` is refused |
+| `request_upload` | `path`, `size` | starts a session for a file of up to 300 MB and answers how to send its bytes: a curl command for the address it gives, which is a credential for that one file, and the `upload_id`. Needs write access |
+| `finish_upload` | `upload_id` | stores a file whose bytes were sent for `request_upload`; answers its path. Needs write access |
 | `process_media` | `path` | queues one image, audio or video file for the models now, whatever the media mode; `read` it later for the result |
 | `reindex` | `full`? | sends what failed or changed to the knowledge engine again, or everything with `full` |
 | `tags` | `tag`? | all tags with counts, or the notes of one tag |
