@@ -1,0 +1,8 @@
+# Not sent to the image builder: version control, CI, build output and local dependencies.
+# The image builds the web UI and the Rust binary itself.
+.git
+.github
+target
+dist
+web/dist
+**/node_modules

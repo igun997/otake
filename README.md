@@ -30,17 +30,81 @@ notes) to a pluggable knowledge engine. The default engine is
 
 ## Install
 
-Linux desktop: download `Otake-<version>-x86_64.AppImage`, make it executable and run it. It
-is the native app: a window of its own, drawn on the graphics card, and it stops when that
-window is closed. The same file is the command line: `./Otake-*.AppImage serve`. The published
-build needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40), an X11 or XWayland
-display, and Vulkan (any current graphics driver; Mesa's software Vulkan works where there is
-no graphics card).
+Linux on x86_64. The two script installs need no root. Docker needs a running Docker daemon. Pick one.
 
-Anywhere else, or on a server: the tarball has `otake` (the server and the command line, with
-the app for the browser inside) and `otake-desktop` (the native app). Or build them (below).
+**Desktop app**, a window of its own:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/igun997/otake/main/install.sh | sh
+```
+
+The script downloads the AppImage of the latest release, checks it against the release's
+`SHA256SUMS`, and installs it as `~/.local/bin/otake`, with a menu entry. Start it with `otake`.
+The app stops when its window is closed. `OTAKE_BIN_DIR` picks another folder, and
+`OTAKE_VERSION=v0.3.0` another release.
+
+**Server and command line**, the same app headless and in the browser:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/igun997/otake/main/install.sh | sh -s -- --server
+```
+
+This installs the `otake` program from the release tarball. Set it up as described under
+[Server](#server).
+
+**Docker**, the server on `linux/amd64`, with ffmpeg inside:
+
+```bash
+docker run -d --name otake -p 7878:7878 \
+  -e OTAKE_TOKEN='a-long-random-admin-token' \
+  -v otake-config:/config -v otake-data:/data -v otake-workspaces:/workspaces \
+  ghcr.io/igun997/otake:latest
+```
+
+`OTAKE_TOKEN` is the admin token: anyone who has it is an admin, so make it long and random.
+`otake server init` asks for at least 16 characters with no spaces, a good rule here too.
+
+The volumes keep the settings and tokens (`/config`), the knowledge engine (`/data`) and the
+workspaces (`/workspaces`). The same as a Compose file:
+
+```yaml
+services:
+  otake:
+    image: ghcr.io/igun997/otake:latest
+    restart: unless-stopped
+    ports:
+      - "7878:7878"
+    environment:
+      OTAKE_TOKEN: ${OTAKE_TOKEN:?set OTAKE_TOKEN in .env or the shell}
+    volumes:
+      - otake-config:/config
+      - otake-data:/data
+      - otake-workspaces:/workspaces
+
+volumes:
+  otake-config:
+  otake-data:
+  otake-workspaces:
+```
+
+**Build from source**: see [Build](#build).
+
+The release binaries are built on Ubuntu 22.04, so they need glibc 2.35 or newer. The desktop app needs an X11 or XWayland display and Vulkan (any current graphics driver; Mesa's software Vulkan works where there is no graphics card). Media needs ffmpeg and ffprobe on `PATH` (Debian and Ubuntu: `sudo apt install ffmpeg`). The Docker image includes both.
+
+## First steps
+
+Desktop app: start `otake`. The first start asks for a folder: create a workspace in a new folder, or open a folder that already holds Markdown files. The first run of a workspace lists what is missing. Install the knowledge engine there, or with `otake uteke install`. Starting Otake does not download it on its own.
+
+Server or Docker:
+
+1. Open `http://localhost:7878` (or the address you set) and sign in with the admin token.
+2. Create a workspace. It becomes a folder under the workspace root (`/workspaces` in the image).
+3. Install the knowledge engine once: `otake uteke install`, or in the image `docker exec otake otake uteke install`. Then restart the server so that its workspaces start with the engine (`docker restart otake` in the image).
+4. Give each device its own token rather than sharing the admin token: `otake server token add laptop` (in the image: `docker exec otake otake server token add laptop`). The secret is shown once. Restart the server to accept the new token.
 
 ## Run
+
+The tarball has two programs. `otake-desktop` is the native app. `otake` is the command line and the server; with no command it opens the same app in a browser window. The AppImage is the native app alone, and `install.sh` installs it as `otake`, so there `otake` with no command opens the native app. The examples use the tarball names.
 
 ```bash
 otake-desktop                           # the native app, with the workspaces last open
@@ -78,6 +142,8 @@ otake server token list | revoke <name>
 `otake server init --yes` takes every default without asking (`--root`, `--host`, `--port`,
 `--token`, `--whisper-model`, `--no-whisper` choose). Only hashes of tokens are stored. There
 is no TLS built in: put a reverse proxy in front on a network you do not trust.
+
+`--token` or `OTAKE_TOKEN` gives an admin token for one run without storing it; `otake serve` accepts it next to the stored tokens. The Docker image is set up this way.
 
 To work on a server's workspace from the desktop: Settings, Connect, add the server with a
 device token, then link a workspace to it or clone one from it. Both sides keep working
