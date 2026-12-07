@@ -42,6 +42,7 @@ const DAY_MS: i64 = 24 * HOUR_MS;
 
 /// How this installation gets a newer version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Install {
     /// This program replaces itself: an AppImage, or a program of the tarball in a writable folder.
     #[serde(rename = "self")]
@@ -943,6 +944,14 @@ mod tests {
 
     fn version(text: &str) -> Version {
         parse_tag(text).expect("a version")
+    }
+
+    #[test]
+    fn the_ways_to_install_are_named_as_the_front_ends_read_them() {
+        let named = |install: Install| serde_json::to_value(install).expect("a value");
+        assert_eq!(named(Install::SelfReplace), "self");
+        assert_eq!(named(Install::Image), "image");
+        assert_eq!(named(Install::Manual), "manual");
     }
 
     fn release(tag: &str, assets: &[(&str, &str)]) -> Release {

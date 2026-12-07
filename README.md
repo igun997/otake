@@ -23,6 +23,11 @@ notes) to a pluggable knowledge engine. The default engine is
   Excel workbook with working formulas; agents write documents and workbooks too.
 - **Server and sync**: `otake serve` is the same app headless, behind access tokens; a desktop
   workspace links to a server workspace and files flow both ways, live.
+- **Teams**: on a server, people are invited by mail into single workspaces as editors or
+  viewers, get summaries of changes by mail, and every version of a note is kept with who
+  wrote it.
+- **Updates**: the desktop app updates itself from the releases; `otake update` does it for a
+  server.
 - **Agents**: an [MCP](docs/api.md#mcp) server over HTTP and stdio, and the same
   [HTTP API](docs/api.md) the UI uses. Agents read, write, edit, upload files, start
   processing and change settings; apps sign in with OAuth, and a token can be read only.
@@ -160,11 +165,36 @@ is no TLS built in: put a reverse proxy in front on a network you do not trust.
 
 `--token` or `OTAKE_TOKEN` gives an admin token for one run without storing it; `otake serve` accepts it next to the stored tokens. The Docker image is set up this way.
 
-To work on a server's workspace from the desktop: Settings, Connect, add the server with a
-device token, then link a workspace to it or clone one from it. Both sides keep working
+To work on a server's workspace from the desktop: Settings, Servers, add the server and sign
+in with the email and password of your account there (admins: with an access token), then link
+a workspace to it or clone one from it. Both sides keep working
 offline; a file changed on both sides is kept twice, the server's version as
 `Name (conflict <server> <date> <time>).md`. While linked, recordings are transcribed and
 minutes are written by the server.
+
+### Team: members, mail, history
+
+A server can be shared. The app on your own machine needs none of this.
+
+- **Mail**: after the first sign-in the admin opens Settings, Email and gives the SMTP server
+  (host, port, STARTTLS, TLS or none, user, password, From address) and the public address of
+  the server, which links in mails start with. Send test mail checks it.
+- **Members**: Settings, Members invites people by email into the workspace on screen, as
+  editor (reads and changes) or viewer (reads). The mail carries a link, good for 7 days, where
+  they choose a name and a password. Without a mail server the link is shown to pass on by hand.
+  A member sees only the workspaces they were invited to. Someone removed from their last
+  workspace loses the account.
+- **Signing in**: members use email and password; the admin uses the token. Forgot password
+  mails a reset link. A member makes personal tokens (Settings, Access tokens) for agents and
+  for the desktop app, which also signs in with email and password by itself.
+- **Summaries by mail**: a member gets one mail about what others changed in a workspace once
+  the changes are 10 minutes old, never about their own. Settings, Account turns it off per
+  workspace.
+- **History**: every change of a file is kept with who made it and when: a member, a token by
+  its name, or "outside Otake" for a file changed on disk. The details panel lists the
+  history of the file on screen; an earlier version of a note can be opened, compared with the
+  current one and restored. Up to 100 versions are kept per file. Agents read it with the
+  `history` tool.
 
 ### Speech to text and minutes
 
@@ -196,7 +226,7 @@ sends `Authorization: Bearer <token>`. Settings, Connect shows the exact configu
 
 | An agent can | With |
 |---|---|
-| find and read | `list_workspaces`, `list`, `search`, `read`, `tags`, `similar` |
+| find and read | `list_workspaces`, `list`, `search`, `read`, `history`, `tags`, `similar` |
 | write | `write_note`, `append_note`, `edit_note` (change part of a note), `daily_note`, `move`, `delete` (to the trash) |
 | send files and have them processed | `upload_file`, `process_media` (transcribe or describe now), `create_minutes`, `reindex` |
 | make documents | `export_note`, `create_document`, `create_spreadsheet` |

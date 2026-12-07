@@ -536,6 +536,32 @@ Routes the other side answers:
 | `DELETE /api/w/{id}/sync/file?path=&base=` | | 204; 409 `conflict` when the content is not `base` |
 | `GET /api/w/{id}/sync/derived?hash=` | | the stored transcript or description of the file with that content: `{"status": "done" \| "failed" \| "pending" \| "none", "text": string \| null, "model": string \| null, "error": string \| null, "processed_at": number \| null, "template": string \| null, "speakers": [{"id", "seconds"}], "names": {"S1": "Budi"}}`; `none`: nothing is stored and this side is not going to produce it. `template` is `text` with `{{S1}}` in place of the speakers' names |
 
+## Updates
+
+Otake follows the releases of its GitHub repository. Nothing is installed on a server unless
+an admin asks; the desktop app installs by itself when `Update automatically` is on.
+
+```ts
+type Update = {
+  current: string; latest: string | null; available: boolean;
+  checked: number | null;        // when GitHub last answered
+  notes_url: string | null;
+  install: "self" | "image" | "manual";  // self: this program can replace itself; image: it runs in the
+                                         // container image (pull the new one); manual: anything else
+  state: "idle" | "checking" | "downloading" | "ready" | "failed";
+  progress: number | null;       // 0 to 100 while downloading and the size is known
+  message: string | null;        // why the last check or install failed
+};
+```
+
+| Route | Answer |
+|---|---|
+| `GET /api/update?refresh=<bool>` | `Update` (admin). GitHub is asked at most once an hour unless `refresh` is true |
+| `POST /api/update` | 202 (admin): download the release's file, check it against the release's `SHA256SUMS`, replace this program. 409 when one is in progress or `install` is not `self` |
+| `POST /api/update/restart` | 202 (admin): restart into the installed version. A server closes its workspaces and replaces its process with the new program and the same arguments |
+
+`otake update` does the same from the command line (`--check` only reports).
+
 ## MCP
 
 `POST /mcp` speaks the Model Context Protocol (Streamable HTTP, JSON answers) with the same
@@ -550,7 +576,8 @@ bridges to a server.
 What a caller may use follows its token: a `readonly` token is offered the tools that only
 read, and the two settings tools need `admin`. `tools/list` shows only what the caller may
 call; calling another tool answers a tool error that says why. `otake mcp` on the machine
-itself has full access.
+itself has full access. A member's token, or an app a member connected, works in that
+member's workspaces only, with the member's role in each; `create_workspace` is not theirs.
 
 Tools (every tool but `list_workspaces` and `create_workspace` takes `workspace`: an id or a
 name; it may be left out while exactly one workspace is registered):
@@ -561,6 +588,7 @@ name; it may be left out while exactly one workspace is registered):
 | `search` | `query`, `mode`?, `limit`? | hits with path, title, snippet |
 | `read` | `path` | a note's Markdown, or the transcript/description/text of an attachment, plus tags, links and backlinks |
 | `list` | `folder`? | entries below a folder |
+| `history` | `path`, `limit`? | who changed a file and when, newest first |
 | `write_note` | `path`, `content`, `overwrite`? | creates a note; replaces one only with `overwrite` |
 | `append_note` | `path`, `content` | appends to a note, creating it when missing |
 | `edit_note` | `path`, `edits`: `[{old_text, new_text, replace_all?}]` | replaces parts of a note. Each `old_text` must match exactly and once (or pass `replace_all`); the edits apply in order, and one that does not match changes nothing. A note changed by someone else in between is refused |

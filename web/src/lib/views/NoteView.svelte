@@ -120,26 +120,28 @@
           </span>
         {/if}
         <span class="status" aria-live="polite">{status}</span>
-        <div class="mode-toggle" role="group" aria-label="View mode">
-          <button
-            class="icon-btn"
-            aria-pressed={ui.mode === 'edit'}
-            aria-label="Editing"
-            title="Editing (Ctrl+E)"
-            onclick={() => ui.setMode('edit')}
-          >
-            <PenLine size={15} aria-hidden="true" />
-          </button>
-          <button
-            class="icon-btn"
-            aria-pressed={ui.mode === 'read'}
-            aria-label="Reading"
-            title="Reading (Ctrl+E)"
-            onclick={() => ui.setMode('read')}
-          >
-            <Eye size={15} aria-hidden="true" />
-          </button>
-        </div>
+        {#if session.canWrite}
+          <div class="mode-toggle" role="group" aria-label="View mode">
+            <button
+              class="icon-btn"
+              aria-pressed={ui.mode === 'edit'}
+              aria-label="Editing"
+              title="Editing (Ctrl+E)"
+              onclick={() => ui.setMode('edit')}
+            >
+              <PenLine size={15} aria-hidden="true" />
+            </button>
+            <button
+              class="icon-btn"
+              aria-pressed={ui.mode === 'read'}
+              aria-label="Reading"
+              title="Reading (Ctrl+E)"
+              onclick={() => ui.setMode('read')}
+            >
+              <Eye size={15} aria-hidden="true" />
+            </button>
+          </div>
+        {/if}
       </div>
     {/snippet}
   </ViewHeader>
@@ -194,8 +196,8 @@
           <LineDiff lines={diff} />
         {:else if viewing}
           <NoteReader doc={{ path, text: viewing.content }} />
-        {:else if ui.mode === 'edit'}
-          <NoteEditor doc={current} readOnly={!session.canWrite} />
+        {:else if ui.mode === 'edit' && session.canWrite}
+          <NoteEditor doc={current} />
         {:else}
           <NoteReader doc={current} />
         {/if}
