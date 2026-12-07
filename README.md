@@ -251,14 +251,14 @@ sends `Authorization: Bearer <token>`. Settings, Connect shows the exact configu
 |---|---|
 | find and read | `list_workspaces`, `list`, `search`, `read`, `history`, `tags`, `similar` |
 | write | `write_note`, `append_note`, `edit_note` (change part of a note), `daily_note`, `move`, `delete` (to the trash) |
-| send files and have them processed | `upload_file`, `process_media` (transcribe or describe now), `create_minutes`, `reindex` |
+| send files and have them processed | `upload_file` (small files), `request_upload` and `finish_upload` (up to 300 MB, straight to the bucket when there is one), `process_media` (transcribe or describe now), `create_minutes`, `reindex` |
 | make documents | `export_note`, `create_document`, `create_spreadsheet` |
 | manage | `create_workspace`, `get_settings`, `update_settings` (admin access) |
 
 A read-only token (`otake server token add <name> --role readonly`, or Settings, Tokens) sees
 and can call only the tools that read. To send a recording from your machine to a server, run
-`otake mcp --url … --token …` there and give `upload_file` the file's path: it is sent whatever
-its size.
+`otake mcp --url … --token …` there and give `upload_file` the file's path: it goes up in parts,
+or straight to the bucket, up to 300 MB.
 
 ### Documents
 
