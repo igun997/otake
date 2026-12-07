@@ -10,20 +10,24 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    canvas, div, point, px, AnyElement, App, AsyncApp, ClickEvent, Context, Div, Entity,
-    FontWeight, KeyDownEvent, ScrollHandle, SharedString, Stateful, Subscription, Window,
+    canvas, div, point, px, AnyElement, App, AsyncApp, AsyncWindowContext, ClickEvent, Context,
+    Div, Entity, FontWeight, KeyDownEvent, ScrollHandle, SharedString, Stateful, Subscription,
+    WeakEntity, Window,
 };
 
-use crate::api::ApiError;
+use crate::api::{ApiError, Edited};
 use crate::app::Otake;
 use crate::assets::IconName;
+use crate::diff::diff_lines;
 use crate::docs::{renamed_path, Doc, DocEvent};
 use crate::paths;
 use crate::shell::header::Header;
 use crate::theme::{self, ActivePalette as _};
+use crate::times::{format_time, now_ms, relative_time};
 use crate::ui::{self, ToastKind};
 use crate::views::editor::NoteEditor;
 use crate::views::reader::{Reader, ReaderEvent};
+use crate::views::revision;
 use crate::workspace::{Changed, Workspace};
 
 /// Below this width of the page area the page margins shrink.
@@ -38,12 +42,28 @@ struct Rename {
     _submitted: Subscription,
 }
 
+/// The reading view of a saved state of the note, open in place of the note.
+struct Viewer {
+    /// The revision shown, by its id.
+    id: String,
+    reader: Entity<Reader>,
+    _following: Subscription,
+}
+
 pub struct NoteView {
     path: String,
     workspace: Entity<Workspace>,
     doc: Entity<Doc>,
     editor: Option<Entity<NoteEditor>>,
     reader: Option<(Entity<Reader>, Subscription)>,
+    /// The saved state on screen, when the viewer shows one.
+    viewer: Option<Viewer>,
+    /// The latest change to the note, for the "Edited by" line.
+    edited: Option<Edited>,
+    /// Counts the meta questions asked, so that a late answer to an old one is dropped.
+    edited_asked: u64,
+    /// A restore is being written.
+    restoring: bool,
     rename: Option<Rename>,
     /// A line to bring into view. Shared with the paint that scrolls to it.
     reveal: Rc<Cell<Option<u32>>>,
@@ -55,7 +75,7 @@ pub struct NoteView {
     narrow: Rc<Cell<bool>>,
     /// The editor's content height last drawn, to size the editor once it is known.
     content_height: f32,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: Vec<Subscription>,
 }
 
 impl NoteView {
@@ -71,6 +91,7 @@ impl NoteView {
                 |this: &mut Self, _, change: &Changed, cx| match change {
                     Changed::Moved { from, to } if paths::is_within(&this.path, from) => {
                         this.path = paths::remap(&this.path, from, to);
+                        this.load_edited(cx);
                         cx.notify();
                     }
                     Changed::Reveal { path, line } if *path == this.path => {
@@ -78,6 +99,8 @@ impl NoteView {
                         this.reveal_frames.set(0);
                         cx.notify();
                     }
+                    Changed::Meta { path } if *path == this.path => this.load_edited(cx),
+                    Changed::Viewer => cx.notify(),
                     _ => {}
                 },
             );
@@ -91,20 +114,157 @@ impl NoteView {
                 ui::show_toast(window, cx, ToastKind::Error, message.clone());
             }
         });
-        NoteView {
+        let mut view = NoteView {
             path,
             workspace,
             doc,
             editor: None,
             reader: None,
+            viewer: None,
+            edited: None,
+            edited_asked: 0,
+            restoring: false,
             rename: None,
             reveal: Rc::new(Cell::new(None)),
             reveal_frames: Rc::new(Cell::new(0)),
             scroll: ScrollHandle::new(),
             narrow: Rc::new(Cell::new(false)),
             content_height: 0.,
-            _subscriptions: [changes, following, failures],
+            _subscriptions: vec![changes, following, failures],
+        };
+        view.load_edited(cx);
+        view
+    }
+
+    /// The latest change to the note, from its meta.
+    fn load_edited(&mut self, cx: &mut Context<Self>) {
+        self.edited_asked += 1;
+        let asked = self.edited_asked;
+        let workspace = self.workspace.read(cx);
+        let call = workspace.api().meta(workspace.id(), &self.path);
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let answer = call.await;
+            this.update(cx, |this, cx| {
+                if let (true, Ok(meta)) = (this.edited_asked == asked, answer) {
+                    this.edited = meta.edited;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The reading view of the saved state `id`, whose text is `content`.
+    fn new_viewer(
+        &self,
+        id: String,
+        content: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Viewer {
+        let (workspace, path) = (self.workspace.clone(), self.path.clone());
+        let reader = cx.new(|cx| Reader::new(workspace, path.clone(), window, cx));
+        reader.update(cx, |reader, cx| reader.set_source(&path, &content, cx));
+        let following = cx.subscribe_in(
+            &reader,
+            window,
+            |this: &mut Self, _, event: &ReaderEvent, window, cx| {
+                // A saved state is read only: its task boxes do nothing.
+                if !matches!(event, ReaderEvent::ToggleTask { .. }) {
+                    this.reader_event(event, window, cx);
+                }
+            },
+        );
+        Viewer {
+            id,
+            reader,
+            _following: following,
         }
+    }
+
+    pub fn toggle_changes(&mut self, cx: &mut Context<Self>) {
+        self.workspace
+            .update(cx, |workspace, cx| workspace.toggle_changes(cx));
+    }
+
+    pub fn close_revision(&mut self, cx: &mut Context<Self>) {
+        self.workspace
+            .update(cx, |workspace, cx| workspace.close_revision(cx));
+    }
+
+    /// "Restore this version": the saved state is written back as the new
+    /// text of the note. Unsaved edits go to disk first, so they stay in the
+    /// history next to the restored text.
+    pub fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.restoring {
+            return;
+        }
+        let workspace = self.workspace.read(cx);
+        let Some(viewing) = workspace
+            .revision
+            .as_ref()
+            .filter(|viewing| viewing.path == self.path)
+        else {
+            return;
+        };
+        let (id, when) = (viewing.revision.id.clone(), viewing.revision.time);
+        let (api, workspace_id) = (workspace.api().clone(), workspace.id().to_owned());
+        let path = self.path.clone();
+        let flush = self.doc.update(cx, |doc, _| doc.start_write(false));
+        let doc = self.doc.clone();
+        let call = api.restore_revision(&workspace_id, &id);
+        self.restoring = true;
+        cx.notify();
+        cx.spawn_in(
+            window,
+            async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
+                if let Some((text, write)) = flush {
+                    let answer = write.await;
+                    doc.update(cx, |doc, cx| doc.finish_write(text, answer, cx));
+                }
+                let answer = call.await;
+                this.update_in(cx, |this, window, cx| {
+                    this.restoring = false;
+                    match answer {
+                        Ok(restored) => {
+                            this.workspace.update(cx, |workspace, cx| {
+                                workspace.close_revision(cx);
+                                workspace.doc_disk_changed(&path, restored.mtime, cx);
+                                workspace.history_changed(&path, cx);
+                            });
+                            ui::show_toast(
+                                window,
+                                cx,
+                                ToastKind::Ok,
+                                format!("Restored the version of {}.", format_time(when)),
+                            );
+                        }
+                        Err(error) => ui::show_toast(window, cx, ToastKind::Error, error.message),
+                    }
+                    cx.notify();
+                })
+                .ok();
+            },
+        )
+        .detach();
+    }
+
+    /// What the saved state on screen has that the note does not, and the
+    /// other way round, as the lines of the diff.
+    fn changes_view(&self, cx: &App) -> Div {
+        let text: &str = self
+            .doc
+            .read(cx)
+            .buffer()
+            .map_or("", |buffer| buffer.text());
+        let saved = self
+            .workspace
+            .read(cx)
+            .revision
+            .as_ref()
+            .map_or("", |viewing| viewing.content.as_str());
+        revision::changes(&diff_lines(saved, text), cx)
     }
 
     /// Reading mode shows the text the note holds now.
@@ -283,9 +443,19 @@ impl Render for NoteView {
                 "Saved"
             }
         });
-        let header = Header::for_path(&self.workspace, &self.path, title.clone())
-            .status(header_status.unwrap_or(""))
-            .action(self.mode_buttons(editing, cx));
+        let mut header = Header::for_path(&self.workspace, &self.path, title.clone())
+            .status(header_status.unwrap_or(""));
+        if let Some(edited) = &self.edited {
+            let who = edited
+                .by
+                .as_ref()
+                .map_or("Outside Otake", |by| by.name.as_str());
+            header = header.edited(
+                format!("Edited by {who}, {}", relative_time(edited.time, now_ms())),
+                format_time(edited.time),
+            );
+        }
+        let header = header.action(self.mode_buttons(editing, cx));
 
         let doc = self.doc.read(cx);
         let Some(buffer) = doc.buffer() else {
@@ -315,6 +485,32 @@ impl Render for NoteView {
         };
         let (missing, conflict, external) =
             (buffer.missing(), buffer.conflict(), buffer.external());
+
+        // The saved state on screen: its reading view is made when it opens.
+        let revision_id = self
+            .workspace
+            .read(cx)
+            .revision
+            .as_ref()
+            .filter(|viewing| viewing.path == self.path)
+            .map(|viewing| viewing.revision.id.clone());
+        if revision_id.as_deref() != self.viewer.as_ref().map(|viewer| viewer.id.as_str()) {
+            self.viewer = match revision_id {
+                Some(id) => {
+                    let content = self
+                        .workspace
+                        .read(cx)
+                        .revision
+                        .as_ref()
+                        .map(|viewing| viewing.content.clone())
+                        .unwrap_or_default();
+                    Some(self.new_viewer(id, content, window, cx))
+                }
+                None => None,
+            };
+        }
+        let viewing = self.viewer.is_some();
+        let show_changes = self.workspace.read(cx).show_changes;
 
         // Show what the editor or reader needs, once the note is on screen.
         if editing && self.editor.is_none() {
@@ -354,23 +550,41 @@ impl Render for NoteView {
             }
         }
 
-        let body: AnyElement = match &self.editor {
-            Some(editor) => {
-                let editor = editor.clone();
-                let height = editor.read(cx).content_height(cx);
-                if (height - self.content_height).abs() > 0.5 {
-                    self.content_height = height;
-                    cx.notify();
+        let body: AnyElement = if viewing && show_changes {
+            self.changes_view(cx).into_any_element()
+        } else if let Some(viewer) = &self.viewer {
+            viewer.reader.clone().into_any_element()
+        } else {
+            match &self.editor {
+                Some(editor) => {
+                    let editor = editor.clone();
+                    let height = editor.read(cx).content_height(cx);
+                    if (height - self.content_height).abs() > 0.5 {
+                        self.content_height = height;
+                        cx.notify();
+                    }
+                    editor.into_any_element()
                 }
-                editor.into_any_element()
+                None => match &self.reader {
+                    Some((reader, _)) => reader.clone().into_any_element(),
+                    None => div().into_any_element(),
+                },
             }
-            None => match &self.reader {
-                Some((reader, _)) => reader.clone().into_any_element(),
-                None => div().into_any_element(),
-            },
         };
         let reveal = match &self.reader {
-            Some((reader, _)) if self.editor.is_none() => Some(self.reveal_canvas(reader.clone())),
+            Some((reader, _)) if self.editor.is_none() && !viewing => {
+                Some(self.reveal_canvas(reader.clone()))
+            }
+            _ => None,
+        };
+        let bar = match self.workspace.read(cx).revision.as_ref() {
+            Some(viewing) if viewing.path == self.path => Some(revision::bar(
+                viewing,
+                show_changes,
+                self.restoring,
+                &cx.entity().downgrade(),
+                cx,
+            )),
             _ => None,
         };
 
@@ -381,7 +595,7 @@ impl Render for NoteView {
             theme::PAGE_PAD
         };
         let viewport = window.viewport_size();
-        let title_row = self.title_row(&title, &palette, cx);
+        let title_row = self.title_row(&title, viewing, &palette, cx);
 
         let banner = if missing {
             Some((
@@ -515,6 +729,7 @@ impl Render for NoteView {
             .flex()
             .flex_col()
             .child(header)
+            .when_some(bar, |column, bar| column.child(bar))
             .when_some(banner_row, |column, row| column.child(row))
             .child(
                 div()
@@ -538,6 +753,7 @@ impl NoteView {
     fn title_row(
         &self,
         title: &str,
+        viewing: bool,
         palette: &crate::theme::Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -546,6 +762,10 @@ impl NoteView {
             .font_weight(FontWeight::BOLD)
             .line_height(gpui_kit::relative(1.2))
             .mb(px(16.));
+        // A saved state has a name that is not changed here.
+        if viewing {
+            return row.child(title.to_owned()).into_any_element();
+        }
         if let Some(rename) = &self.rename {
             return row
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {

@@ -9,6 +9,7 @@ mod api;
 mod app;
 mod assets;
 mod dialogs;
+mod diff;
 mod docs;
 #[cfg(debug_assertions)]
 mod gallery;
@@ -20,6 +21,7 @@ mod paths;
 mod prefs;
 mod shell;
 mod theme;
+mod times;
 mod ui;
 mod updates;
 mod views;

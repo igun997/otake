@@ -4,6 +4,7 @@ mod editor;
 mod graph;
 mod media;
 mod note;
+mod revision;
 pub use note::toggle_mode;
 mod other;
 pub mod picker;

@@ -314,6 +314,48 @@ pub struct FileMeta {
     pub backlinks: Vec<Backlink>,
     pub media: Option<MediaState>,
     pub minutes: Option<MinutesState>,
+    /// The latest change to the file, when it has a history.
+    #[serde(default)]
+    pub edited: Option<Edited>,
+}
+
+/// Who made a change. Where a revision has no actor, the file was changed
+/// outside Otake.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Actor {
+    pub name: String,
+}
+
+/// The latest change to a file. `time` is Unix milliseconds.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Edited {
+    pub by: Option<Actor>,
+    pub time: i64,
+}
+
+/// A saved state of a file. `time` is Unix milliseconds; `text` says whether
+/// its content is kept, so that it can be opened and restored.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Revision {
+    pub id: String,
+    pub time: i64,
+    /// `created`, `edited`, `deleted`, `moved` or `restored`.
+    pub action: String,
+    pub by: Option<Actor>,
+    pub text: bool,
+}
+
+/// A revision with its content, when the content is kept.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RevisionContent {
+    pub revision: Revision,
+    pub content: Option<String>,
+}
+
+/// What a restore wrote: the file's new modification time.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Restored {
+    pub mtime: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -768,6 +810,21 @@ impl Api {
         )
     }
 
+    /// Connects this Otake to the server at `url` with an account's email and
+    /// password. The server answers with a personal token, which is kept.
+    pub fn add_connection_with_password(
+        &self,
+        url: &str,
+        email: &str,
+        password: &str,
+        name: Option<&str>,
+    ) -> Call<Connection> {
+        self.post(
+            "/api/connections".into(),
+            json!({"url": url, "email": email, "password": password, "name": name}),
+        )
+    }
+
     pub fn remove_connection(&self, id: &str) -> Call<()> {
         self.call(
             Method::DELETE,
@@ -1045,6 +1102,27 @@ impl Api {
 
     pub fn meta(&self, ws: &str, path: &str) -> Call<FileMeta> {
         self.get_with(Self::of(ws, "/meta"), Self::at(path))
+    }
+
+    /// The saved states of one file, newest first.
+    pub fn revisions(&self, ws: &str, path: &str) -> Call<Vec<Revision>> {
+        let mut query = Self::at(path);
+        query.push(("limit", "50".to_owned()));
+        self.get_with(Self::of(ws, "/history"), query)
+    }
+
+    pub fn revision(&self, ws: &str, id: &str) -> Call<RevisionContent> {
+        self.get(Self::of(ws, &format!("/history/{id}")))
+    }
+
+    /// Writes the content of a revision back as a new revision of its file.
+    pub fn restore_revision(&self, ws: &str, id: &str) -> Call<Restored> {
+        self.call(
+            Method::POST,
+            Self::of(ws, &format!("/history/{id}/restore")),
+            Vec::new(),
+            Body::None,
+        )
     }
 
     /// What the links written in the note at `from` point to.

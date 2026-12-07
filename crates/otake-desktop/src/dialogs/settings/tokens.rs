@@ -12,13 +12,12 @@ use gpui_kit::{
 use crate::api::{Api, Token, TokenRole};
 use crate::assets::IconName;
 use crate::theme::{self, ActivePalette as _};
+use crate::times::format_time;
 use crate::ui::{
     ask_confirm, chip, field, icon, icon_button, notice, row, rows, show_toast, stack, Button,
     ConfirmPrompt, Select, SelectOption, TextField, ToastKind, Tone,
 };
 use crate::workspace::Workspace;
-
-use super::sync::format_time;
 
 /// The body of the section, without its title: the settings dialog lays
 /// it out among the others.

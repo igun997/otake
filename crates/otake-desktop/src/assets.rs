@@ -36,6 +36,7 @@ icon_assets!(
         Eye,
         File,
         FilePlus,
+        FileDiff,
         FileText,
         Film,
         Folder,
