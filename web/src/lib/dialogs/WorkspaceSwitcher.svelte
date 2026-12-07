@@ -117,18 +117,20 @@
     {/each}
   </ul>
 
-  <div class="sep" role="separator"></div>
+  {#if session.write}
+    <div class="sep" role="separator"></div>
 
-  <button type="button" class="action" onclick={() => ui.openDialog('new-workspace')}>
-    <Plus size={16} aria-hidden="true" /> New workspace
-  </button>
-  {#if session.mode === 'desktop'}
-    <button type="button" class="action" onclick={() => ui.openDialog('open-folder')}>
-      <FolderOpen size={16} aria-hidden="true" /> Open folder…
+    <button type="button" class="action" onclick={() => ui.openDialog('new-workspace')}>
+      <Plus size={16} aria-hidden="true" /> New workspace
     </button>
-    <button type="button" class="action" onclick={() => ui.openDialog('clone')}>
-      <CloudDownload size={16} aria-hidden="true" /> Clone from a server…
-    </button>
+    {#if session.mode === 'desktop'}
+      <button type="button" class="action" onclick={() => ui.openDialog('open-folder')}>
+        <FolderOpen size={16} aria-hidden="true" /> Open folder…
+      </button>
+      <button type="button" class="action" onclick={() => ui.openDialog('clone')}>
+        <CloudDownload size={16} aria-hidden="true" /> Clone from a server…
+      </button>
+    {/if}
   {/if}
 </div>
 

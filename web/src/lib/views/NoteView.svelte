@@ -6,6 +6,7 @@
   import { docs, type NoteDoc } from '../stores/docs.svelte';
   import { history } from '../stores/history.svelte';
   import { meta } from '../stores/meta.svelte';
+  import { session } from '../stores/session.svelte';
   import { ui } from '../stores/ui.svelte';
   import { errorMessage, formatTime, noteTitle, relativeTime } from '../util';
   import LineDiff from './LineDiff.svelte';
@@ -181,7 +182,11 @@
               onblur={() => void commitRename()}
             />
           {:else}
-            <button class="title" title="Rename" onclick={startRename}>{noteTitle(path)}</button>
+            {#if session.canWrite}
+              <button class="title" title="Rename" onclick={startRename}>{noteTitle(path)}</button>
+            {:else}
+              <span class="title">{noteTitle(path)}</span>
+            {/if}
           {/if}
         </h1>
 
@@ -190,7 +195,7 @@
         {:else if viewing}
           <NoteReader doc={{ path, text: viewing.content }} />
         {:else if ui.mode === 'edit'}
-          <NoteEditor doc={current} />
+          <NoteEditor doc={current} readOnly={!session.canWrite} />
         {:else}
           <NoteReader doc={current} />
         {/if}

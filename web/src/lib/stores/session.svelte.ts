@@ -1,10 +1,12 @@
 import {
   api,
+  team,
   onUnauthorized,
   setCurrentWorkspace,
   type AppInfo,
   type Mode,
   type Settings,
+  type Me,
   type WorkspaceInfo,
 } from '../api';
 import { errorMessage } from '../util';
@@ -17,15 +19,26 @@ import { ui } from './ui.svelte';
 import { workspace } from './workspace.svelte';
 
 /** Which top-level screen is shown. */
-export type Phase = 'loading' | 'login' | 'consent' | 'picker' | 'setup' | 'workspace' | 'error';
+export type Phase = 'loading' | 'login' | 'consent' | 'picker' | 'setup' | 'workspace' | 'error' | 'invite' | 'reset';
+/** A page a mail link opens: an invitation, or a password reset. */
+export type PublicRoute = { kind: 'invite' | 'reset'; code: string };
 
 const WORKSPACE_PATH = /^\/w\/([0-9a-f]{32})\/?$/;
 /** The OAuth consent page. Its address is kept: nothing here may rewrite it. */
 const CONSENT_PATH = /^\/oauth\/authorize\/?$/;
+/** The invitation (`/invite/<code>`) and password reset (`/reset/<code>`) pages: they work signed out. */
+const PUBLIC_PATH = /^\/(invite|reset)\/([^/]+)\/?$/;
 
 /** The workspace the address bar names (`/w/<id>`), or null. */
 function urlWorkspaceId(): string | null {
   return WORKSPACE_PATH.exec(window.location.pathname)?.[1] ?? null;
+}
+
+/** The public page the address names, or null. */
+function publicRoute(): PublicRoute | null {
+  const match = PUBLIC_PATH.exec(window.location.pathname);
+  if (!match) return null;
+  return { kind: match[1] === 'invite' ? 'invite' : 'reset', code: match[2] ?? '' };
 }
 
 /** Writes the address of a workspace (or the picker, for null) without reloading the page. */
@@ -50,6 +63,18 @@ class SessionStore {
   workspaceId = $state<string | null>(null);
   settings = $state.raw<Settings | null>(null);
   error = $state('');
+  /** True on a server with members: the sign-in screen then asks for email and password first. */
+  accounts = $state(false);
+  /** The signed-in member; null for a token caller. */
+  user = $state<Me | null>(null);
+  /** The caller may change things anywhere (an admin, or a token that may write). */
+  write = $state(false);
+  /** The public page on screen, if any. */
+  route = $state<PublicRoute | null>(null);
+  /** A line the sign-in screen shows, e.g. after a password change. */
+  notice = $state('');
+  /** Name of the workspace an invitation just joined: it opens first. */
+  #joinedName: string | null = null;
   #listening = false;
 
   constructor() {
@@ -63,13 +88,29 @@ class SessionStore {
     return this.app?.workspaces.find((w) => w.id === this.workspaceId) ?? null;
   }
 
+  /** Whether the caller may change the workspace on screen: a read-only workspace never, else the app-wide right. */
+  get canWrite(): boolean {
+    const current = this.current;
+    return current ? current.access !== 'read' : this.write;
+  }
+
   async boot(): Promise<void> {
     this.phase = 'loading';
     this.error = '';
+    this.notice = '';
     try {
       const session = await api.session();
       this.mode = session.mode;
       this.admin = session.admin;
+      this.accounts = session.accounts;
+      this.user = session.user;
+      this.write = session.write;
+      const route = publicRoute();
+      this.route = route;
+      if (route) {
+        this.phase = route.kind;
+        return;
+      }
       if (!session.authenticated) {
         this.phase = 'login';
         return;
@@ -96,6 +137,8 @@ class SessionStore {
     this.app = app;
     this.mode = app.mode;
     this.admin = app.admin;
+    this.user = app.user;
+    this.write = app.write;
     const id = this.#choose(app);
     if (id === null) {
       await this.#detach();
@@ -131,6 +174,39 @@ class SessionStore {
     await this.boot();
   }
 
+  /** Signs in with an account's email and password (server mode), then shows the app. */
+  async signIn(email: string, password: string): Promise<void> {
+    await team.signIn(email, password);
+    await this.boot();
+  }
+
+  /** Signs out: the open workspace is saved first, then the sign-in screen shows. */
+  async signOut(): Promise<void> {
+    await this.#detach();
+    await api.logout();
+    this.app = null;
+    this.user = null;
+    this.write = false;
+    this.admin = false;
+    writeUrl(null, 'replace');
+    this.phase = 'login';
+  }
+
+  /** An invitation was accepted: the app opens the workspace it named. */
+  async joined(workspaceName: string): Promise<void> {
+    this.#joinedName = workspaceName;
+    window.history.replaceState(null, '', '/');
+    await this.boot();
+  }
+
+  /** A password was reset: the sign-in screen says so. */
+  passwordChanged(): void {
+    window.history.replaceState(null, '', '/');
+    this.route = null;
+    this.notice = 'Your password was changed.';
+    this.phase = 'login';
+  }
+
   /** Called when the first-run setup of the workspace on screen is saved. */
   async finishSetup(saved: Settings): Promise<void> {
     const id = this.workspaceId;
@@ -146,6 +222,10 @@ class SessionStore {
   /** The workspace to show: the one on screen, else the one in the address, else the most recent. */
   #choose(app: AppInfo): string | null {
     const known = (id: string | null): id is string => id !== null && app.workspaces.some((w) => w.id === id);
+    const joined = this.#joinedName;
+    this.#joinedName = null;
+    const named = joined === null ? undefined : app.workspaces.find((w) => w.name === joined);
+    if (named) return named.id;
     if (known(this.workspaceId)) return this.workspaceId;
     const fromUrl = urlWorkspaceId();
     if (known(fromUrl)) return fromUrl;

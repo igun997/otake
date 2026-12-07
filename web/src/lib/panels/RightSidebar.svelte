@@ -6,6 +6,7 @@
   import { tabs } from '../stores/tabs.svelte';
   import { toasts } from '../stores/toasts.svelte';
   import { ui } from '../stores/ui.svelte';
+  import { session } from '../stores/session.svelte';
   import { workspace } from '../stores/workspace.svelte';
   import { errorMessage, formatTime, noteTitle, relativeTime } from '../util';
   import { X } from '@lucide/svelte';
@@ -193,7 +194,7 @@
                     {#if item.embed}<span class="tag-badge">embed</span>{/if}
                     {#if item.count > 1}<span class="tag-badge">×{item.count}</span>{/if}
                   </button>
-                {:else}
+                {:else if session.canWrite}
                   <button class="item unresolved" title="Create this note" onclick={() => createLinkedNote(item.link.target)}>
                     <span class="item-text">{item.link.display ?? item.link.target}</span>
                     <span class="tag-badge">new</span>

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { CalendarDays, ChevronDown, Network, PanelLeft, Search, Settings, SquarePen, Tag } from '@lucide/svelte';
   import { createNote, openDaily, openGraph } from '../actions';
+  import { session } from '../stores/session.svelte';
   import { ui } from '../stores/ui.svelte';
   import { workspace } from '../stores/workspace.svelte';
   import FilesPanel from './FilesPanel.svelte';
@@ -20,9 +21,11 @@
       <button class="icon-btn" aria-label="Collapse sidebar" title="Collapse sidebar" onclick={() => ui.toggleLeft()}>
         <PanelLeft size={16} aria-hidden="true" />
       </button>
-      <button class="icon-btn" aria-label="New note" title="New note" onclick={() => createNote('')}>
-        <SquarePen size={16} aria-hidden="true" />
-      </button>
+      {#if session.canWrite}
+        <button class="icon-btn" aria-label="New note" title="New note" onclick={() => createNote('')}>
+          <SquarePen size={16} aria-hidden="true" />
+        </button>
+      {/if}
     </div>
   </div>
 
@@ -31,10 +34,12 @@
       <span class="ico" aria-hidden="true"><Search size={16} /></span>
       <span>Search</span>
     </button>
-    <button class="nav-row" title="Open today's daily note" onclick={openDaily}>
-      <span class="ico" aria-hidden="true"><CalendarDays size={16} /></span>
-      <span>Today</span>
-    </button>
+    {#if session.canWrite}
+      <button class="nav-row" title="Open today's daily note" onclick={openDaily}>
+        <span class="ico" aria-hidden="true"><CalendarDays size={16} /></span>
+        <span>Today</span>
+      </button>
+    {/if}
     <button class="nav-row" title="Graph view" onclick={openGraph}>
       <span class="ico" aria-hidden="true"><Network size={16} /></span>
       <span>Graph view</span>

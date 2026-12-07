@@ -13,6 +13,8 @@ export type Token = {
   last_used: number | null;
   /** A connection an app made through the OAuth consent screen. */
   oauth: boolean;
+  /** Who made the token: the member it belongs to, or null for a token the admin made. Set on the admin's list only. */
+  owner?: Me | null;
 };
 export type NewToken = Token & { token: string };
 
@@ -24,14 +26,16 @@ export type WorkspaceInfo = {
   exists: boolean;
   last_opened: number;
   remote: { connection: string; name: string } | null;
-  /** What the caller may do in this workspace. A missing field means the caller may do everything. */
-  access?: Access;
+  /** What the caller may do in this workspace. */
+  access: Access;
 };
 export type AppInfo = {
   version: string;
   mode: Mode;
   admin: boolean;
   write: boolean;
+  /** The signed-in member, or null for a token caller. */
+  user: Me | null;
   workspaces: WorkspaceInfo[];
   home: string | null;
   root: string | null;
@@ -210,7 +214,16 @@ export type McpInfo = {
   oauth: boolean;
 };
 
-export type SessionInfo = { authenticated: boolean; admin: boolean; write: boolean; mode: Mode; version: string };
+export type SessionInfo = {
+  authenticated: boolean;
+  admin: boolean;
+  write: boolean;
+  mode: Mode;
+  version: string;
+  /** True on a server with at least one member: the sign-in screen then asks for email and password first. */
+  accounts: boolean;
+  user: Me | null;
+};
 
 export type OAuthAccess = 'read' | 'write' | 'admin';
 /** The app asking for access, as `GET /api/oauth/request` describes it. */
@@ -483,4 +496,81 @@ export const updates = {
   check: (refresh: boolean) => request<UpdateInfo>(`/api/update${qs({ refresh })}`),
   start: () => request<void>('/api/update', { method: 'POST' }),
   restart: () => request<void>('/api/update/restart', { method: 'POST' }),
+};
+
+// Accounts, invitations, members and mail (the web team). Calls are grouped here; the API above is unchanged.
+
+export type Me = { id: string; name: string; email: string };
+export type MemberRole = 'editor' | 'viewer';
+export type Member = {
+  id: string;
+  name: string;
+  email: string;
+  role: MemberRole;
+  joined: number;
+  last_seen: number | null;
+};
+export type Invite = { id: string; email: string; role: MemberRole; created: number; expires: number; mailed: boolean };
+export type InvitePreview = { email: string; workspace: string; role: MemberRole; known: boolean };
+export type MembersPage = { members: Member[]; invites: Invite[]; mail: boolean };
+/** The answer to an invitation: the link is always there, so an admin can pass it on by hand. */
+export type InviteResult = { invite: Invite; link: string; mailed: boolean; mail_error: string | null };
+export type ResetLink = { link: string; mailed: boolean };
+export type MailSecurity = 'starttls' | 'tls' | 'none';
+export type MailSettings = {
+  host: string;
+  port: number;
+  security: MailSecurity;
+  username: string;
+  password_set: boolean;
+  from: string;
+  from_name: string;
+  /** The address links in mails use. Empty: the address of the request that caused the mail. */
+  public_url: string;
+  configured: boolean;
+};
+/** What PUT /api/mail takes. An absent or null password keeps the stored one; "" clears it. */
+export type MailSave = Omit<MailSettings, 'password_set' | 'configured'> & { password?: string | null };
+export type AccountWorkspace = { id: string; name: string; role: MemberRole; notify: boolean };
+export type Account = { user: Me; workspaces: AccountWorkspace[] };
+
+const codePath = (code: string): string => encodeURIComponent(code);
+
+export const team = {
+  // Sign-in with email and password (server mode)
+  signIn: (email: string, password: string) =>
+    request<void>('/api/login', { json: { email, password }, expectAuth: true }),
+  forgotPassword: (email: string) => request<void>('/api/password/forgot', { json: { email } }),
+  // Password reset page (public)
+  resetPreview: (code: string) => request<{ email: string }>(`/api/password/reset/${codePath(code)}`),
+  resetPassword: (code: string, password: string) =>
+    request<void>(`/api/password/reset/${codePath(code)}`, { json: { password } }),
+  // Invitation page (public). `body` is {name, password} for a new account, {} for a known one.
+  invitePreview: (code: string) => request<InvitePreview>(`/api/invite/${codePath(code)}`),
+  acceptInvite: (code: string, body: { name?: string; password?: string }) =>
+    request<void>(`/api/invite/${codePath(code)}`, { json: body }),
+  // Account of a signed-in member
+  account: () => request<Account>('/api/account'),
+  saveAccount: (body: { name?: string; password?: { current: string; new: string } }) =>
+    request<Me>('/api/account', { method: 'PUT', json: body }),
+  setNotify: (workspace: string, notify: boolean) =>
+    request<void>('/api/account/notify', { method: 'PUT', json: { workspace, notify } }),
+  // Members of the workspace on screen (admin)
+  members: () => request<MembersPage>(wsUrl('/members')),
+  invite: (email: string, role: MemberRole) =>
+    request<InviteResult>(wsUrl('/members/invite'), { json: { email, role } }),
+  resendInvite: (invite: string) =>
+    request<InviteResult>(wsUrl(`/members/invite/${invite}/resend`), { method: 'POST' }),
+  cancelInvite: (invite: string) => request<void>(wsUrl(`/members/invite/${invite}`), { method: 'DELETE' }),
+  setMemberRole: (user: string, role: MemberRole) =>
+    request<Member>(wsUrl(`/members/${user}`), { method: 'PUT', json: { role } }),
+  removeMember: (user: string) => request<void>(wsUrl(`/members/${user}`), { method: 'DELETE' }),
+  resetMemberPassword: (user: string) => request<ResetLink>(wsUrl(`/members/${user}/reset`), { method: 'POST' }),
+  // Mail (admin, server mode)
+  mail: () => request<MailSettings>('/api/mail'),
+  saveMail: (body: MailSave) => request<MailSettings>('/api/mail', { method: 'PUT', json: body }),
+  testMail: (to: string) => request<void>('/api/mail/test', { json: { to } }),
+  // A server to sync with, signed in with email and password (desktop mode)
+  addConnectionWithPassword: (url: string, email: string, password: string, name?: string) =>
+    request<Connection>('/api/connections', { json: { url, email, password, name } }),
 };

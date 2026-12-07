@@ -28,7 +28,7 @@
   }
 
   onMount(() => {
-    if (session.admin) void load();
+    void load();
   });
 
   async function create(): Promise<void> {
@@ -61,12 +61,22 @@
       toasts.error(err);
     }
   }
+
+  /** Who a token belongs to: a member, or this Otake (a token the administrator made). */
+  function ownerOf(token: Token): string {
+    return token.owner ? `${token.owner.name} (${token.owner.email})` : 'This Otake';
+  }
 </script>
 
 <div class="stack">
   <p class="field-hint">
-    A token signs in to this server. <em>Admin</em> tokens also change settings and manage tokens; <em>device</em>
-    tokens read and write workspaces only; <em>read only</em> tokens cannot change anything.
+    {#if session.admin}
+      A token signs in to this server. <em>Admin</em> tokens also change settings and manage tokens;
+      <em>device</em> tokens read and write workspaces only; <em>read only</em> tokens cannot change anything.
+    {:else}
+      A token signs in to this Otake as you, for the desktop app, sync and AI agents. <em>Device</em> tokens read and
+      write your workspaces; <em>read only</em> tokens cannot change anything.
+    {/if}
   </p>
 
   {#if created}
@@ -104,6 +114,7 @@
               {#if token.oauth}<span class="chip">Connected app</span>{/if}
             </div>
             <span class="token-meta">
+              {#if session.admin}Owner {ownerOf(token)} · {/if}
               Created {formatTime(token.created)} · {token.last_used ? `last used ${formatTime(token.last_used)}` : 'never used'}
             </span>
           </div>
@@ -127,7 +138,7 @@
       <select class="select" bind:value={role}>
         <option value="readonly">Read only: can read and search. Cannot change anything.</option>
         <option value="device">Device: reads and writes workspaces</option>
-        <option value="admin">Admin: everything</option>
+        {#if session.admin}<option value="admin">Admin: everything</option>{/if}
       </select>
     </label>
     <div>

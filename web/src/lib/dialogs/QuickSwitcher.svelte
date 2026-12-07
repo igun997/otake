@@ -4,6 +4,7 @@
   import KindIcon from '../ui/KindIcon.svelte';
   import Modal from '../ui/Modal.svelte';
   import { workspace } from '../stores/workspace.svelte';
+  import { session } from '../stores/session.svelte';
   import { fuzzyScore, noteTitle } from '../util';
   import type { Kind } from '../api';
 
@@ -38,7 +39,7 @@
     if (ranked.length > 0) return ranked.map((r) => toItem(r.entry.path, r.entry.kind));
 
     const path = q.toLowerCase().endsWith('.md') ? q : `${q}.md`;
-    return [{ kind: 'create', key: `create:${path}`, path, label: q }];
+    return session.canWrite ? [{ kind: 'create', key: `create:${path}`, path, label: q }] : [];
   });
 
   // Each opening starts with an empty query.

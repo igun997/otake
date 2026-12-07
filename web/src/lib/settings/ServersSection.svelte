@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Trash2 } from '@lucide/svelte';
-  import { api, type Connection } from '../api';
+  import { api, ApiError, team, type Connection } from '../api';
   import { prompts } from '../stores/prompts.svelte';
   import { session } from '../stores/session.svelte';
   import { errorMessage } from '../util';
@@ -10,6 +10,10 @@
   let connections = $state<Connection[]>([]);
   let connectionError = $state('');
   let newUrl = $state('');
+  // How the new server is signed in to: with an email and password (the default), or with an access token.
+  let via = $state<'password' | 'token'>('password');
+  let newEmail = $state('');
+  let newPassword = $state('');
   let newToken = $state('');
   let newName = $state('');
   let adding = $state(false);
@@ -28,18 +32,30 @@
     }
   }
 
+  const ready = $derived(
+    newUrl.trim() !== '' && (via === 'token' ? newToken !== '' : newEmail.trim() !== '' && newPassword !== ''),
+  );
+
   async function addServer(): Promise<void> {
-    if (adding || !newUrl.trim() || !newToken) return;
+    if (adding || !ready) return;
     adding = true;
     addError = '';
+    const url = newUrl.trim();
+    const label = newName.trim() || undefined;
     try {
-      await api.addConnection(newUrl.trim(), newToken, newName.trim() || undefined);
+      if (via === 'token') await api.addConnection(url, newToken, label);
+      else await team.addConnectionWithPassword(url, newEmail.trim(), newPassword, label);
       newUrl = '';
+      newEmail = '';
+      newPassword = '';
       newToken = '';
       newName = '';
       await loadConnections();
     } catch (err) {
-      addError = errorMessage(err);
+      addError =
+        err instanceof ApiError && err.status === 401 && via === 'password'
+          ? 'Wrong email or password for that server.'
+          : errorMessage(err);
     } finally {
       adding = false;
     }
@@ -64,7 +80,7 @@
 
 <div class="stack">
   <p class="field-hint">
-    Other Otake servers this one can sync workspaces with. The token is stored here and never shown again.
+    Other Otake servers this one can sync workspaces with. The sign-in is kept here and never shown again.
   </p>
 
   {#if connectionError}
@@ -100,10 +116,30 @@
       <span>Server URL</span>
       <input class="input" type="url" bind:value={newUrl} placeholder="https://otake.example" />
     </label>
-    <label class="field">
-      <span>Access token</span>
-      <input class="input" type="password" autocomplete="off" bind:value={newToken} />
-    </label>
+
+    {#if via === 'password'}
+      <label class="field">
+        <span>Email</span>
+        <input class="input" type="email" bind:value={newEmail} autocomplete="username" spellcheck="false" autocapitalize="off" />
+      </label>
+      <label class="field">
+        <span>Password</span>
+        <input class="input" type="password" bind:value={newPassword} autocomplete="current-password" />
+      </label>
+      <p class="field-hint">Admins sign in with a token.</p>
+      <div>
+        <button type="button" class="link-btn" onclick={() => (via = 'token')}>Use an access token</button>
+      </div>
+    {:else}
+      <label class="field">
+        <span>Access token</span>
+        <input class="input" type="password" autocomplete="off" bind:value={newToken} />
+      </label>
+      <div>
+        <button type="button" class="link-btn" onclick={() => (via = 'password')}>Sign in with email and password</button>
+      </div>
+    {/if}
+
     <label class="field">
       <span>Name (optional)</span>
       <input class="input" bind:value={newName} />
@@ -112,13 +148,7 @@
       <p class="notice notice-error" role="alert">{addError}</p>
     {/if}
     <div>
-      <button
-        type="button"
-        class="btn"
-        onclick={addServer}
-        disabled={adding || !newUrl.trim() || !newToken}
-        aria-busy={adding}
-      >
+      <button type="button" class="btn" onclick={addServer} disabled={adding || !ready} aria-busy={adding}>
         Add server
       </button>
     </div>
@@ -142,5 +172,28 @@
   .server-url {
     font-size: 12px;
     color: var(--text-muted);
+  }
+
+  .link-btn {
+    padding: 2px 0;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    text-decoration: underline;
+    text-decoration-color: var(--link-underline);
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+
+  .link-btn:hover {
+    text-decoration-color: var(--text);
+  }
+
+  .link-btn:focus-visible {
+    border-radius: var(--radius-sm);
+    box-shadow: var(--focus-ring);
+    outline: none;
   }
 </style>

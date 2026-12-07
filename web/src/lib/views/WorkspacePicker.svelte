@@ -60,12 +60,14 @@
     </section>
 
     <ul class="actions" aria-label="Workspace actions">
-      <li>
-        <button class="action" onclick={() => ui.openDialog('new-workspace')}>
-          <Plus size={16} aria-hidden="true" />
-          <span>New workspace</span>
-        </button>
-      </li>
+      {#if session.write}
+        <li>
+          <button class="action" onclick={() => ui.openDialog('new-workspace')}>
+            <Plus size={16} aria-hidden="true" />
+            <span>New workspace</span>
+          </button>
+        </li>
+      {/if}
       {#if desktop}
         <li>
           <button class="action" onclick={() => ui.openDialog('open-folder')}>
@@ -82,7 +84,7 @@
       {/if}
     </ul>
 
-    {#if !desktop && app?.root}
+    {#if !desktop && app?.root && session.write}
       <p class="muted note">New workspaces are folders under {app.root}.</p>
     {/if}
   </div>
