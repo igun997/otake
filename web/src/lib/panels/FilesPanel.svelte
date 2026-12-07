@@ -1,6 +1,15 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { ChevronRight, ChevronsDownUp, Ellipsis, FilePlus, Folder, FolderOpen, FolderPlus } from '@lucide/svelte';
+  import {
+    ChevronRight,
+    ChevronsDownUp,
+    Ellipsis,
+    FilePlus,
+    Folder,
+    FolderOpen,
+    FolderPlus,
+    Upload,
+  } from '@lucide/svelte';
   import {
     createFolder,
     createNote,
@@ -29,6 +38,7 @@
   let renaming = $state<string | null>(null);
   let renameDraft = $state('');
   let dropDir = $state<string | null>(null);
+  let picker = $state<HTMLInputElement | null>(null);
   let tree = $state<HTMLDivElement>();
 
   const rovingPath = $derived(focusedPath ?? rows[0]?.path ?? null);
@@ -150,6 +160,15 @@
     if (files.length > 0) void uploadFiles(files, dir);
   }
 
+  /** The files picked with the upload button go to the top of the workspace. */
+  function pickFiles(event: Event): void {
+    const input = event.currentTarget as HTMLInputElement;
+    const files = Array.from(input.files ?? []);
+    // Cleared so that picking the same file again still fires a change.
+    input.value = '';
+    if (files.length > 0) void uploadFiles(files, '');
+  }
+
   function collapseAll(): void {
     workspace.expanded.clear();
   }
@@ -165,6 +184,10 @@
     <span class="tree-label">Files</span>
     <span class="section-actions">
       {#if session.canWrite}
+        <button class="icon-btn" aria-label="Upload files" title="Upload files" onclick={() => picker?.click()}>
+          <Upload size={14} aria-hidden="true" />
+        </button>
+        <input bind:this={picker} type="file" multiple hidden onchange={pickFiles} />
         <button class="icon-btn" aria-label="New folder" title="New folder" onclick={() => createFolder('')}>
           <FolderPlus size={14} aria-hidden="true" />
         </button>

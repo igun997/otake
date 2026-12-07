@@ -125,6 +125,8 @@ export type Status = {
   index: { total: number; indexed: number; pending: number; failed: number; running: boolean };
   media: { queued: number; processing: string | null; progress: number | null; failed: number };
   ffmpeg: boolean;
+  /** The sync state of the workspace in S3 storage; `kind` local when the files stay on this server. */
+  storage: StorageStatus;
 };
 
 export type Kind = 'folder' | 'note' | 'image' | 'pdf' | 'audio' | 'video' | 'other';
@@ -273,8 +275,6 @@ function wsUrl(suffix: string, id: string | null = currentWorkspace): string {
 type RequestOptions = {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   json?: unknown;
-  raw?: Blob;
-  rawType?: string;
   /** Login answers 401 for a wrong token; that is not a session expiry. */
   expectAuth?: boolean;
 };
@@ -319,9 +319,6 @@ async function request<T>(url: string, opts: RequestOptions = {}): Promise<T> {
   if (opts.json !== undefined) {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(opts.json);
-  } else if (opts.raw) {
-    headers['Content-Type'] = opts.rawType ?? 'application/octet-stream';
-    body = opts.raw;
   }
 
   const res = await fetch(url, {
@@ -415,11 +412,13 @@ export const api = {
   createFolder: (path: string) => request<Entry>(wsUrl('/folder'), { json: { path } }),
   move: (from: string, to: string) => request<MoveResult>(wsUrl('/move'), { json: { from, to } }),
   deleteEntry: (path: string) => request<void>(wsUrl(`/entry${qs({ path })}`), { method: 'DELETE' }),
-  upload: (file: File, opts: { dir?: string; name?: string } = {}) =>
-    request<Entry>(wsUrl(`/upload${qs({ dir: opts.dir, name: opts.name ?? file.name })}`), {
-      raw: file,
-      rawType: file.type || 'application/octet-stream',
-    }),
+  // Uploads: each file gets a session (see stores/uploads.svelte.ts). Any caller who may write in the workspace.
+  startUpload: (workspace: string, body: UploadStart) =>
+    request<UploadSession>(wsUrl('/uploads', workspace), { json: body }),
+  completeUpload: (workspace: string, upload: string) =>
+    request<Entry>(wsUrl(`/uploads/${upload}/complete`, workspace), { method: 'POST' }),
+  cancelUpload: (workspace: string, upload: string) =>
+    request<void>(wsUrl(`/uploads/${upload}`, workspace), { method: 'DELETE' }),
   rawUrl: (path: string): string => wsUrl(`/raw${qs({ path })}`),
   meta: (path: string) => request<FileMeta>(wsUrl(`/meta${qs({ path })}`)),
   resolve: (from: string, links: string[]) =>
@@ -439,6 +438,13 @@ export const api = {
   graph: () => request<GraphResponse>(wsUrl('/graph')),
   /** A note as a Word or PDF file, or as a workbook of its tables. Nothing is written to the workspace. */
   exportNote: (path: string, format: ExportFormat) => download(wsUrl(`/export${qs({ path, format })}`)),
+
+  // Storage (server mode). The settings are the admin's; the sync is of the workspace on screen.
+  storage: () => request<StorageSettings>('/api/storage'),
+  saveStorage: (body: StorageSave) => request<StorageSettings>('/api/storage', { method: 'PUT', json: body }),
+  testStorage: (body: Partial<StorageSave> = {}) => request<void>('/api/storage/test', { json: body }),
+  setStorageCors: () => request<CorsResult>('/api/storage/cors', { method: 'POST' }),
+  syncStorage: () => request<void>(wsUrl('/storage/sync'), { method: 'POST' }),
 };
 
 // History of a file, and the updates of this program. The revision viewer, the details panel,
@@ -574,3 +580,89 @@ export const team = {
   addConnectionWithPassword: (url: string, email: string, password: string, name?: string) =>
     request<Connection>('/api/connections', { json: { url, email, password, name } }),
 };
+
+// Storage settings and upload sessions. An upload is `direct` (the file goes to the bucket) or `server` (the file
+// goes to this server in parts). The transfer is in stores/uploads.svelte.ts.
+
+export type StorageKind = 'local' | 's3';
+/** `GET /api/storage`. `cors_rule` is the JSON to paste into the bucket's CORS settings. `max_upload` is in bytes. */
+export type StorageSettings = {
+  kind: StorageKind;
+  endpoint: string;
+  region: string;
+  bucket: string;
+  prefix: string;
+  path_style: boolean;
+  access_key: string;
+  secret_set: boolean;
+  max_upload: number;
+  cors_rule: string;
+};
+/** What `PUT /api/storage` takes. An absent or null `secret_key` keeps the stored one. */
+export type StorageSave = Omit<StorageSettings, 'secret_set' | 'max_upload' | 'cors_rule'> & {
+  secret_key?: string | null;
+};
+export type CorsResult = { applied: boolean; message: string | null };
+export type StorageStatus = {
+  kind: StorageKind;
+  state: 'idle' | 'syncing' | 'failed';
+  pending: number;
+  /** Unix ms, or null when the workspace never synced. */
+  last_sync: number | null;
+  message: string | null;
+};
+
+export type UploadStart = { name: string; dir?: string; size: number; direct?: boolean };
+export type UploadSession = {
+  id: string;
+  mode: 'direct' | 'server';
+  url: string;
+  method: 'PUT';
+  headers: Record<string, string>;
+  /** Bytes per part in `server` mode. Null in `direct` mode. */
+  chunk: number | null;
+  /** Unix ms. */
+  expires: number;
+};
+
+/** The answer to a PUT. `status` is 0 when no answer came at all (a CORS or network failure). */
+export type PutAnswer = { status: number; text: string };
+
+/**
+ * Sends `body` as a PUT to `url` with exactly `headers`, and reports the bytes sent as they go. Uses XMLHttpRequest for
+ * the progress that fetch does not report. Rejects with an AbortError when `signal` aborts.
+ */
+export function putBytes(
+  url: string,
+  body: Blob,
+  headers: Record<string, string>,
+  onProgress: (loaded: number) => void,
+  signal: AbortSignal,
+): Promise<PutAnswer> {
+  const { promise, resolve, reject } = Promise.withResolvers<PutAnswer>();
+  if (signal.aborted) {
+    reject(new DOMException('Upload cancelled.', 'AbortError'));
+    return promise;
+  }
+  const xhr = new XMLHttpRequest();
+  const abort = (): void => xhr.abort();
+  const settle = (): void => signal.removeEventListener('abort', abort);
+  xhr.open('PUT', url);
+  for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value);
+  xhr.upload.onprogress = (event) => onProgress(event.loaded);
+  xhr.onload = () => {
+    settle();
+    resolve({ status: xhr.status, text: xhr.responseText });
+  };
+  xhr.onerror = () => {
+    settle();
+    resolve({ status: 0, text: '' });
+  };
+  xhr.onabort = () => {
+    settle();
+    reject(new DOMException('Upload cancelled.', 'AbortError'));
+  };
+  signal.addEventListener('abort', abort, { once: true });
+  xhr.send(body);
+  return promise;
+}

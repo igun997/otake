@@ -1,7 +1,10 @@
 <script lang="ts">
+  import { api } from '../api';
+  import { session } from '../stores/session.svelte';
+  import { toasts } from '../stores/toasts.svelte';
   import { ui } from '../stores/ui.svelte';
   import { workspace } from '../stores/workspace.svelte';
-  import { basename } from '../util';
+  import { basename, formatTime } from '../util';
 
   const adapter = $derived(workspace.status?.adapter ?? null);
   const engineName = $derived(
@@ -29,6 +32,33 @@
       ? `${basename(media.processing)}${media.progress === null ? '' : ` ${Math.round(media.progress)}%`}`
       : '',
   );
+
+  const storage = $derived(workspace.status?.storage);
+  const storageLabel = $derived.by(() => {
+    if (!storage) return '';
+    if (storage.state === 'failed') return 'Storage sync failed';
+    if (storage.state === 'syncing') return `Storage syncing${storage.pending ? ` · ${storage.pending} left` : ''}`;
+    return storage.pending > 0 ? `${storage.pending} to store` : 'Storage synced';
+  });
+  const storageDot = $derived(
+    storage?.state === 'failed'
+      ? 'unavailable'
+      : storage?.state === 'idle' && storage.pending === 0
+        ? 'ready'
+        : 'starting',
+  );
+  const storageTitle = $derived(
+    storage?.message ?? (storage?.last_sync ? `Last synced ${formatTime(storage.last_sync)}` : 'Not synced yet.'),
+  );
+
+  async function syncStorage(): Promise<void> {
+    try {
+      await api.syncStorage();
+      toasts.show('Storage sync started.', 'ok');
+    } catch (err) {
+      toasts.error(err);
+    }
+  }
 </script>
 
 <footer class="status">
@@ -55,6 +85,18 @@
   {/if}
 
   {#if workspace.status}
+    {#if storage?.kind === 's3'}
+      <button
+        class="line"
+        title={storageTitle}
+        disabled={!session.canWrite}
+        onclick={() => void syncStorage()}
+        aria-label="Storage: {storageLabel}. {storageTitle}"
+      >
+        <span class="dot dot-{storageDot}" aria-hidden="true"></span>
+        <span class="label">{storageLabel}</span>
+      </button>
+    {/if}
     {@const index = workspace.status.index}
     {#if index.total > 0 || index.running}
       <div class="line" title="Indexed notes">

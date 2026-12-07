@@ -7,6 +7,7 @@
   import EngineForm from '../settings/EngineForm.svelte';
   import FilesForm from '../settings/FilesForm.svelte';
   import MailSection from '../settings/MailSection.svelte';
+  import StorageSection from '../settings/StorageSection.svelte';
   import MembersSection from '../settings/MembersSection.svelte';
   import McpSection from '../settings/McpSection.svelte';
   import MediaForm from '../settings/MediaForm.svelte';
@@ -54,6 +55,7 @@
       sections: [
         { id: 'sec-account', label: 'Account' },
         { id: 'sec-email', label: 'Email', admin: true, server: true },
+        { id: 'sec-storage', label: 'Storage', admin: true, server: true },
         { id: 'sec-requirements', label: 'Requirements' },
         { id: 'sec-tokens', label: 'Access tokens' },
         { id: 'sec-mcp', label: 'AI agents (MCP)' },
@@ -241,6 +243,8 @@
                   <AccountSection />
                 {:else if active === 'sec-email'}
                   <MailSection />
+                {:else if active === 'sec-storage'}
+                  <StorageSection />
                 {:else if active === 'sec-requirements'}
                   <RequirementsList />
                 {:else if active === 'sec-tokens'}

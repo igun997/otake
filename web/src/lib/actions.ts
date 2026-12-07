@@ -7,6 +7,7 @@ import { prompts } from './stores/prompts.svelte';
 import { session } from './stores/session.svelte';
 import { tabs } from './stores/tabs.svelte';
 import { toasts } from './stores/toasts.svelte';
+import { uploadLimit, uploads } from './stores/uploads.svelte';
 import { ui } from './stores/ui.svelte';
 import { workspace } from './stores/workspace.svelte';
 import { basename, dirname, errorMessage, isWithin, joinPath, nextUntitled } from './util';
@@ -167,19 +168,19 @@ export function copyPath(path: string): Promise<void> {
   return copyText(path, 'Path copied.');
 }
 
-/** Uploads files into `dir` (the attachments folder when omitted). Returns the stored entries' names. */
+/**
+ * Uploads files into `dir` (the attachments folder when omitted). Resolves with the names stored; a file over the
+ * limit is refused before anything is sent, and the list of uploads shows the rest.
+ */
 export async function uploadFiles(files: File[], dir?: string): Promise<string[]> {
-  const names: string[] = [];
-  for (const file of files) {
-    try {
-      const entry = await api.upload(file, dir === undefined ? {} : { dir });
-      names.push(entry.name);
-    } catch (err) {
-      toasts.error(err);
-    }
+  const workspaceId = session.workspaceId;
+  if (!session.canWrite || workspaceId === null || files.length === 0) return [];
+  const limit = await uploadLimit();
+  const accepted = files.filter((file) => file.size <= limit);
+  if (accepted.length < files.length) {
+    toasts.show(`A file may be up to ${Math.round(limit / (1024 * 1024))} MB.`, 'error');
   }
-  if (names.length > 0) await workspace.loadTree();
-  return names;
+  return uploads.add(workspaceId, accepted, dir);
 }
 
 export async function openDaily(): Promise<void> {
