@@ -99,8 +99,9 @@ Server or Docker:
 
 1. Open `http://localhost:7878` (or the address you set) and sign in with the admin token.
 2. Create a workspace. It becomes a folder under the workspace root (`/workspaces` in the image).
-3. Install the knowledge engine once: `otake uteke install`, or in the image `docker exec otake otake uteke install`. Then restart the server so that its workspaces start with the engine (`docker restart otake` in the image).
-4. Give each device its own token rather than sharing the admin token: `otake server token add laptop` (in the image: `docker exec otake otake server token add laptop`). The secret is shown once. Restart the server to accept the new token.
+3. The knowledge engine: the Docker image fetches it into `/data` on its first start. Elsewhere install it once with `otake uteke install` and restart the server, so that its workspaces start with the engine.
+4. Give each device and each agent its own token rather than sharing the admin token: Settings, Tokens. A token is admin, device (reads and writes) or read only. The secret is shown once.
+5. To connect an AI app, see [Agents (MCP)](#agents-mcp).
 
 ## Run
 
@@ -238,20 +239,23 @@ The native app shows the same screens:
 
 ## Build
 
-Rust builds run on a remote machine through [rcargo](rcargo.toml); the UI is built there too.
+Needs Rust 1.92 or newer and Node 22. On Linux the native app also needs the development
+files of fontconfig, freetype, ALSA, X11/xcb and xkbcommon; `cargo build -p otake` builds the
+server alone and needs none of them.
 
 ```bash
-rcargo remote sync                               # upload the working tree
-rcargo remote shell sh scripts/build-web.sh      # build web/dist on the build machine
-rcargo --pull build --release                    # compile, copy the binaries in target/release back
-rcargo test --workspace
+# Debian and Ubuntu, for the native app:
+sudo apt install build-essential pkg-config libasound2-dev libfontconfig1-dev libfreetype-dev \
+  libx11-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libzstd-dev
+
+sh scripts/build-web.sh          # the web UI, embedded in the otake binary
+cargo build --release            # target/release/otake and target/release/otake-desktop
+cargo test --workspace
 ```
 
-With a local toolchain: `sh scripts/build-web.sh && cargo build --release`. The native app
-needs Rust 1.92 or newer and, on Linux, the development files of fontconfig, freetype, xcb,
-xkbcommon-x11, zstd and ALSA (`libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev
-libxkbcommon-x11-dev libzstd-dev libasound2-dev` on Debian and Ubuntu); `cargo build -p otake`
-builds the server alone and needs none of them.
+The repository also carries an [rcargo](rcargo.toml) configuration, for compiling on another
+machine: `rcargo remote sync`, `rcargo remote shell sh scripts/build-web.sh`,
+`rcargo --pull build --release`.
 
 `sh scripts/package-linux.sh` packs the two binaries into `dist/`: the AppImage (the native
 app) and a tarball of both.

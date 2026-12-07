@@ -168,7 +168,9 @@ impl Render for TokensSection {
                     Ink::Plain,
                 ),
                 ("device", Ink::Italic),
-                (" tokens read and write workspaces only.", Ink::Plain),
+                (" tokens read and write workspaces only; ", Ink::Plain),
+                ("read only", Ink::Italic),
+                (" tokens cannot change anything.", Ink::Plain),
             ],
             cx,
         ));
@@ -194,7 +196,7 @@ impl Render for TokensSection {
 
         let name_empty = self.name.read(cx).value().trim().is_empty();
         let create_this = this.clone();
-        let role_options = [TokenRole::Device, TokenRole::Admin, TokenRole::ReadOnly]
+        let role_options = [TokenRole::ReadOnly, TokenRole::Device, TokenRole::Admin]
             .into_iter()
             .map(|role| {
                 let this = this.clone();
@@ -376,8 +378,8 @@ pub fn copy_text(text: String, done: impl Into<SharedString>, window: &mut Windo
 /// The word that names a role in a chip.
 pub fn role_name(role: TokenRole) -> &'static str {
     match role {
-        TokenRole::Admin => "admin",
-        TokenRole::Device => "device",
+        TokenRole::Admin => "Admin",
+        TokenRole::Device => "Device",
         TokenRole::ReadOnly => "Read only",
     }
 }
@@ -477,8 +479,8 @@ mod tests {
 
     #[test]
     fn roles_have_the_words_of_the_web() {
-        assert_eq!(role_name(TokenRole::Admin), "admin");
-        assert_eq!(role_name(TokenRole::Device), "device");
+        assert_eq!(role_name(TokenRole::Admin), "Admin");
+        assert_eq!(role_name(TokenRole::Device), "Device");
         assert_eq!(role_name(TokenRole::ReadOnly), "Read only");
         assert_eq!(
             role_option(TokenRole::Device),
