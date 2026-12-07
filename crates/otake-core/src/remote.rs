@@ -6,8 +6,10 @@
 //! the ordinary raw download and the event stream.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::future::Future;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -19,6 +21,7 @@ use tokio::sync::{broadcast, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use crate::history::{Actor, Hint, Intent, Journal};
 use crate::kind::Kind;
 use crate::workspace::Workspace;
 use crate::{now_ms, paths, Error, Result};
@@ -41,6 +44,10 @@ const RETRY_MAX: Duration = Duration::from_secs(60);
 /// The server's answer to a token it does not accept, as the API reports it.
 const REFUSED: &str = "the server refused the token";
 
+/// Called with the paths a pass changed on this side, once they are written.
+pub(crate) type Applied =
+    Arc<dyn Fn(Vec<String>) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
 /// What one side has for a file: path, size, mtime (ms) and SHA-256 hex.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FileState {
@@ -48,6 +55,9 @@ pub struct FileState {
     pub size: u64,
     pub mtime: i64,
     pub hash: String,
+    /// The author of the server's latest revision of the file, when the server names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<Actor>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -128,7 +138,7 @@ impl HashCache {
 }
 
 /// SHA-256 of a file, read in chunks. Blocking.
-fn hash_file(path: &Path) -> io::Result<String> {
+pub(crate) fn hash_file(path: &Path) -> io::Result<String> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = sha2::Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
@@ -205,6 +215,7 @@ pub fn manifest(workspace: &Workspace, cache: &HashCache) -> Result<Vec<FileStat
             size: entry.size,
             mtime: entry.mtime,
             hash,
+            by: None,
         });
     }
     if *known != next {
@@ -278,6 +289,7 @@ fn install(
         size,
         mtime,
         hash: hash.to_string(),
+        by: None,
     })
 }
 
@@ -532,6 +544,20 @@ impl Http {
             .request(Method::GET, &["api", "w", remote, "raw"])?
             .query(&[("path", path)]);
         self.send(request).await
+    }
+
+    /// The author of the server's latest revision of `path`, when it names one.
+    async fn latest_author(&self, remote: &str, path: &str) -> Option<Actor> {
+        #[derive(Deserialize)]
+        struct Row {
+            by: Option<Actor>,
+        }
+        let request = self
+            .call(Method::GET, &["api", "w", remote, "history"])
+            .ok()?
+            .query(&[("path", path), ("limit", "1")]);
+        let rows: Vec<Row> = Http::json(self.send(request).await.ok()?).await.ok()?;
+        rows.into_iter().next()?.by
     }
 }
 
@@ -795,7 +821,8 @@ struct Engine {
     server_name: String,
     base_path: PathBuf,
     shared: Arc<Shared>,
-    applied: Arc<dyn Fn(Vec<String>) + Send + Sync>,
+    applied: Applied,
+    journal: Arc<Journal>,
 }
 
 /// How a pass ended.
@@ -826,11 +853,20 @@ enum Verdict {
     Fail(String),
 }
 
+/// A path this side changed, held with the intent that says who changed it until a scan
+/// records the change.
+struct Touched {
+    path: String,
+    _intent: Intent,
+}
+
 struct Planned {
     path: String,
     action: Action,
     local: Option<String>,
     remote: Option<String>,
+    /// The author of the server's version of the file, for a download.
+    by: Option<Actor>,
 }
 
 async fn sleep_until_opt(at: Option<Instant>) {
@@ -878,7 +914,7 @@ impl Engine {
         }
     }
 
-    async fn pass(&self, base: &mut Base, touched: &mut Vec<String>) -> PassEnd {
+    async fn pass(&self, base: &mut Base, touched: &mut Vec<Touched>) -> PassEnd {
         self.shared.update(|s| {
             s.state = SyncState::Syncing;
             s.message = "Comparing with the server".to_string();
@@ -897,8 +933,16 @@ impl Engine {
             Err(f) => return self.link_end(f),
         };
         let local: BTreeMap<String, String> = local.into_iter().map(|f| (f.path, f.hash)).collect();
-        let remote: BTreeMap<String, String> =
-            remote.into_iter().map(|f| (f.path, f.hash)).collect();
+        let mut remote_by: HashMap<String, Actor> = HashMap::new();
+        let remote: BTreeMap<String, String> = remote
+            .into_iter()
+            .map(|f| {
+                if let Some(by) = f.by {
+                    remote_by.insert(f.path.clone(), by);
+                }
+                (f.path, f.hash)
+            })
+            .collect();
 
         let mut agreed = Vec::new();
         let mut plan = Vec::new();
@@ -919,6 +963,7 @@ impl Engine {
                     action,
                     local: l.map(str::to_string),
                     remote: r.map(str::to_string),
+                    by: remote_by.get(path).cloned(),
                 }),
             }
         }
@@ -964,7 +1009,7 @@ impl Engine {
         &self,
         planned: &Planned,
         base: &mut Base,
-        touched: &mut Vec<String>,
+        touched: &mut Vec<Touched>,
     ) -> Result<Step, Failed> {
         let path = planned.path.as_str();
         let local = planned.local.as_deref();
@@ -983,18 +1028,25 @@ impl Engine {
                     return Ok(Step::Skipped);
                 };
                 let tmp = self.fetch(path, theirs).await?;
+                touched.push(Touched {
+                    path: path.to_string(),
+                    _intent: self.journal.intend(path, Hint::by(planned.by.clone())),
+                });
                 self.install_local(path, local.unwrap_or(""), &tmp, theirs)
                     .await?;
-                touched.push(path.to_string());
                 base.set(path, Some(theirs.to_string()));
                 base.save(&self.base_path)?;
                 Ok(Step::Applied)
             }
             Action::DeleteLocal => {
+                let by = self.http.latest_author(&self.remote, path).await;
+                touched.push(Touched {
+                    path: path.to_string(),
+                    _intent: self.journal.intend(path, Hint::by(by)),
+                });
                 let (ws, cache) = (self.workspace.clone(), self.cache.clone());
                 let (p, expected) = (path.to_string(), local.unwrap_or("").to_string());
                 blocking(move || remove_file(&ws, &cache, &p, &expected)).await?;
-                touched.push(path.to_string());
                 base.set(path, None);
                 base.save(&self.base_path)?;
                 Ok(Step::Applied)
@@ -1024,8 +1076,11 @@ impl Engine {
                 // upload below does not happen.
                 let tmp = self.fetch(path, theirs).await?;
                 let copy = self.conflict_copy(path);
+                touched.push(Touched {
+                    path: copy.clone(),
+                    _intent: self.journal.intend(&copy, Hint::by(planned.by.clone())),
+                });
                 self.install_local(&copy, "", &tmp, theirs).await?;
-                touched.push(copy.clone());
                 base.conflicts.insert(0, copy.clone());
                 base.conflicts.truncate(CONFLICTS_KEPT);
                 base.save(&self.base_path)?;
@@ -1195,8 +1250,10 @@ async fn run(
             let mut touched = Vec::new();
             let end = engine.pass(&mut base, &mut touched).await;
             if !touched.is_empty() {
-                (engine.applied)(touched);
+                let paths = touched.iter().map(|t| t.path.clone()).collect();
+                (engine.applied)(paths).await;
             }
+            drop(touched);
             let conflicts = base.conflicts.clone();
             let wait = |backoff: &mut Duration| {
                 let delay = *backoff;
@@ -1286,15 +1343,16 @@ pub struct RemoteSync {
 impl RemoteSync {
     /// Starts the link; must be called inside the Tokio runtime.
     ///
-    /// `changed` fires (any value) whenever local files changed; `applied` is called with the
-    /// paths this engine wrote or removed locally; `status_changed` whenever `status()` would
-    /// answer differently. Both callbacks run on the sync tasks and must not block.
-    pub fn start(
+    /// `changed` fires (any value) whenever local files changed; `journal` records who changed
+    /// what; `applied` is awaited with the paths this engine wrote or removed locally.
+    /// `status_changed` whenever `status()` would answer differently. Callbacks must not block.
+    pub(crate) fn start(
         workspace: Workspace,
         server: Server,
         remote_workspace: String,
         changed: broadcast::Receiver<()>,
-        applied: Arc<dyn Fn(Vec<String>) + Send + Sync>,
+        journal: Arc<Journal>,
+        applied: Applied,
         status_changed: Arc<dyn Fn() + Send + Sync>,
     ) -> RemoteSync {
         let shared = Arc::new(Shared {
@@ -1336,6 +1394,7 @@ impl RemoteSync {
             base_path,
             shared: shared.clone(),
             applied,
+            journal,
         };
         let pass_task = tokio::spawn(run(engine, base, changed, wake.clone()));
         let events = tokio::spawn(listen_events(http, remote_workspace, wake.clone()));

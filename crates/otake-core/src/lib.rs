@@ -12,6 +12,7 @@ pub mod diagram;
 pub mod diarize;
 pub mod error;
 pub mod export;
+pub mod history;
 pub mod index;
 pub mod kind;
 mod linking;

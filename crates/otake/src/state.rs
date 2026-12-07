@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use async_trait::async_trait;
 use otake_core::adapter::{AdapterContext, AdapterFactory, BuiltinAdapter, KnowledgeAdapter};
 use otake_core::app::{AppStore, RegisteredWorkspace};
+use otake_core::history::{Actor, ActorKind};
 use otake_core::remote::{RemoteWorkspace, Server};
 use otake_core::session::{Host, Session};
 use otake_core::settings::{AdapterKind, AdapterSettings, Fixed, FixedEndpoint};
@@ -67,24 +68,6 @@ pub enum Mode {
     Server,
 }
 
-/// Whose doing a change is, for the history of the files it touches.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Identity {
-    pub id: String,
-    pub name: String,
-    pub kind: IdentityKind,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IdentityKind {
-    /// An account.
-    Member,
-    /// A token of the server itself, by its name.
-    Token,
-    /// The app on the user's own machine.
-    Local,
-}
-
 /// Where a caller's access holds.
 #[derive(Debug, Clone)]
 enum Scope {
@@ -103,16 +86,17 @@ pub struct Caller {
     /// The most the caller may do in any workspace.
     pub access: Access,
     scope: Scope,
-    pub identity: Identity,
+    /// Whose doing a change is, in the history of the files it touches.
+    pub actor: Actor,
 }
 
 impl Caller {
     /// The owner of this machine or server: everything, everywhere.
-    pub fn owner(identity: Identity) -> Caller {
+    pub fn owner(actor: Actor) -> Caller {
         Caller {
             access: Access::Admin,
             scope: Scope::All,
-            identity,
+            actor,
         }
     }
 
@@ -120,10 +104,10 @@ impl Caller {
         Caller {
             access,
             scope: Scope::All,
-            identity: Identity {
+            actor: Actor {
                 id: id.to_owned(),
                 name: name.to_owned(),
-                kind: IdentityKind::Token,
+                kind: ActorKind::Token,
             },
         }
     }
@@ -141,10 +125,10 @@ impl Caller {
                 user: user.id.clone(),
                 workspaces: Arc::new(workspaces),
             },
-            identity: Identity {
+            actor: Actor {
                 id: user.id.clone(),
                 name: user.name.clone(),
-                kind: IdentityKind::Member,
+                kind: ActorKind::Member,
             },
         }
     }
@@ -428,19 +412,19 @@ impl AppState {
     /// The caller behind the token this process runs with: on a desktop the
     /// person at the machine, on a server its operator.
     pub fn owner(&self) -> Caller {
-        let identity = match self.mode {
-            Mode::Desktop => Identity {
+        let actor = match self.mode {
+            Mode::Desktop => Actor {
                 id: "local".into(),
                 name: local_name(),
-                kind: IdentityKind::Local,
+                kind: ActorKind::Local,
             },
-            Mode::Server => Identity {
+            Mode::Server => Actor {
                 id: "admin".into(),
                 name: "Admin".into(),
-                kind: IdentityKind::Token,
+                kind: ActorKind::Token,
             },
         };
-        Caller::owner(identity)
+        Caller::owner(actor)
     }
 
     // ----- members' sessions ------------------------------------------

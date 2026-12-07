@@ -150,8 +150,10 @@ async fn require_auth(State(state): App, mut request: Request, next: Next) -> Re
     if let Err(refused) = allowed(&caller, request.method(), &path) {
         return refused.into_response();
     }
+    // What this request changes is this caller's doing, in the files' history.
+    let actor = caller.actor.clone();
     request.extensions_mut().insert(caller);
-    next.run(request).await
+    otake_core::history::acting(actor, next.run(request)).await
 }
 
 /// The workspace a path below `/api/w/{id}/` belongs to.
@@ -1307,6 +1309,44 @@ async fn live_socket(state: Arc<AppState>, headers: HeaderMap, mut socket: WebSo
     }
 }
 
+// ----- history ------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct HistoryQuery {
+    path: String,
+    limit: Option<usize>,
+}
+
+async fn history_list(Ws(session): Ws, Query(query): Query<HistoryQuery>) -> Api {
+    Ok(Json(json!(
+        session.history(&query.path, query.limit.unwrap_or(50))?
+    )))
+}
+
+async fn history_revision(State(state): App, Path((id, rev)): Path<(String, String)>) -> Api {
+    let session = state.session(&id).await?;
+    Ok(Json(json!(session.revision(&rev)?)))
+}
+
+async fn history_restore(State(state): App, Path((id, rev)): Path<(String, String)>) -> Api {
+    let session = state.session(&id).await?;
+    let (path, mtime) = session.restore(&rev).await?;
+    Ok(Json(json!({"path": path, "mtime": mtime})))
+}
+
+#[derive(Deserialize)]
+struct ActivityQuery {
+    #[serde(default)]
+    since: i64,
+    limit: Option<usize>,
+}
+
+async fn activity_get(Ws(session): Ws, Query(query): Query<ActivityQuery>) -> Json<Value> {
+    Json(json!(
+        session.activity(query.since, query.limit.unwrap_or(100))
+    ))
+}
+
 pub fn router(state: Arc<AppState>) -> Router {
     let workspace = Router::new()
         .route("/close", post(workspace_close))
@@ -1348,6 +1388,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/sync/derived", get(sync_derived))
         .route("/export", get(export))
         .route("/documents", post(document_create))
+        .route("/history", get(history_list))
+        .route("/history/{rev}", get(history_revision))
+        .route("/history/{rev}/restore", post(history_restore))
+        .route("/activity", get(activity_get))
         .merge(crate::members::workspace_routes());
 
     let protected = Router::new()

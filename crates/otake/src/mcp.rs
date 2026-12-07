@@ -77,9 +77,13 @@ pub struct Who {
 pub async fn handle(state: &Arc<AppState>, who: &Who, message: Value) -> Option<Value> {
     match route(message, who.caller.access) {
         Routed::Answer(answer) => answer,
+        // Over stdio no request wraps the call: what a tool changes is the caller's doing.
         Routed::Invoke { id, invocation } => Some(result_response(
             id,
-            tool_result(run(state, who, invocation).await),
+            tool_result(
+                otake_core::history::acting(who.caller.actor.clone(), run(state, who, invocation))
+                    .await,
+            ),
         )),
     }
 }

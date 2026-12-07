@@ -418,6 +418,36 @@ agenda, summary, discussion per topic, numbered decisions, an action-item table,
 points, and Mermaid diagrams where the meeting described a flow or a schedule. They are written
 in the language of the transcript and never state what the recording does not.
 
+## History
+
+Every change of a file is recorded with who made it (how it is kept: `architecture.md`,
+History). `created`, `edited`, `deleted` (the file went to the trash), `moved` (`from` is the
+old path; moving a folder records each file below it) and `restored` (a revision's content was
+written back). Consecutive edits of one note by the same actor within 10 minutes are one
+`edited` revision. A file keeps its last 100 revisions.
+
+```ts
+type Actor = { id: string; name: string; kind: "member" | "token" | "local" };
+type Revision = {
+  id: string; path: string; time: number;            // unix ms; path: where the file is now, or was last
+  action: "created" | "edited" | "deleted" | "moved" | "restored";
+  from?: string;                                      // moved: the old path
+  by: Actor | null;                                   // null: changed outside Otake (the file was edited on disk)
+  size: number;
+  text: boolean;                                      // its content is kept: it can be opened and restored
+};
+```
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /api/w/{id}/history?path=&limit=50` | | `Revision[]`, newest first, for one file; also for a file that was deleted from that path |
+| `GET /api/w/{id}/history/{rev}` | | `{revision: Revision, content: string \| null}`; `content` is the note's text when `text` is true |
+| `POST /api/w/{id}/history/{rev}/restore` | | `{path, mtime}`: writes that content back to the file as a new `restored` revision. Needs write access; a read-only token gets 403 |
+| `GET /api/w/{id}/activity?since=<ms>&limit=100` | | `Revision[]`, newest first, across the workspace |
+
+`GET /api/w/{id}/meta` gains `edited: {by, time} | null`: the latest revision of the file. A change
+to a file's history sends the workspace event `meta` with its path.
+
 ## Knowledge
 
 ```ts

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::history::{carried, current, Hint};
 use crate::kind::Kind;
 use crate::llm::LlmClient;
 use crate::media::Derived;
@@ -167,8 +168,9 @@ impl Session {
     pub fn start_minutes(self: &Arc<Self>, path: &str) -> Result<()> {
         let entry = self.claim_minutes(path)?;
         let session = self.clone();
+        let by = current();
         tokio::spawn(async move {
-            let _ = session.run_minutes(entry).await;
+            let _ = carried(by, session.run_minutes(entry)).await;
         });
         Ok(())
     }
@@ -292,6 +294,9 @@ impl Session {
         if !folder.is_empty() {
             self.workspace.create_dir(folder)?;
         }
+        let by = current();
+        let _writing = self.writes.lock().await;
+        let _intent = self.journal.intend(&note_path, Hint::by(by));
         self.workspace.write_text(&note_path, &note)?;
         self.rescan(vec![note_path.clone()]).await?;
         Ok(note_path)
