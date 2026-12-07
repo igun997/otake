@@ -182,7 +182,7 @@ fn allowed(caller: &Caller, method: &Method, path: &str) -> Result<(), ApiError>
                 Err(ApiError::forbidden("this token is read-only"))
             }
         }
-        None if reads || for_members(method, path) => Ok(()),
+        None if for_members(method, path) => Ok(()),
         None => Err(ApiError::forbidden(
             "only an admin of this Otake can do this",
         )),
@@ -200,11 +200,26 @@ fn reads_only(method: &Method, path: &str) -> bool {
             || (path.starts_with("/api/w/") && path.ends_with("/resolve")))
 }
 
-/// What a member may change outside a workspace: their own account and
-/// their own tokens.
+/// What a member may call outside their workspaces: the app as they see it,
+/// their own account and tokens, and what connects their own programs.
+/// Everything else there concerns the whole server.
 fn for_members(method: &Method, path: &str) -> bool {
     match *method {
-        Method::POST => path == "/api/tokens",
+        Method::GET | Method::HEAD => matches!(
+            path,
+            "/api/app"
+                | "/api/account"
+                | "/api/tokens"
+                | "/api/events"
+                | "/api/live"
+                | "/api/mcp"
+                | "/api/requirements"
+                | "/api/oauth/request"
+        ),
+        Method::POST => matches!(
+            path,
+            "/mcp" | "/api/logout" | "/api/tokens" | "/api/oauth/decision"
+        ),
         Method::PUT => matches!(path, "/api/account" | "/api/account/notify"),
         Method::DELETE => path.starts_with("/api/tokens/"),
         _ => false,

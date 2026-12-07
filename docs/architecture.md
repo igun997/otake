@@ -73,7 +73,8 @@ once per tab and not at all with reduced motion.
   store).
 - **`~/.config/otake/instance.toml`**: the installation: server address and workspace root,
   token hashes, model endpoints fixed for every workspace, the defaults a new workspace starts
-  from, and the servers this instance connects to (with their tokens; mode 0600).
+  from, the servers this instance connects to (with their tokens), and on a server the mail
+  settings, the accounts with their memberships, and pending invitations (mode 0600).
   `app.json` (desktop) and `server.json` (server) next to it list the registered workspaces.
 - **`~/.local/share/otake/`**: the downloaded uteke release and its embedding model,
   `whisper/` (the built `whisper-cli` and the models), `diarization/` (sherpa-onnx and its two
@@ -170,10 +171,19 @@ change.
 ## Security
 
 - Every API and MCP call needs a token (bearer, or a session cookie that holds a digest of the
-  token's hash). The desktop app generates one per run; `otake serve` does not start without
-  an admin token. Tokens are `admin` or `device`: a device token reads and writes workspaces
-  but cannot manage tokens, settings, installs or connections. Only SHA-256 hashes are stored,
-  and revoking a token ends its cookies too.
+  token's hash) or a signed-in account. The desktop app generates a token per run; `otake serve`
+  does not start without an admin token. Tokens are `admin`, `device` or `readonly`: a device
+  token reads and writes workspaces but cannot manage tokens, settings, installs or
+  connections. Only SHA-256 hashes are stored, and revoking a token ends its cookies too.
+- Accounts (`members.rs`) exist on a server only. A member's access is a set of workspaces,
+  each with a role; `http.rs::allowed` checks every request against it before any handler runs,
+  and a workspace that is not the caller's answers 404. Passwords are Argon2id hashes; a
+  session cookie is signed over the account, an expiry and the password hash, so a new
+  password ends every session. Wrong passwords for one address pause its sign-in; invitation
+  and reset links are random, stored as hashes, and work once. A member's tokens and the apps
+  a member connects act as that member and no further.
+- Mail (`mail.rs`) goes through the SMTP server the admin configured; what people typed
+  (workspace and file names) is escaped in the HTML part.
 - The MCP endpoint refuses requests whose `Origin` is not the server's own, so a web page
   cannot drive it from a browser.
 - Workspace paths are normalized and checked against symlink escapes; hidden paths (`.otake`)

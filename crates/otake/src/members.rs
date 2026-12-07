@@ -1164,6 +1164,8 @@ mod tests {
             ),
             (Method::POST, format!("/api/w/{notes}/close"), Value::Null),
             (Method::GET, "/api/mail".to_owned(), Value::Null),
+            (Method::GET, "/api/connections".to_owned(), Value::Null),
+            (Method::GET, "/api/update".to_owned(), Value::Null),
             (
                 Method::DELETE,
                 format!("/api/workspaces/{notes}"),
