@@ -461,6 +461,33 @@ fn cors_rule(origin: &str) -> String {
 }
 
 /// Which bucket a ledger belongs to: its endpoint, name and prefix.
+/// Where a browser sends a file that goes straight to the bucket: the origin
+/// of the presigned addresses. `None` with local storage.
+pub fn upload_origin(state: &AppState) -> Option<String> {
+    let settings = state.instance().file().storage.clone();
+    if settings.kind != StorageKind::S3 {
+        return None;
+    }
+    let endpoint = url::Url::parse(settings.endpoint.trim()).ok()?;
+    let host = endpoint.host_str()?;
+    let host = if settings.path_style {
+        host.to_owned()
+    } else {
+        format!("{}.{host}", settings.bucket.trim())
+    };
+    // Only what a header may carry: the address was typed by an admin.
+    if !host
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':'))
+    {
+        return None;
+    }
+    Some(match endpoint.port() {
+        Some(port) => format!("{}://{host}:{port}", endpoint.scheme()),
+        None => format!("{}://{host}", endpoint.scheme()),
+    })
+}
+
 fn bucket_of(settings: &StorageSection) -> String {
     format!(
         "{}\n{}\n{}",

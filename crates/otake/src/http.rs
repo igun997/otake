@@ -336,7 +336,7 @@ async fn ui(State(state): App, Query(query): Query<LaunchQuery>, uri: Uri) -> Re
         )
             .into_response();
     }
-    crate::assets::serve(&uri)
+    crate::assets::serve(&uri, crate::storage::upload_origin(&state).as_deref())
 }
 
 /// A one-time code for one more window of the running desktop app.

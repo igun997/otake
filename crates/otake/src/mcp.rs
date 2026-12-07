@@ -1978,13 +1978,13 @@ async fn request_upload(
     let id = &offer.id;
     let text = if offer.mode == "direct" {
         format!(
-            "Send the bytes of {path} ({size} bytes) to the address below, in one request:\n  curl -sS -X PUT --data-binary @<file> '{}'\nThe address takes this one file for 30 minutes. Then call finish_upload with upload_id {id}.",
+            "Send {path} ({size} bytes) to the address below in one request; curl streams the file with -T:\n  curl -sS -T <file> '{}'\nThe address takes this one file, of exactly this size, for 30 minutes. Then call finish_upload with upload_id {id}.",
             offer.url
         )
     } else {
+        let part = uploads::CHUNK;
         format!(
-            "Send the bytes of {path} ({size} bytes) in parts of at most {} bytes, in order, each to the address below with the offset of its first byte:\n  curl -sS -X PUT --data-binary @<part> '{}?offset=<bytes already in place>'\nA part sent at the wrong offset is answered 409 with {{\"received\": n}}: send the next part from n. When all {size} bytes are in place, call finish_upload with upload_id {id}. The address works for 30 minutes.",
-            uploads::CHUNK,
+            "Send {path} ({size} bytes) in parts of {part} bytes, in order, each to the address below with the offset of its first byte. In a shell:\n  f=<file>; u='{}'; o=0\n  while [ \"$o\" -lt {size} ]; do dd if=\"$f\" bs={part} skip=$((o/{part})) count=1 2>/dev/null | curl -sS -X PUT --data-binary @- \"$u?offset=$o\"; o=$((o+{part})); done\nA part sent at the wrong offset is answered 409 with {{\"received\": n}}: go on from n. The address works for 30 minutes. When all bytes are in place, call finish_upload with upload_id {id}.",
             offer.url
         )
     };
