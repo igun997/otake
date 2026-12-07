@@ -1,12 +1,13 @@
 <script lang="ts">
-  import { api, type Backlink, type Hit, type Link } from '../api';
+  import { api, revisions, type Backlink, type Hit, type Link, type Revision } from '../api';
   import { createLinkedNote, openPath } from '../actions';
+  import { history } from '../stores/history.svelte';
   import { meta } from '../stores/meta.svelte';
   import { tabs } from '../stores/tabs.svelte';
   import { toasts } from '../stores/toasts.svelte';
   import { ui } from '../stores/ui.svelte';
   import { workspace } from '../stores/workspace.svelte';
-  import { noteTitle } from '../util';
+  import { errorMessage, formatTime, noteTitle, relativeTime } from '../util';
   import { X } from '@lucide/svelte';
   import Section from './Section.svelte';
 
@@ -81,6 +82,72 @@
 
   function openHeading(line: number): void {
     if (activePath) ui.scrollTo(activePath, line);
+  }
+
+  // The saved states of the file on screen, newest first. Reloaded when the server says its history changed.
+  const SHOWN = 10;
+  const historyTick = $derived(history.changed?.path === activePath ? history.changed.seq : 0);
+  let revs = $state<Revision[] | null>(null);
+  let historyError = $state('');
+  let expanded = $state(false);
+  let openingRev = $state<string | null>(null);
+  // The file the list belongs to. Not state: the effect below reads only the path and the change tick.
+  let listedPath: string | null = null;
+
+  $effect(() => {
+    const path = activePath;
+    void historyTick;
+    if (path === null) {
+      revs = null;
+      listedPath = null;
+      return;
+    }
+    if (path !== listedPath) {
+      revs = null;
+      expanded = false;
+      listedPath = path;
+    }
+    let current = true;
+    historyError = '';
+    revisions.list(path).then(
+      (list) => {
+        if (current) revs = list;
+      },
+      (err: unknown) => {
+        if (current) historyError = errorMessage(err);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  });
+
+  async function openRevision(revision: Revision): Promise<void> {
+    const path = activePath;
+    if (path === null) return;
+    openingRev = revision.id;
+    try {
+      const saved = await revisions.get(revision.id);
+      if (saved.content === null) {
+        toasts.show('The text of this version is not kept.', 'error');
+        return;
+      }
+      history.view({ path, revision: saved.revision, content: saved.content });
+    } catch (err) {
+      toasts.error(err);
+    } finally {
+      openingRev = null;
+    }
+  }
+
+  // Find in page can match text in the entries past the first ten, which stay hidden until then:
+  // a match opens them, as Show more does.
+  function onBeforeMatch(node: HTMLElement): () => void {
+    const reveal = (): void => {
+      expanded = true;
+    };
+    node.addEventListener('beforematch', reveal);
+    return () => node.removeEventListener('beforematch', reveal);
   }
 </script>
 
@@ -162,6 +229,49 @@
         {/each}
       {/if}
     </Section>
+
+    <Section title="History" count={revs?.length}>
+      {#if historyError}
+        <p class="notice notice-error" role="alert">{historyError}</p>
+      {:else if revs === null}
+        <p class="muted"><span class="spinner"></span> Loading…</p>
+      {:else if revs.length === 0}
+        <p class="muted">No changes recorded.</p>
+      {:else}
+        <ol class="list" {@attach onBeforeMatch}>
+          {#each revs as revision, i (revision.id)}
+            <li hidden={i < SHOWN || expanded ? undefined : 'until-found'}>
+              {#if revision.text}
+                <button
+                  class="item rev"
+                  title="Open this version"
+                  disabled={openingRev !== null}
+                  onclick={() => void openRevision(revision)}
+                >
+                  {@render revisionRow(revision)}
+                </button>
+              {:else}
+                <div class="item rev static" title="The text of this version is not kept">
+                  {@render revisionRow(revision)}
+                </div>
+              {/if}
+            </li>
+          {/each}
+        </ol>
+        {#if revs.length > SHOWN && !expanded}
+          <button type="button" class="btn btn-sm btn-ghost show-more" onclick={() => (expanded = true)}>
+            Show more
+          </button>
+        {/if}
+      {/if}
+    </Section>
+
+    {#snippet revisionRow(revision: Revision)}
+      <span class="rev-text"><strong>{revision.by?.name ?? 'Outside Otake'}</strong> {revision.action}</span>
+      <time class="when" datetime={new Date(revision.time).toISOString()} title={formatTime(revision.time)}>
+        {relativeTime(revision.time)}
+      </time>
+    {/snippet}
 
     {#if workspace.status?.adapter.similar}
       <Section title="Similar" count={similar.length}>
@@ -310,5 +420,37 @@
 
   .group-title:hover {
     background: var(--bg-hover);
+  }
+
+  .rev-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .rev-text strong {
+    font-weight: 500;
+  }
+
+  .rev.static {
+    cursor: default;
+  }
+
+  .rev.static:hover {
+    background: transparent;
+  }
+
+  .when {
+    flex: none;
+    font-size: 12px;
+    color: var(--text-faint);
+    white-space: nowrap;
+  }
+
+  .show-more {
+    align-self: flex-start;
+    margin: 2px 8px 0;
   }
 </style>

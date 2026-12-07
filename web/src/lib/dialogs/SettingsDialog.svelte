@@ -12,6 +12,7 @@
   import SpeechForm from '../settings/SpeechForm.svelte';
   import SyncSection from '../settings/SyncSection.svelte';
   import TokensSection from '../settings/TokensSection.svelte';
+  import UpdatePanel from '../settings/UpdatePanel.svelte';
   import { SettingsDraft } from '../settings/draft.svelte';
   import { requirements } from '../stores/requirements.svelte';
   import { session } from '../stores/session.svelte';
@@ -238,6 +239,9 @@
                   <dl class="kv">
                     <dt>Version</dt>
                     <dd>{session.app?.version ?? ''}</dd>
+                  </dl>
+                  <UpdatePanel />
+                  <dl class="kv about-rest">
                     <dt>Workspace</dt>
                     <dd>{session.current?.name ?? ''}</dd>
                     <dt>Path</dt>
@@ -420,5 +424,9 @@
     .content {
       grid-row: 2;
     }
+  }
+
+  .about-rest {
+    margin-top: 20px;
   }
 </style>

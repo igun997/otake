@@ -24,6 +24,8 @@ export type WorkspaceInfo = {
   exists: boolean;
   last_opened: number;
   remote: { connection: string; name: string } | null;
+  /** What the caller may do in this workspace. A missing field means the caller may do everything. */
+  access?: Access;
 };
 export type AppInfo = {
   version: string;
@@ -168,6 +170,8 @@ export type FileMeta = {
   backlinks: Backlink[];
   media: MediaState | null;
   minutes: MinutesState | null;
+  /** The latest revision of the file, or null when it has none. */
+  edited: FileEdit | null;
 };
 
 export type NoteResponse = { path: string; content: string; mtime: number; meta: FileMeta };
@@ -422,4 +426,61 @@ export const api = {
   graph: () => request<GraphResponse>(wsUrl('/graph')),
   /** A note as a Word or PDF file, or as a workbook of its tables. Nothing is written to the workspace. */
   exportNote: (path: string, format: ExportFormat) => download(wsUrl(`/export${qs({ path, format })}`)),
+};
+
+// History of a file, and the updates of this program. The revision viewer, the details panel,
+// the "Edited by" line and the About section use these. History routes are workspace routes.
+
+/** What a caller may do in a workspace. */
+export type Access = 'read' | 'write' | 'admin';
+/** Who made a change: a member, a token, or the local app. */
+export type Actor = { id: string; name: string; kind: 'member' | 'token' | 'local' };
+export type RevisionAction = 'created' | 'edited' | 'deleted' | 'moved' | 'restored';
+/** One saved state of a file. `by` is null when the change was made outside Otake. `text`: the content is kept, so it can be opened and restored. */
+export type Revision = {
+  id: string;
+  path: string;
+  /** Unix ms. */
+  time: number;
+  action: RevisionAction;
+  /** For `moved`: the old path. */
+  from?: string;
+  by: Actor | null;
+  size: number;
+  text: boolean;
+};
+/** The latest revision of a file, as `FileMeta.edited` gives it. */
+export type FileEdit = { by: Actor | null; time: number };
+export type RevisionContent = { revision: Revision; content: string | null };
+export type RestoredRevision = { path: string; mtime: number };
+
+/** The saved states of one file in the workspace on screen. */
+export const revisions = {
+  list: (path: string, limit = 50) => request<Revision[]>(wsUrl(`/history${qs({ path, limit })}`)),
+  get: (id: string) => request<RevisionContent>(wsUrl(`/history/${id}`)),
+  restore: (id: string) => request<RestoredRevision>(wsUrl(`/history/${id}/restore`), { method: 'POST' }),
+};
+
+export type UpdateState = 'idle' | 'checking' | 'downloading' | 'ready' | 'failed';
+/** `self`: this program replaces itself. `image`: it runs in a container image. `manual`: anything else. */
+export type UpdateInstall = 'self' | 'image' | 'manual';
+export type UpdateInfo = {
+  current: string;
+  latest: string | null;
+  available: boolean;
+  /** Unix ms of the last check, or null when there was none. */
+  checked: number | null;
+  notes_url: string | null;
+  install: UpdateInstall;
+  state: UpdateState;
+  /** 0 to 100, while downloading. */
+  progress: number | null;
+  message: string | null;
+};
+
+/** Updates of this program. Admins only. */
+export const updates = {
+  check: (refresh: boolean) => request<UpdateInfo>(`/api/update${qs({ refresh })}`),
+  start: () => request<void>('/api/update', { method: 'POST' }),
+  restart: () => request<void>('/api/update/restart', { method: 'POST' }),
 };
