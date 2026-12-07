@@ -7,7 +7,8 @@
   import { ui } from '../stores/ui.svelte';
   import { errorMessage, noteTitle } from '../util';
 
-  let { doc }: { doc: NoteDoc } = $props();
+  // A note on screen, or a saved version of one (the revision viewer passes its text).
+  let { doc }: { doc: Pick<NoteDoc, 'path' | 'text'> } = $props();
 
   let html = $state('');
   let error = $state('');

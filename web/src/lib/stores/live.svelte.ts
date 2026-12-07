@@ -1,5 +1,6 @@
 import { errorMessage } from '../util';
 import { docs } from './docs.svelte';
+import { history } from './history.svelte';
 import { meta } from './meta.svelte';
 import { requirements } from './requirements.svelte';
 import { tabs } from './tabs.svelte';
@@ -73,9 +74,12 @@ function onMessage(message: LiveMessage): void {
       meta.onChanged(path);
       return;
     }
-    case 'meta':
-      meta.onChanged((message.data as { path: string }).path);
+    case 'meta': {
+      const { path } = message.data as { path: string };
+      meta.onChanged(path);
+      history.onChanged(path);
       return;
+    }
     case 'reload':
       // The server dropped events this page was too slow to take.
       reloadWorkspace();

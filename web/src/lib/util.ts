@@ -182,3 +182,20 @@ export function countWords(text: string): number {
   const trimmed = text.trim();
   return trimmed ? trimmed.split(/\s+/).length : 0;
 }
+
+const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
+  ['day', 86_400_000],
+  ['hour', 3_600_000],
+  ['minute', 60_000],
+];
+
+/** "3 hours ago" for a time within the last month, the date and time for older ones. `ms` is Unix ms. */
+export function relativeTime(ms: number, now = Date.now()): string {
+  const diff = ms - now;
+  if (Math.abs(diff) >= 30 * 86_400_000) return formatTime(ms);
+  for (const [unit, size] of UNITS) {
+    if (Math.abs(diff) >= size) return relative.format(Math.round(diff / size), unit);
+  }
+  return relative.format(0, 'second');
+}

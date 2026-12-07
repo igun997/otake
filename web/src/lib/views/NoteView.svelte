@@ -2,11 +2,16 @@
   import { Eye, PenLine } from '@lucide/svelte';
   import { renameEntry } from '../actions';
   import { ApiError } from '../api';
+  import { diffLines } from '../diff';
   import { docs, type NoteDoc } from '../stores/docs.svelte';
+  import { history } from '../stores/history.svelte';
+  import { meta } from '../stores/meta.svelte';
   import { ui } from '../stores/ui.svelte';
-  import { errorMessage, noteTitle } from '../util';
+  import { errorMessage, formatTime, noteTitle, relativeTime } from '../util';
+  import LineDiff from './LineDiff.svelte';
   import NoteEditor from './NoteEditor.svelte';
   import NoteReader from './NoteReader.svelte';
+  import RevisionBar from './RevisionBar.svelte';
   import ViewHeader from './ViewHeader.svelte';
 
   let { path }: { path: string } = $props();
@@ -51,9 +56,22 @@
     }
   });
 
+  // Leaving the note (its tab closes, or another one opens) closes its revision viewer.
+  $effect(() => {
+    const current = path;
+    return () => history.leave(current);
+  });
+
   const status = $derived(
     !doc ? '' : doc.saving ? 'Saving…' : doc.dirty ? 'Unsaved changes' : 'Saved',
   );
+
+  // The saved version on screen, when its viewer is open for this note.
+  const viewing = $derived(history.viewing?.path === path ? history.viewing : null);
+  // What differs between that version and the current note, when the viewer marks it.
+  const diff = $derived(viewing && doc && history.showChanges ? diffLines(viewing.content, doc.text) : null);
+  // The latest change to the note, from its meta.
+  const edited = $derived(meta.path === path ? (meta.data?.edited ?? null) : null);
 
   function startRename(): void {
     titleDraft = noteTitle(path);
@@ -95,6 +113,11 @@
 
     {#snippet actions()}
       <div class="head-actions">
+        {#if edited}
+          <span class="edited" title={formatTime(edited.time)}>
+            Edited by {edited.by?.name ?? 'Outside Otake'}, {relativeTime(edited.time)}
+          </span>
+        {/if}
         <span class="status" aria-live="polite">{status}</span>
         <div class="mode-toggle" role="group" aria-label="View mode">
           <button
@@ -122,6 +145,9 @@
 
   {#if doc}
     {@const current = doc}
+    {#if viewing}
+      <RevisionBar {viewing} />
+    {/if}
     {#if current.missing}
       <div class="banner banner-error" role="alert">
         This note was deleted on disk. Your edits cannot be saved.
@@ -143,7 +169,9 @@
     <div class="note-scroll">
       <div class="page">
         <h1 class="page-title">
-          {#if renaming}
+          {#if viewing}
+            {noteTitle(path)}
+          {:else if renaming}
             <input
               class="title-input"
               aria-label="Note name"
@@ -157,7 +185,11 @@
           {/if}
         </h1>
 
-        {#if ui.mode === 'edit'}
+        {#if viewing && diff}
+          <LineDiff lines={diff} />
+        {:else if viewing}
+          <NoteReader doc={{ path, text: viewing.content }} />
+        {:else if ui.mode === 'edit'}
           <NoteEditor doc={current} />
         {:else}
           <NoteReader doc={current} />
@@ -246,6 +278,22 @@
     align-items: center;
     gap: 12px;
     flex: none;
+  }
+
+  .edited {
+    min-width: 0;
+    max-width: 280px;
+    overflow: hidden;
+    font-size: 12px;
+    color: var(--text-faint);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @container (max-width: 720px) {
+    .edited {
+      display: none;
+    }
   }
 
   .status {
