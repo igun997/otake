@@ -46,6 +46,13 @@
     <p class="notice notice-error" role="alert">{mcpError}</p>
   {:else if mcp}
     <CopyBlock label="Local (stdio) configuration" text={stdioConfig} />
+    {#if mcp.oauth}
+      <p class="field-hint">
+        Apps that sign in with OAuth (Claude, ChatGPT, Cursor and others) need only this address. They open a page here
+        that asks which access to give.
+      </p>
+      <CopyBlock label="OAuth address" text={mcp.http_url} />
+    {/if}
     <CopyBlock label="Remote (HTTP) configuration" text={httpConfig} />
     <CopyBlock label="Claude Code command" text={claudeCommand} />
     <p class="field-hint">Replace <code>&lt;token&gt;</code> with an access token of this server.</p>
