@@ -19,12 +19,25 @@ pub struct Entry {
     pub size: u64,
     /// Unix milliseconds.
     pub mtime: i64,
+    /// The file's identity on disk (its inode): a moved file keeps it. 0 where the platform has none.
+    #[serde(skip)]
+    pub ino: u64,
 }
 
 #[derive(Debug, Clone)]
 pub struct Workspace {
     root: PathBuf,
     name: String,
+}
+
+#[cfg(unix)]
+fn inode(meta: &std::fs::Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::ino(meta)
+}
+
+#[cfg(not(unix))]
+fn inode(_: &std::fs::Metadata) -> u64 {
+    0
 }
 
 fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
@@ -118,6 +131,7 @@ impl Workspace {
             kind,
             size: if meta.is_dir() { 0 } else { meta.len() },
             mtime: mtime_ms(meta),
+            ino: inode(meta),
         }
     }
 

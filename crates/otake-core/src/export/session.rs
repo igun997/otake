@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use super::model::Picture;
 use super::{parse, sheet, write_pdf, write_word, xlsx, Assets, Format};
+use crate::history::{current, Hint};
 use crate::kind::Kind;
 use crate::session::Session;
 use crate::workspace::{Entry, Workspace};
@@ -206,6 +207,10 @@ impl Session {
                 )));
             }
         }
+        let by = current();
+        let key = paths::normalize_entry(path)?;
+        let _writing = self.writes.lock().await;
+        let _intent = self.journal.intend(&key, Hint::by(by));
         workspace.write_bytes(path, bytes)?;
         self.rescan(vec![path.to_string()]).await?;
         self.workspace().stat(path)

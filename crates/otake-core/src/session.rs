@@ -15,6 +15,7 @@ use crate::adapter::{
     AdapterContext, AdapterFactory, AdapterState, KnowledgeAdapter, SearchHit, SearchMode,
 };
 use crate::diarize::SpeakerView;
+use crate::history::{self, current, Edited, Hint, Journal};
 use crate::index::{Backlink, Graph, Link, LinkIndex};
 use crate::kind::Kind;
 use crate::llm::{LlmClient, Part};
@@ -91,6 +92,7 @@ pub struct FileMeta {
     pub backlinks: Vec<Backlink>,
     pub media: Option<MediaState>,
     pub minutes: Option<MinutesState>,
+    pub edited: Option<Edited>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -138,6 +140,10 @@ pub struct Session {
     pub(crate) hashes: HashCache,
     pub(crate) remote: Mutex<Option<RemoteSync>>,
     pub(crate) minutes: Mutex<HashMap<String, MinutesState>>,
+    /// Who changed what, recorded with each change (see `history`).
+    pub(crate) journal: Arc<Journal>,
+    /// Writers take turns, so a change and the scan that records it are one step.
+    pub(crate) writes: tokio::sync::Mutex<()>,
     rescan_lock: tokio::sync::Mutex<()>,
     closed: AtomicBool,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
@@ -186,7 +192,16 @@ impl Session {
         let data_dir = workspace.data_dir();
         let settings = Settings::load_or_create(&data_dir, &host.defaults)?;
         let scan_workspace = workspace.clone();
-        let index = blocking(move || build_index(&scan_workspace, None, &[])).await?;
+        let journal = Journal::open(&data_dir.join(history::DIR))?;
+        let scan_journal = journal.clone();
+        let index = blocking(move || {
+            let index = build_index(&scan_workspace, None, &[])?;
+            if let Err(e) = scan_journal.observe(&scan_workspace, index.entries(), &[]) {
+                tracing::warn!("the history is not up to date: {e}");
+            }
+            Ok(index)
+        })
+        .await?;
 
         let ctx = AdapterContext {
             workspace_id: settings.workspace_id.clone(),
@@ -216,6 +231,8 @@ impl Session {
             sync,
             remote: Mutex::new(None),
             minutes: Mutex::new(HashMap::new()),
+            journal,
+            writes: tokio::sync::Mutex::new(()),
             rescan_lock: tokio::sync::Mutex::new(()),
             closed: AtomicBool::new(false),
             watcher: Mutex::new(None),
@@ -350,8 +367,20 @@ impl Session {
         let workspace = self.workspace.clone();
         let previous = old.clone();
         let forced = force.clone();
-        let new =
-            Arc::new(blocking(move || build_index(&workspace, Some(&previous), &forced)).await?);
+        let journal = self.journal.clone();
+        let (new, recorded) = blocking(move || {
+            let new = build_index(&workspace, Some(&previous), &forced)?;
+            let recorded = match journal.observe(&workspace, new.entries(), &forced) {
+                Ok(recorded) => recorded,
+                Err(e) => {
+                    tracing::warn!("the history is not up to date: {e}");
+                    Vec::new()
+                }
+            };
+            Ok((new, recorded))
+        })
+        .await?;
+        let new = Arc::new(new);
 
         let mut tree_changed = old.entries().len() != new.entries().len();
         let mut changed: Vec<&Entry> = Vec::new();
@@ -391,6 +420,9 @@ impl Session {
             });
         }
         for path in relinked {
+            self.emit(Event::Meta { path });
+        }
+        for path in recorded {
             self.emit(Event::Meta { path });
         }
         if tree_changed || !changed.is_empty() {
@@ -570,21 +602,27 @@ impl Session {
         content: &str,
         base_mtime: Option<i64>,
     ) -> Result<(i64, FileMeta)> {
+        let by = current();
         let path = Self::note_path(path)?;
-        let current = self.workspace.stat(&path)?;
-        if base_mtime.is_some_and(|base| base != current.mtime) {
+        let _writing = self.writes.lock().await;
+        let stat = self.workspace.stat(&path)?;
+        if base_mtime.is_some_and(|base| base != stat.mtime) {
             return Err(Error::Conflict(format!("{path} changed on disk")));
         }
+        let _intent = self.journal.intend(&path, Hint::by(by));
         let mtime = self.workspace.write_text(&path, content)?;
         self.rescan(vec![path.clone()]).await?;
         Ok((mtime, self.meta(&path)?))
     }
 
     pub async fn create_note(&self, path: &str, content: &str) -> Result<Entry> {
+        let by = current();
         let path = Self::note_path(path)?;
+        let _writing = self.writes.lock().await;
         if self.workspace.exists(&path) {
             return Err(Error::Conflict(format!("{path} already exists")));
         }
+        let _intent = self.journal.intend(&path, Hint::by(by));
         self.workspace.write_text(&path, content)?;
         self.rescan(vec![path.clone()]).await?;
         self.workspace.stat(&path)
@@ -597,7 +635,11 @@ impl Session {
     }
 
     pub async fn trash(&self, path: &str) -> Result<()> {
-        self.workspace.trash(path)?;
+        let by = current();
+        let path = paths::normalize_entry(path)?;
+        let _writing = self.writes.lock().await;
+        let _intents = self.intend_all(&self.files_under(&path), by);
+        self.workspace.trash(&path)?;
         self.rescan(Vec::new()).await
     }
 
@@ -614,6 +656,7 @@ impl Session {
     /// Move a finished upload (a file in the workspace's temp folder) into the
     /// workspace under a free name.
     pub async fn import_file(&self, tmp: &Path, dir: Option<&str>, name: &str) -> Result<Entry> {
+        let by = current();
         let name = paths::valid_name(name)?;
         let dir = match dir {
             Some(dir) => paths::normalize(dir)?,
@@ -622,8 +665,10 @@ impl Session {
         if !dir.is_empty() {
             self.workspace.create_dir(&dir)?;
         }
+        let _writing = self.writes.lock().await;
         let name = self.workspace.unique_name(&dir, name);
         let path = paths::join(&dir, &name);
+        let _intent = self.journal.intend(&path, Hint::by(by));
         std::fs::rename(tmp, self.workspace.abs(&path)?)?;
         self.rescan(Vec::new()).await?;
         self.workspace.stat(&path)
@@ -632,6 +677,7 @@ impl Session {
     /// Rename or move a file or folder and rewrite the links that pointed at
     /// what moved. Returns the new entry and how many notes were edited.
     pub async fn move_entry(&self, from: &str, to: &str) -> Result<(Entry, usize)> {
+        let by = current();
         let from = paths::normalize_entry(from)?;
         let to = paths::normalize_entry(to)?;
         if to == from || to.starts_with(&format!("{from}/")) {
@@ -659,6 +705,21 @@ impl Session {
         }
         let rewrites = link_rewrites(&index, &moved);
 
+        let _writing = self.writes.lock().await;
+        let mut intents = Vec::new();
+        for (old, new) in &moved {
+            intents.push(self.journal.intend(
+                new,
+                Hint {
+                    by: by.clone(),
+                    from: Some(old.clone()),
+                    restore: None,
+                },
+            ));
+        }
+        for note in rewrites.keys().filter(|note| !moved.contains_key(*note)) {
+            intents.push(self.journal.intend(note, Hint::by(by.clone())));
+        }
         self.workspace.rename(&from, &to)?;
 
         let mut edited = Vec::new();
@@ -696,9 +757,12 @@ impl Session {
         let daily = self.settings().daily;
         let name = chrono::Local::now().format(&daily.format).to_string();
         let path = Self::note_path(&paths::join(&daily.folder, &format!("{name}.md")))?;
+        let by = current();
+        let _writing = self.writes.lock().await;
         if self.workspace.exists(&path) {
             return Ok((path, false));
         }
+        let _intent = self.journal.intend(&path, Hint::by(by));
         self.workspace.write_text(&path, "")?;
         self.rescan(vec![path.clone()]).await?;
         Ok((path, true))
@@ -735,6 +799,7 @@ impl Session {
             backlinks: index.backlinks_of(&path),
             media: self.media_state(entry),
             minutes: self.minutes_state(entry),
+            edited: self.journal.edited(&path),
             path,
         })
     }

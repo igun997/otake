@@ -372,6 +372,7 @@ mod tests {
                 kind: Kind::of(path),
                 size: 0,
                 mtime: 0,
+                ino: 0,
             })
             .collect();
         entries.sort_by(|a, b| a.path.cmp(&b.path));

@@ -152,6 +152,21 @@ stream, a request, and a five-minute timer; failures retry with backoff.
 While linked, media is not processed locally: the text the server made of the same content is
 fetched by content hash, and minutes are requested from the server and arrive as a synced note.
 
+## History
+
+Each workspace keeps its revision log in `.otake/history/`: `log.jsonl` (one line per change: a
+JSON array of records applied together, so a line cut short by a crash is dropped at open and
+nothing before it is lost) and `content/<sha256>` (the text of each note revision, one file per
+distinct content). Nothing there is synced or indexed. A change is found by comparing each scan
+with the log, under the rescan lock, so a write and the file watcher that both see it record it
+once. A writer says who makes a change before it makes it, and the scan that records the change
+uses that word up; a change nobody announced is recorded with no author. A file keeps its
+identity when it moves, whether Otake moved it or the move happened on disk (same inode, size and
+mtime). A pulled file takes the author the server names for its latest revision, which the
+server's manifest carries. A file keeps 100 revisions, and the content no revision refers to is
+deleted. Files that existed before the first start with history have no revisions until they
+change.
+
 ## Security
 
 - Every API and MCP call needs a token (bearer, or a session cookie that holds a digest of the

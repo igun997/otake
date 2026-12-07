@@ -1,15 +1,18 @@
 //! A workspace's link to the same workspace on a server, and the server's
 //! side of that link.
 
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::remote::{self, FileState, RemoteSync, RemoteWorkspace, Server, SyncState};
+use crate::history::{current, Hint};
+use crate::remote::{self, Applied, FileState, RemoteSync, RemoteWorkspace, Server, SyncState};
 use crate::session::{lock, Event, Session};
 use crate::settings::RemoteLink;
-use crate::{Error, Result};
+use crate::{paths, Error, Result};
 
 impl Session {
     // ----- the linked (client) side -----------------------------------
@@ -30,17 +33,19 @@ impl Session {
         let Some((server, remote_workspace)) = self.remote_target() else {
             return;
         };
-        let applied = {
+        let applied: Applied = {
             let session = Arc::downgrade(self);
             Arc::new(move |paths: Vec<String>| {
-                let Some(session) = session.upgrade() else {
-                    return;
-                };
-                tokio::spawn(async move {
+                let session = session.upgrade();
+                let work: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
+                    let Some(session) = session else {
+                        return;
+                    };
                     if let Err(e) = session.rescan(paths).await {
                         tracing::warn!("rescan after sync failed: {e}");
                     }
                 });
+                work
             })
         };
         let status_changed = {
@@ -56,6 +61,7 @@ impl Session {
             server,
             remote_workspace,
             self.changed.subscribe(),
+            self.journal.clone(),
             applied,
             status_changed,
         );
@@ -182,7 +188,14 @@ impl Session {
     /// Every file with its content hash, for a client to compare with.
     pub async fn sync_manifest(self: &Arc<Self>) -> Result<Vec<FileState>> {
         let session = self.clone();
-        blocking(move || remote::manifest(&session.workspace, &session.hashes)).await
+        blocking(move || {
+            let mut files = remote::manifest(&session.workspace, &session.hashes)?;
+            for file in &mut files {
+                file.by = session.journal.edited(&file.path).and_then(|edit| edit.by);
+            }
+            Ok(files)
+        })
+        .await
     }
 
     /// Install an uploaded file (`tmp`, inside the workspace's temporary
@@ -193,6 +206,10 @@ impl Session {
         base: &str,
         tmp: &Path,
     ) -> Result<FileState> {
+        let by = current();
+        let key = paths::normalize_entry(path).unwrap_or_default();
+        let _writing = self.writes.lock().await;
+        let _intent = self.journal.intend(&key, Hint::by(by));
         let session = self.clone();
         let (rel, base, tmp) = (path.to_owned(), base.to_owned(), tmp.to_owned());
         let stored = blocking(move || {
@@ -205,6 +222,10 @@ impl Session {
 
     /// Move `path` to the trash when its content still is `base`.
     pub async fn sync_remove(self: &Arc<Self>, path: &str, base: &str) -> Result<()> {
+        let by = current();
+        let key = paths::normalize_entry(path).unwrap_or_default();
+        let _writing = self.writes.lock().await;
+        let _intent = self.journal.intend(&key, Hint::by(by));
         let session = self.clone();
         let (rel, base) = (path.to_owned(), base.to_owned());
         blocking(move || remote::remove_file(&session.workspace, &session.hashes, &rel, &base))

@@ -1139,6 +1139,58 @@ async fn live_socket(state: Arc<AppState>, mut socket: WebSocket) {
     }
 }
 
+// ----- history ------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct HistoryQuery {
+    path: String,
+    limit: Option<usize>,
+}
+
+async fn history_list(Ws(session): Ws, Query(query): Query<HistoryQuery>) -> Api {
+    Ok(Json(json!(
+        session.history(&query.path, query.limit.unwrap_or(50))?
+    )))
+}
+
+async fn history_revision(State(state): App, Path((id, rev)): Path<(String, String)>) -> Api {
+    let session = state.session(&id).await?;
+    Ok(Json(json!(session.revision(&rev)?)))
+}
+
+async fn history_restore(State(state): App, Path((id, rev)): Path<(String, String)>) -> Api {
+    let session = state.session(&id).await?;
+    let (path, mtime) = session.restore(&rev).await?;
+    Ok(Json(json!({"path": path, "mtime": mtime})))
+}
+
+#[derive(Deserialize)]
+struct ActivityQuery {
+    #[serde(default)]
+    since: i64,
+    limit: Option<usize>,
+}
+
+async fn activity_get(Ws(session): Ws, Query(query): Query<ActivityQuery>) -> Json<Value> {
+    Json(json!(
+        session.activity(query.since, query.limit.unwrap_or(100))
+    ))
+}
+
+/// Temporary: see the layer on the workspace routes.
+async fn acting_as_caller(request: Request, next: Next) -> Response {
+    let Some(caller) = request.extensions().get::<Caller>().copied() else {
+        return next.run(request).await;
+    };
+    let access = format!("{:?}", caller.access).to_lowercase();
+    let actor = otake_core::history::Actor {
+        id: format!("token-{access}"),
+        name: format!("{access} token"),
+        kind: otake_core::history::ActorKind::Token,
+    };
+    otake_core::history::acting(actor, next.run(request)).await
+}
+
 pub fn router(state: Arc<AppState>) -> Router {
     let workspace = Router::new()
         .route("/close", post(workspace_close))
@@ -1179,7 +1231,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/sync/derived", get(sync_derived))
         .route("/export", get(export))
-        .route("/documents", post(document_create));
+        .route("/documents", post(document_create))
+        .route("/history", get(history_list))
+        .route("/history/{rev}", get(history_revision))
+        .route("/history/{rev}/restore", post(history_restore))
+        .route("/activity", get(activity_get))
+        // TEMPORARY until the server gives each caller an identity: requests to a workspace act
+        // as the caller's access level. The server's own wrap replaces this layer.
+        .route_layer(middleware::from_fn(acting_as_caller));
 
     let protected = Router::new()
         .route("/api/logout", post(logout))
