@@ -549,6 +549,49 @@ struct AppInfo {
 }
 
 impl Server {
+    /// `POST /api/login {email, password, device}`: signs a member in at the
+    /// server at `url` and returns the personal token this device gets.
+    /// A wrong password is `Error::Invalid("wrong email or password")`.
+    pub async fn sign_in(url: &str, email: &str, password: &str, device: &str) -> Result<String> {
+        #[derive(Deserialize)]
+        struct SignedIn {
+            token: String,
+        }
+        let http = Http::new(&Server {
+            url: url.to_owned(),
+            token: String::new(),
+            name: String::new(),
+        })?;
+        let mut target = http.base.clone();
+        target
+            .path_segments_mut()
+            .map_err(|()| Error::invalid("the server address cannot take a path"))?
+            .extend(["api", "login"]);
+        let request = http
+            .client
+            .post(target)
+            .timeout(CALL_TIMEOUT)
+            .json(&serde_json::json!({"email": email, "password": password, "device": device}));
+        let response = http.send_raw(request).await?;
+        match response.status() {
+            StatusCode::UNAUTHORIZED => Err(Error::invalid("wrong email or password")),
+            StatusCode::TOO_MANY_REQUESTS => Err(Error::invalid(
+                "too many wrong passwords for this address: wait 15 minutes",
+            )),
+            StatusCode::NOT_FOUND => Err(Error::invalid(
+                "the address does not answer as an Otake server",
+            )),
+            // A server from before accounts wants a token and nothing else.
+            StatusCode::UNPROCESSABLE_ENTITY => Err(Error::invalid(
+                "this server does not know accounts yet: sign in with an access token",
+            )),
+            _ => {
+                let signed: SignedIn = Http::json(Http::check(response).await?).await?;
+                Ok(signed.token)
+            }
+        }
+    }
+
     /// `GET /api/app`: fails with `Error::invalid` when the URL does not answer as Otake, `Error::unavailable` when unreachable, and a distinct `Error::Invalid("the server refused the token")` on 401.
     pub async fn workspaces(&self) -> Result<Vec<RemoteWorkspace>> {
         let not_otake = || Error::invalid("the address does not answer as an Otake server");

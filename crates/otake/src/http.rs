@@ -14,7 +14,7 @@ use axum::middleware::{self, Next};
 use axum::response::sse::{self, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{delete, get, post, put};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use futures_util::StreamExt;
 use otake_core::adapter::SearchMode;
 use otake_core::export::Format;
@@ -29,7 +29,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
-use crate::instance::Role;
+use crate::instance::{Access, Role};
 use crate::state::{AppEvent, AppState, Caller, Mode, VERSION};
 
 const COOKIE: &str = "otake_session";
@@ -69,6 +69,10 @@ impl ApiError {
 
     pub fn invalid(message: impl Into<String>) -> ApiError {
         ApiError::new(StatusCode::BAD_REQUEST, "invalid", message)
+    }
+
+    pub fn too_many(message: impl Into<String>) -> ApiError {
+        ApiError::new(StatusCode::TOO_MANY_REQUESTS, "too_many", message)
     }
 }
 
@@ -125,30 +129,61 @@ fn caller(headers: &HeaderMap, state: &AppState) -> Option<Caller> {
         .find_map(|given| state.authenticate_cookie(given))
 }
 
-fn session_cookie(value: &str) -> HeaderValue {
+pub fn session_cookie(value: &str) -> HeaderValue {
     let cookie = format!("{COOKIE}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000");
     HeaderValue::from_str(&cookie).unwrap_or_else(|_| HeaderValue::from_static(""))
 }
 
 async fn require_auth(State(state): App, mut request: Request, next: Next) -> Response {
-    let path = request.uri().path();
-    match caller(request.headers(), &state) {
-        Some(caller) if caller.write() || reads_only(request.method(), path) => {
-            request.extensions_mut().insert(caller);
-            next.run(request).await
-        }
-        Some(_) => ApiError::forbidden("this token is read-only").into_response(),
-        None => {
-            let mut response = ApiError::unauthorized().into_response();
-            if path == "/mcp" {
-                if let Some(challenge) = crate::oauth::challenge(&state, request.headers()) {
-                    response
-                        .headers_mut()
-                        .insert(header::WWW_AUTHENTICATE, challenge);
-                }
+    let path = request.uri().path().to_owned();
+    let Some(caller) = caller(request.headers(), &state) else {
+        let mut response = ApiError::unauthorized().into_response();
+        if path == "/mcp" {
+            if let Some(challenge) = crate::oauth::challenge(&state, request.headers()) {
+                response
+                    .headers_mut()
+                    .insert(header::WWW_AUTHENTICATE, challenge);
             }
-            response
         }
+        return response;
+    };
+    if let Err(refused) = allowed(&caller, request.method(), &path) {
+        return refused.into_response();
+    }
+    request.extensions_mut().insert(caller);
+    next.run(request).await
+}
+
+/// The workspace a path below `/api/w/{id}/` belongs to.
+fn workspace_of(path: &str) -> Option<&str> {
+    path.strip_prefix("/api/w/")?.split('/').next()
+}
+
+/// Whether a caller may make this request at all. What a handler needs on
+/// top of that (an admin, a token of the server itself) it asks for itself.
+fn allowed(caller: &Caller, method: &Method, path: &str) -> Result<(), ApiError> {
+    let reads = reads_only(method, path);
+    match workspace_of(path) {
+        // A workspace that is not the caller's to see does not exist for them.
+        Some(id) => match caller.in_workspace(id) {
+            None => Err(Error::not_found("no such workspace").into()),
+            Some(access) if access >= Access::Write || reads => Ok(()),
+            Some(_) if caller.everywhere() => Err(ApiError::forbidden("this token is read-only")),
+            Some(_) => Err(ApiError::forbidden(
+                "you can read this workspace but not change it",
+            )),
+        },
+        None if caller.everywhere() => {
+            if caller.write() || reads {
+                Ok(())
+            } else {
+                Err(ApiError::forbidden("this token is read-only"))
+            }
+        }
+        None if reads || for_members(method, path) => Ok(()),
+        None => Err(ApiError::forbidden(
+            "only an admin of this Otake can do this",
+        )),
     }
 }
 
@@ -163,8 +198,19 @@ fn reads_only(method: &Method, path: &str) -> bool {
             || (path.starts_with("/api/w/") && path.ends_with("/resolve")))
 }
 
+/// What a member may change outside a workspace: their own account and
+/// their own tokens.
+fn for_members(method: &Method, path: &str) -> bool {
+    match *method {
+        Method::POST => path == "/api/tokens",
+        Method::PUT => matches!(path, "/api/account" | "/api/account/notify"),
+        Method::DELETE => path.starts_with("/api/tokens/"),
+        _ => false,
+    }
+}
+
 /// Proof that the request carries an admin token.
-struct Admin;
+pub(crate) struct Admin;
 
 impl<S: Send + Sync> FromRequestParts<S> for Admin {
     type Rejection = ApiError;
@@ -173,6 +219,23 @@ impl<S: Send + Sync> FromRequestParts<S> for Admin {
         match parts.extensions.get::<Caller>() {
             Some(caller) if caller.admin() => Ok(Admin),
             _ => Err(ApiError::forbidden("this needs an admin token")),
+        }
+    }
+}
+
+/// Proof that the request carries a token of the server itself, not an
+/// account: what concerns every workspace is not a member's to change.
+struct Operator;
+
+impl<S: Send + Sync> FromRequestParts<S> for Operator {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Operator, ApiError> {
+        match parts.extensions.get::<Caller>() {
+            Some(caller) if caller.everywhere() => Ok(Operator),
+            _ => Err(ApiError::forbidden(
+                "only an admin of this Otake can do this",
+            )),
         }
     }
 }
@@ -202,29 +265,22 @@ fn desktop_only(state: &AppState) -> Result<(), ApiError> {
 
 async fn session_info(State(state): App, headers: HeaderMap) -> Json<Value> {
     let caller = caller(&headers, &state);
+    let instance = state.instance();
+    let user = caller
+        .as_ref()
+        .and_then(Caller::user)
+        .and_then(|id| instance.user(id))
+        .map(crate::members::me);
     Json(json!({
         "authenticated": caller.is_some(),
-        "admin": caller.is_some_and(Caller::admin),
-        "write": caller.is_some_and(Caller::write),
+        "admin": caller.as_ref().is_some_and(Caller::admin),
+        "write": caller.as_ref().is_some_and(Caller::write),
         "mode": state.mode,
         "version": VERSION,
+        // People sign in with email here: the sign-in screen shows that first.
+        "accounts": !instance.file().users.is_empty(),
+        "user": user,
     }))
-}
-
-#[derive(Deserialize)]
-struct Login {
-    token: String,
-}
-
-async fn login(State(state): App, Json(body): Json<Login>) -> Api<Response> {
-    let (_, cookie) = state
-        .authenticate(&body.token)
-        .ok_or_else(ApiError::unauthorized)?;
-    Ok((
-        StatusCode::NO_CONTENT,
-        [(header::SET_COOKIE, session_cookie(&cookie))],
-    )
-        .into_response())
 }
 
 async fn logout() -> Response {
@@ -270,7 +326,7 @@ async fn launch(State(state): App, _: Admin) -> Api {
 
 // ----- tokens -------------------------------------------------------------
 
-fn token_json(token: &crate::instance::TokenEntry) -> Value {
+fn token_json(token: &crate::instance::TokenEntry, instance: &crate::instance::Instance) -> Value {
     json!({
         "id": token.id,
         "name": token.name,
@@ -278,12 +334,26 @@ fn token_json(token: &crate::instance::TokenEntry) -> Value {
         "created": token.created,
         "last_used": token.last_used,
         "oauth": token.oauth.is_some(),
+        "owner": token.user.as_deref().and_then(|id| instance.user(id)).map(crate::members::me),
     })
 }
 
-async fn tokens_list(State(state): App, _: Admin) -> Json<Value> {
+/// An admin sees every token, a member their own.
+async fn tokens_list(State(state): App, Extension(caller): Extension<Caller>) -> Api {
     let instance = state.instance();
-    Json(instance.file().tokens.iter().map(token_json).collect())
+    let mine = caller.user();
+    if mine.is_none() && !caller.admin() {
+        return Err(ApiError::forbidden("this needs an admin token"));
+    }
+    Ok(Json(
+        instance
+            .file()
+            .tokens
+            .iter()
+            .filter(|token| mine.is_none() || token.user.as_deref() == mine)
+            .map(|token| token_json(token, &instance))
+            .collect(),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -292,18 +362,47 @@ struct TokenCreate {
     role: Role,
 }
 
-async fn tokens_create(State(state): App, _: Admin, Json(body): Json<TokenCreate>) -> Api {
+/// An admin makes tokens of the server itself; a member makes tokens that
+/// act as that member.
+async fn tokens_create(
+    State(state): App,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<TokenCreate>,
+) -> Api {
+    let owner = caller.user();
+    match owner {
+        None if !caller.admin() => return Err(ApiError::forbidden("this needs an admin token")),
+        Some(_) if body.role == Role::Admin => {
+            return Err(ApiError::forbidden(
+                "a member's token is a device or a read-only token",
+            ))
+        }
+        _ => {}
+    }
     let mut instance = state.instance();
-    let (entry, secret) = instance.add_token(&body.name, body.role, None)?;
+    let (entry, secret) = instance.add_token_of(owner, &body.name, body.role, None)?;
     instance.save()?;
-    let mut value = token_json(&entry);
+    let mut value = token_json(&entry, &instance);
     value["token"] = json!(secret);
     Ok(Json(value))
 }
 
-async fn tokens_delete(State(state): App, _: Admin, Path(id): Path<String>) -> Api<StatusCode> {
+async fn tokens_delete(
+    State(state): App,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+) -> Api<StatusCode> {
+    let mine = caller.user();
+    if mine.is_none() && !caller.admin() {
+        return Err(ApiError::forbidden("this needs an admin token"));
+    }
     let mut instance = state.instance();
-    if !instance.file().tokens.iter().any(|token| token.id == id) {
+    let visible = instance
+        .file()
+        .tokens
+        .iter()
+        .any(|token| token.id == id && (mine.is_none() || token.user.as_deref() == mine));
+    if !visible {
         return Err(Error::not_found("no such token").into());
     }
     instance.revoke_token(&id)?;
@@ -320,12 +419,21 @@ fn home() -> PathBuf {
 async fn app_info(State(state): App, headers: HeaderMap) -> Json<Value> {
     let desktop = state.mode == Mode::Desktop;
     let caller = caller(&headers, &state);
+    let workspaces = match &caller {
+        Some(caller) => state.visible(caller).await,
+        None => Vec::new(),
+    };
+    let user = caller
+        .as_ref()
+        .and_then(Caller::user)
+        .and_then(|id| state.instance().user(id).map(crate::members::me));
     Json(json!({
         "version": VERSION,
         "mode": state.mode,
-        "admin": caller.is_some_and(Caller::admin),
-        "write": caller.is_some_and(Caller::write),
-        "workspaces": state.workspaces().await,
+        "admin": caller.as_ref().is_some_and(Caller::admin),
+        "write": caller.as_ref().is_some_and(Caller::write),
+        "user": user,
+        "workspaces": workspaces,
         "home": desktop.then(|| home().to_string_lossy().into_owned()),
         "root": state.root.as_ref().map(|root| root.to_string_lossy().into_owned()),
     }))
@@ -376,7 +484,11 @@ struct WorkspaceCreate {
     parent: Option<String>,
 }
 
-async fn workspace_create(State(state): App, Json(body): Json<WorkspaceCreate>) -> Api {
+async fn workspace_create(
+    State(state): App,
+    _: Operator,
+    Json(body): Json<WorkspaceCreate>,
+) -> Api {
     let created = state
         .create_workspace(&body.name, body.parent.as_deref(), true)
         .await?;
@@ -400,7 +512,11 @@ async fn workspace_forget(State(state): App, _: Admin, Path(id): Path<String>) -
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn workspace_close(State(state): App, Path(id): Path<String>) -> Api<StatusCode> {
+async fn workspace_close(
+    State(state): App,
+    _: Operator,
+    Path(id): Path<String>,
+) -> Api<StatusCode> {
     state.workspace_info(&id).await?;
     state.close(&id).await;
     Ok(StatusCode::NO_CONTENT)
@@ -429,10 +545,14 @@ async fn connections_list(State(state): App) -> Json<Value> {
     Json(Value::Array(state.connections()))
 }
 
+/// A server to connect to, and how to sign in there: an account's email and
+/// password, or an access token.
 #[derive(Deserialize)]
 struct ConnectionCreate {
     url: String,
-    token: String,
+    token: Option<String>,
+    email: Option<String>,
+    password: Option<String>,
     name: Option<String>,
 }
 
@@ -441,9 +561,26 @@ async fn connections_create(
     _: Admin,
     Json(body): Json<ConnectionCreate>,
 ) -> Api {
+    let token =
+        match (body.token, body.email, body.password) {
+            (Some(token), _, _) if !token.trim().is_empty() => token,
+            (_, Some(email), Some(password)) => {
+                otake_core::remote::Server::sign_in(&body.url, &email, &password, &device_name())
+                    .await
+                    .map_err(|e| match e {
+                        Error::Invalid(message) if message.contains("wrong email or password") => {
+                            ApiError::unauthorized_with(message)
+                        }
+                        other => other.into(),
+                    })?
+            }
+            _ => return Err(ApiError::invalid(
+                "give the email and password of your account on that server, or an access token",
+            )),
+        };
     Ok(Json(
         state
-            .add_connection(&body.url, &body.token, body.name.as_deref())
+            .add_connection(&body.url, &token, body.name.as_deref())
             .await?,
     ))
 }
@@ -455,6 +592,16 @@ async fn connections_delete(
 ) -> Api<StatusCode> {
     state.remove_connection(&id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// What this machine is called, for the token a server gives it.
+fn device_name() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .unwrap_or_else(|| "desktop".into())
 }
 
 async fn connection_workspaces(State(state): App, Path(id): Path<String>) -> Api {
@@ -498,7 +645,7 @@ async fn settings_put(Ws(session): Ws, _: Admin, Json(body): Json<Value>) -> Api
     Ok(Json(session.update_settings(body).await?))
 }
 
-async fn llm_test(Ws(session): Ws, body: Bytes) -> Api {
+async fn llm_test(Ws(session): Ws, _: Operator, body: Bytes) -> Api {
     let overrides = optional_json(&body)?;
     Ok(Json(session.llm_test(&overrides).await))
 }
@@ -1051,7 +1198,7 @@ async fn live(State(state): App, headers: HeaderMap, upgrade: WebSocketUpgrade) 
     if !same_origin(&headers) {
         return ApiError::forbidden("this connection is for the app's own pages").into_response();
     }
-    upgrade.on_upgrade(move |socket| live_socket(state, socket))
+    upgrade.on_upgrade(move |socket| live_socket(state, headers, socket))
 }
 
 fn live_message(scope: &str, event: &str, data: Value) -> Message {
@@ -1077,9 +1224,14 @@ fn workspace_messages(event: Result<Event, impl Sized>) -> Vec<Message> {
     }
 }
 
-async fn live_socket(state: Arc<AppState>, mut socket: WebSocket) {
+async fn live_socket(state: Arc<AppState>, headers: HeaderMap, mut socket: WebSocket) {
     let mut app_events = BroadcastStream::new(state.events.subscribe());
     let mut workspace_events: Option<BroadcastStream<Event>> = None;
+    // The workspace followed, to check again when memberships change.
+    let mut following: Option<String> = None;
+    // Who is on the line now: a member may have been removed since it opened.
+    let may_follow =
+        |id: &str| caller(&headers, &state).is_some_and(|caller| caller.in_workspace(id).is_some());
     let mut ping = tokio::time::interval(LIVE_PING);
     loop {
         let out: Vec<Message> = tokio::select! {
@@ -1089,10 +1241,17 @@ async fn live_socket(state: Arc<AppState>, mut socket: WebSocket) {
                         continue;
                     };
                     workspace_events = None;
+                    following = None;
                     match request["workspace"].as_str() {
+                        Some(id) if !may_follow(id) => vec![live_message(
+                            "workspace",
+                            "unavailable",
+                            json!({"id": id, "message": "no such workspace"}),
+                        )],
                         Some(id) => match state.session(id).await {
                             Ok(session) => {
                                 workspace_events = Some(BroadcastStream::new(session.subscribe()));
+                                following = Some(id.to_owned());
                                 vec![live_message("workspace", "following", json!({"id": id}))]
                             }
                             Err(e) => vec![live_message(
@@ -1108,7 +1267,15 @@ async fn live_socket(state: Arc<AppState>, mut socket: WebSocket) {
                 Some(Ok(_)) => continue,
             },
             event = app_events.next() => match event {
-                Some(Ok(AppEvent::Workspaces)) => vec![live_message("app", "workspaces", json!({}))],
+                Some(Ok(AppEvent::Workspaces)) => {
+                    let mut out = vec![live_message("app", "workspaces", json!({}))];
+                    if following.as_deref().is_some_and(|id| !may_follow(id)) {
+                        workspace_events = None;
+                        following = None;
+                        out.push(live_message("workspace", "closed", json!({})));
+                    }
+                    out
+                }
                 Some(Ok(AppEvent::Requirements)) => vec![live_message("app", "requirements", json!({}))],
                 Some(Err(_)) => vec![
                     live_message("app", "workspaces", json!({})),
@@ -1126,6 +1293,7 @@ async fn live_socket(state: Arc<AppState>, mut socket: WebSocket) {
                 // The workspace was closed.
                 None => {
                     workspace_events = None;
+                    following = None;
                     vec![live_message("workspace", "closed", json!({}))]
                 }
             },
@@ -1179,7 +1347,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/sync/derived", get(sync_derived))
         .route("/export", get(export))
-        .route("/documents", post(document_create));
+        .route("/documents", post(document_create))
+        .merge(crate::members::workspace_routes());
 
     let protected = Router::new()
         .route("/api/logout", post(logout))
@@ -1208,6 +1377,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/mcp", get(mcp_info))
         .route("/api/oauth/request", get(crate::oauth::request))
         .route("/api/oauth/decision", post(crate::oauth::decision))
+        .merge(crate::members::routes())
         .route(
             "/mcp",
             post(crate::mcp::http)
@@ -1219,7 +1389,7 @@ pub fn router(state: Arc<AppState>) -> Router {
 
     Router::new()
         .route("/api/session", get(session_info))
-        .route("/api/login", post(login))
+        .merge(crate::members::public_routes())
         .merge(crate::oauth::public_routes())
         .merge(protected)
         .fallback(ui)
@@ -1272,7 +1442,7 @@ mod tests {
         let (state, device) = state(Some("the-runtime-admin-token"));
         assert!(caller(&HeaderMap::new(), &state).is_none());
         assert!(caller(&bearer("the-runtime-admin-tokeN"), &state).is_none());
-        assert!(caller(&bearer("the-runtime-admin-token"), &state).is_some_and(Caller::admin));
+        assert!(caller(&bearer("the-runtime-admin-token"), &state).is_some_and(|c| c.admin()));
         assert!(caller(&bearer(&device), &state).is_some_and(|c| !c.admin()));
 
         // The cookie holds a digest, never the token itself.
@@ -1281,7 +1451,7 @@ mod tests {
         assert!(!value.contains(&device));
         assert!(caller(&cookie(&value), &state).is_some_and(|c| !c.admin()));
         let (_, admin_value) = state.authenticate("the-runtime-admin-token").unwrap();
-        assert!(caller(&cookie(&admin_value), &state).is_some_and(Caller::admin));
+        assert!(caller(&cookie(&admin_value), &state).is_some_and(|c| c.admin()));
     }
 
     #[test]
@@ -1867,7 +2037,7 @@ mod tests {
         let value = state
             .redeem_launch_code(&code)
             .expect("the code works once");
-        assert!(caller(&cookie(&value), &state).is_some_and(Caller::admin));
+        assert!(caller(&cookie(&value), &state).is_some_and(|c| c.admin()));
         assert!(state.redeem_launch_code(&code).is_none());
     }
 }

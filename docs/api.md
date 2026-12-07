@@ -23,8 +23,9 @@ knowledge base for scripts and agents too. Agents can also use the [MCP endpoint
 
 ## Authentication
 
-Every route except `GET /api/session`, `POST /api/login` and the ones an app calls to sign in
-by itself (see [OAuth](#oauth)) needs a token.
+Every route except `GET /api/session`, `POST /api/login`, the pages a mail links to (see
+[Members](#members)) and the ones an app calls to sign in by itself (see [OAuth](#oauth)) needs
+a token or a signed-in account.
 
 - `Authorization: Bearer <token>`, or
 - the `otake_session` cookie that `POST /api/login` sets (HttpOnly, SameSite=Strict).
@@ -43,10 +44,16 @@ A token is `admin`, `device` or `readonly`.
 
 What a role may not do answers 403 `forbidden`. The desktop app's own token is an admin token.
 
+A server also has **members**: accounts with an email and a password, invited into workspaces
+(see [Members](#members)). A member sees only those workspaces (another one answers 404), is an
+`editor` (reads and writes) or a `viewer` (reads) in each, and cannot do what concerns the whole
+server: create or remove workspaces, change settings, manage other people's tokens.
+
 | Route | Body | Answer |
 |---|---|---|
-| `GET /api/session` | | `{"authenticated": bool, "admin": bool, "write": bool, "mode": "desktop" \| "server", "version": "0.4.0"}`. `write` is false for a read-only token |
-| `POST /api/login` | `{"token": "..."}` | 204 and the cookie; 401 `unauthorized` |
+| `GET /api/session` | | `{"authenticated": bool, "admin": bool, "write": bool, "mode": "desktop" \| "server", "version": "0.5.0", "accounts": bool, "user": Me \| null}`. `write` is false for a caller that can change nothing; `accounts`: this server has members, so people sign in with email |
+| `POST /api/login` | `{"token": "..."}` or `{"email", "password"}` | 204 and the cookie; 401 `unauthorized`; 429 `too_many` after 8 wrong passwords for an address within 15 minutes |
+| `POST /api/login` | `{"email", "password", "device": "<name>"}` | `{"token": string, "user": Me}`: a personal token for a program on that device (the desktop app signs in this way). Signing in again from the same device replaces its token |
 | `POST /api/logout` | | 204, cookie cleared |
 
 ### Tokens
@@ -55,8 +62,12 @@ What a role may not do answers 403 `forbidden`. The desktop app's own token is a
 type Token = {
   id: string; name: string; role: "admin" | "device" | "readonly"; created: number; last_used: number | null;
   oauth: boolean; // a connection an app made by signing in (see OAuth); revoking it disconnects the app
+  owner: Me | null; // the member the token acts as; null: a token of the server itself
 };
 ```
+
+A member lists, makes (`device` or `readonly`) and removes their own tokens with the same
+routes; such a token does what the member may, in the member's workspaces. An admin sees all.
 
 | Route | Body | Answer |
 |---|---|---|
@@ -67,6 +78,50 @@ type Token = {
 Only hashes are stored (`instance.toml`). `otake serve` does not start without at least one
 admin token, from `otake server init`, `otake server token add`, `--token` or `OTAKE_TOKEN`.
 `otake server token add <name> --role readonly` makes a read-only token.
+
+### Members
+
+Server only. An admin invites people into a workspace by mail; the mail carries a link to a
+page of the web UI. Without a mail server the link is handed to the admin to pass on.
+
+```ts
+type Me = { id: string; name: string; email: string };
+type Member = { id: string; name: string; email: string; role: "editor" | "viewer"; joined: number; last_seen: number | null };
+type Invite = { id: string; email: string; role: "editor" | "viewer"; created: number; expires: number; mailed: boolean };
+```
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /api/w/{id}/members` | | `{"members": Member[], "invites": Invite[], "mail": bool}` (admin). `mail`: a mail server is set up |
+| `POST /api/w/{id}/members/invite` | `{"email", "role"}` | `{"invite": Invite, "link": string, "mailed": bool, "mail_error": string \| null}` (admin). 409 when that address is a member already. Inviting again replaces the link |
+| `POST /api/w/{id}/members/invite/{invite}/resend` | | the same shape, with a new link (admin) |
+| `DELETE /api/w/{id}/members/invite/{invite}` | | 204 (admin) |
+| `PUT /api/w/{id}/members/{user}` | `{"role"}` | `Member` (admin) |
+| `DELETE /api/w/{id}/members/{user}` | | 204 (admin). An account left in no workspace is deleted with its tokens |
+| `POST /api/w/{id}/members/{user}/reset` | | `{"link": string, "mailed": bool, "mail_error": string \| null}` (admin): a link to choose a new password |
+| `GET /api/invite/{code}` | | `{"email", "workspace", "workspace_id", "role", "known": bool}` (public); 404 when the invitation is unknown, used, or older than 7 days. `known`: the address has an account |
+| `POST /api/invite/{code}` | `{"name", "password"}`, or `{}` when `known` | 204 and the session cookie (public). The invitation is used up |
+| `POST /api/password/forgot` | `{"email"}` | 204, always (public). A reset link is mailed when the account exists and mail is set up; one per address a minute |
+| `GET /api/password/reset/{code}` | | `{"email"}` or 404 (public). A link works once, for 1 hour |
+| `POST /api/password/reset/{code}` | `{"password"}` | 204 (public) |
+| `GET /api/account` | | `{"user": Me, "workspaces": [{"id", "name", "role", "notify": bool}]}` (a member); 404 for a token |
+| `PUT /api/account` | `{"name"?, "password"?: {"current", "new"}}` | `Me`. A new password ends every other session |
+| `PUT /api/account/notify` | `{"workspace", "notify"}` | 204. `notify`: mail a summary of what others change there |
+
+A password has 10 to 200 characters and is stored as an Argon2id hash.
+
+When a mail server is set up, a member with `notify` on gets a summary of what others changed
+in a workspace: one mail once the changes are 10 minutes old, never about their own changes.
+
+### Mail
+
+Server only (404 in the desktop app). Settings live in `instance.toml` under `[mail]`.
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /api/mail` | | `{"host", "port", "security": "starttls" \| "tls" \| "none", "username", "password_set": bool, "from", "from_name", "public_url", "configured": bool}` (admin) |
+| `PUT /api/mail` | the same fields, with `password` instead of `password_set` | the stored settings (admin). `password` absent or null keeps the stored one, `""` clears it. `public_url` is the address links in mails start with; empty: the address of the request that caused the mail |
+| `POST /api/mail/test` | `{"to"}` | 204, or 400 `invalid` with the mail server's answer (admin) |
 
 ### OAuth
 
@@ -114,12 +169,15 @@ type WorkspaceInfo = {
   exists: boolean;              // the folder is still there
   last_opened: number;
   remote: { connection: string; name: string } | null;   // linked to a server (see Sync)
+  access: "read" | "write" | "admin";                     // what the caller may do in it
 };
 type AppInfo = {
   version: string;
   mode: "desktop" | "server";
   admin: boolean;               // the caller's token is an admin token
-  workspaces: WorkspaceInfo[];  // most recently opened first
+  write: boolean;               // the caller may change something somewhere
+  user: Me | null;              // the member signed in, if it is one (see Members)
+  workspaces: WorkspaceInfo[];  // the ones the caller may see, most recently opened first
   home: string | null;          // desktop: start of the folder browser
   root: string | null;          // server: the folder workspaces are created in
 };
@@ -418,7 +476,7 @@ type RemoteStatus = {
 | Route | Body | Answer |
 |---|---|---|
 | `GET /api/connections` | | `Connection[]` |
-| `POST /api/connections` | `{"url": "https://otake.example", "token": "...", "name"?: string}` | `Connection`; the server is contacted first: 400 when the URL does not answer as Otake, 401 when it refuses the token (admin) |
+| `POST /api/connections` | `{"url": "https://otake.example", "email": "...", "password": "...", "name"?: string}`, or with `"token"` instead of the two | `Connection`; the server is contacted first. With an email and password this machine signs in there as that member and keeps the personal token it gets (the password is not stored). 400 when the URL does not answer as Otake, 401 when it refuses the password or the token (admin) |
 | `DELETE /api/connections/{id}` | | 204; 409 while a workspace is linked through it (admin) |
 | `GET /api/connections/{id}/workspaces` | | `RemoteWorkspace[]`: what the server has |
 | `POST /api/connections/{id}/clone` | `{"workspace": remote id, "parent": abs}` | `WorkspaceInfo`; creates `<parent>/<name>` here, linked, and starts fetching. Desktop only |

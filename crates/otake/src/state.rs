@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
 use crate::http::ApiError;
-use crate::instance::{hash_secret, Access, Instance, ModelSection};
+use crate::instance::{hash_secret, Access, Instance, ModelSection, UserEntry};
 use crate::requirements::Installs;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -67,23 +67,117 @@ pub enum Mode {
     Server,
 }
 
+/// Whose doing a change is, for the history of the files it touches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub id: String,
+    pub name: String,
+    pub kind: IdentityKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentityKind {
+    /// An account.
+    Member,
+    /// A token of the server itself, by its name.
+    Token,
+    /// The app on the user's own machine.
+    Local,
+}
+
+/// Where a caller's access holds.
+#[derive(Debug, Clone)]
+enum Scope {
+    /// Every workspace: a token of the server itself.
+    All,
+    /// The workspaces of one member, each with what the member may do there.
+    Member {
+        user: String,
+        workspaces: Arc<HashMap<String, Access>>,
+    },
+}
+
 /// Who makes a request.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Caller {
+    /// The most the caller may do in any workspace.
     pub access: Access,
+    scope: Scope,
+    pub identity: Identity,
 }
 
 impl Caller {
-    const ADMIN: Caller = Caller {
-        access: Access::Admin,
-    };
-
-    pub fn admin(self) -> bool {
-        self.access == Access::Admin
+    /// The owner of this machine or server: everything, everywhere.
+    pub fn owner(identity: Identity) -> Caller {
+        Caller {
+            access: Access::Admin,
+            scope: Scope::All,
+            identity,
+        }
     }
 
-    pub fn write(self) -> bool {
+    pub(crate) fn token(access: Access, id: &str, name: &str) -> Caller {
+        Caller {
+            access,
+            scope: Scope::All,
+            identity: Identity {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                kind: IdentityKind::Token,
+            },
+        }
+    }
+
+    /// A member, with at most `cap` in each of their workspaces.
+    fn member(user: &UserEntry, cap: Access) -> Caller {
+        let workspaces: HashMap<String, Access> = user
+            .workspaces
+            .iter()
+            .map(|m| (m.workspace.clone(), m.role.access().min(cap)))
+            .collect();
+        Caller {
+            access: workspaces.values().copied().max().unwrap_or(Access::Read),
+            scope: Scope::Member {
+                user: user.id.clone(),
+                workspaces: Arc::new(workspaces),
+            },
+            identity: Identity {
+                id: user.id.clone(),
+                name: user.name.clone(),
+                kind: IdentityKind::Member,
+            },
+        }
+    }
+
+    /// May administer this Otake: settings, tokens, members, mail.
+    pub fn admin(&self) -> bool {
+        self.everywhere() && self.access == Access::Admin
+    }
+
+    /// May change something somewhere.
+    pub fn write(&self) -> bool {
         self.access >= Access::Write
+    }
+
+    /// Holds a token of the server itself, not an account.
+    pub fn everywhere(&self) -> bool {
+        matches!(self.scope, Scope::All)
+    }
+
+    /// The account the caller is, if it is one.
+    pub fn user(&self) -> Option<&str> {
+        match &self.scope {
+            Scope::All => None,
+            Scope::Member { user, .. } => Some(user),
+        }
+    }
+
+    /// What the caller may do in a workspace; `None`: it is not theirs to see.
+    pub fn in_workspace(&self, id: &str) -> Option<Access> {
+        match &self.scope {
+            Scope::All => Some(self.access),
+            Scope::Member { workspaces, .. } => workspaces.get(id).copied(),
+        }
     }
 }
 
@@ -110,6 +204,8 @@ pub struct WorkspaceInfo {
     pub exists: bool,
     pub last_opened: i64,
     pub remote: Option<RemoteRef>,
+    /// What the caller this was made for may do in it.
+    pub access: Access,
 }
 
 pub struct AppState {
@@ -128,7 +224,37 @@ pub struct AppState {
     launch_code: Mutex<Option<String>>,
     /// Authorization codes OAuth apps have not traded in yet.
     pub oauth: crate::oauth::Pending,
+    /// Failed sign-ins and mails asked for, to slow down guessing and flooding.
+    pub throttle: crate::members::Throttle,
+    /// The address this server was last reached at by its admin: what links
+    /// in mails start with while the configuration names no public address.
+    pub seen_origin: Mutex<Option<String>>,
     host: Host,
+}
+
+/// How a member's session cookie starts.
+const MEMBER_COOKIE: &str = "u.";
+const SESSION_LIFETIME_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+fn session_proof(key: &str, user: &str, expires: i64, password: &str) -> String {
+    use base64::Engine as _;
+    use hmac::Mac as _;
+    // HMAC takes a key of any length; should that ever fail, nothing matches.
+    let Ok(mut mac) = hmac::Hmac::<sha2::Sha256>::new_from_slice(key.as_bytes()) else {
+        return uuid::Uuid::new_v4().simple().to_string();
+    };
+    mac.update(format!("otake-member:{user}:{expires}:{password}").as_bytes());
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+}
+
+/// The name of the person at this machine, for the history of their notes.
+fn local_name() -> String {
+    ["USER", "LOGNAME", "USERNAME"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "You".into())
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -176,6 +302,7 @@ fn info(entry: &RegisteredWorkspace, session: Option<&Arc<Session>>) -> Workspac
         exists: Path::new(&entry.path).is_dir(),
         last_opened: entry.last_opened,
         remote,
+        access: Access::Admin,
     }
 }
 
@@ -216,6 +343,8 @@ impl AppState {
             sessions: tokio::sync::Mutex::new(HashMap::new()),
             launch_code: Mutex::new(None),
             oauth: crate::oauth::Pending::default(),
+            throttle: crate::members::Throttle::default(),
+            seen_origin: Mutex::new(None),
             host: Host {
                 factory: Arc::new(Adapters),
                 defaults,
@@ -247,23 +376,26 @@ impl AppState {
             .as_deref()
             .is_some_and(|token| same(secret, token))
         {
-            return Some((Caller::ADMIN, cookie_of(&hash_secret(secret))));
+            return Some((self.owner(), cookie_of(&hash_secret(secret))));
         }
         let mut instance = self.instance();
-        let (id, role, hash) = instance
-            .verify(secret)
-            .map(|token| (token.id.clone(), token.role, token.hash.clone()))?;
-        if instance.mark_used(&id, otake_core::now_ms()) {
+        let token = instance.verify(secret)?.clone();
+        let caller = match &token.user {
+            None => Caller::token(token.role.access(), &token.id, &token.name),
+            // A member's token does what the member may, and no more than its role.
+            Some(user) => Caller::member(instance.user(user)?, token.role.access()),
+        };
+        let now = otake_core::now_ms();
+        let seen = token
+            .user
+            .as_deref()
+            .is_some_and(|user| instance.mark_seen(user, now));
+        if instance.mark_used(&token.id, now) || seen {
             if let Err(e) = instance.save() {
                 tracing::warn!("could not record the token's use: {e}");
             }
         }
-        Some((
-            Caller {
-                access: role.access(),
-            },
-            cookie_of(&hash),
-        ))
+        Some((caller, cookie_of(&token.hash)))
     }
 
     /// The caller a session cookie stands for.
@@ -273,19 +405,88 @@ impl AppState {
             .as_deref()
             .is_some_and(|token| same(value, &cookie_of(&hash_secret(token))))
         {
-            return Some(Caller::ADMIN);
+            return Some(self.owner());
+        }
+        if value.starts_with(MEMBER_COOKIE) {
+            return self.member_of_cookie(value);
         }
         let instance = self.instance();
         let now = otake_core::now_ms();
         let mut found = None;
         for token in &instance.file().tokens {
             if same(value, &cookie_of(&token.hash)) && found.is_none() {
-                found = token.live(now).then_some(Caller {
-                    access: token.role.access(),
-                });
+                found = Some(token);
             }
         }
-        found
+        let token = found.filter(|token| token.live(now))?;
+        match &token.user {
+            None => Some(Caller::token(token.role.access(), &token.id, &token.name)),
+            Some(user) => Some(Caller::member(instance.user(user)?, token.role.access())),
+        }
+    }
+
+    /// The caller behind the token this process runs with: on a desktop the
+    /// person at the machine, on a server its operator.
+    pub fn owner(&self) -> Caller {
+        let identity = match self.mode {
+            Mode::Desktop => Identity {
+                id: "local".into(),
+                name: local_name(),
+                kind: IdentityKind::Local,
+            },
+            Mode::Server => Identity {
+                id: "admin".into(),
+                name: "Admin".into(),
+                kind: IdentityKind::Token,
+            },
+        };
+        Caller::owner(identity)
+    }
+
+    // ----- members' sessions ------------------------------------------
+
+    /// The key that signs what this server hands out.
+    pub fn signing_key(&self) -> Result<String, ApiError> {
+        let mut instance = self.instance();
+        let (key, made) = instance.oauth_key();
+        if made {
+            instance.save()?;
+        }
+        Ok(key)
+    }
+
+    /// The session cookie of a member: who, until when, and a signature over
+    /// both and the password hash, so that a new password ends every session.
+    pub fn member_cookie(&self, user: &UserEntry) -> Result<String, ApiError> {
+        let expires = otake_core::now_ms() + SESSION_LIFETIME_MS;
+        let key = self.signing_key()?;
+        Ok(format!(
+            "{MEMBER_COOKIE}{}.{expires}.{}",
+            user.id,
+            session_proof(&key, &user.id, expires, &user.password)
+        ))
+    }
+
+    fn member_of_cookie(&self, value: &str) -> Option<Caller> {
+        let mut parts = value.strip_prefix(MEMBER_COOKIE)?.splitn(3, '.');
+        let (id, expires, proof) = (parts.next()?, parts.next()?, parts.next()?);
+        let expires: i64 = expires.parse().ok()?;
+        let now = otake_core::now_ms();
+        if now >= expires {
+            return None;
+        }
+        let key = self.signing_key().ok()?;
+        let mut instance = self.instance();
+        let user = instance.user(id)?.clone();
+        if !same(proof, &session_proof(&key, id, expires, &user.password)) {
+            return None;
+        }
+        if instance.mark_seen(id, now) {
+            if let Err(e) = instance.save() {
+                tracing::warn!("could not record the sign-in: {e}");
+            }
+        }
+        Some(Caller::member(&user, Access::Admin))
     }
 
     /// A code that signs in the window Otake opens, once. The window's URL
@@ -324,6 +525,19 @@ impl AppState {
             .iter()
             .map(|entry| info(entry, sessions.get(&entry.id)))
             .collect()
+    }
+
+    /// The workspaces a caller may see, each with what they may do in it.
+    pub async fn visible(&self, caller: &Caller) -> Vec<WorkspaceInfo> {
+        let mut all = self.workspaces().await;
+        all.retain_mut(|workspace| match caller.in_workspace(&workspace.id) {
+            Some(access) => {
+                workspace.access = access;
+                true
+            }
+            None => false,
+        });
+        all
     }
 
     pub async fn workspace_info(&self, id: &str) -> Result<WorkspaceInfo, ApiError> {
@@ -385,8 +599,13 @@ impl AppState {
 
     /// The workspace an agent names by id or by name; without a name, the
     /// only registered one.
-    pub async fn resolve(&self, workspace: Option<&str>) -> Result<Arc<Session>, ApiError> {
-        let registered = self.store.list();
+    pub async fn resolve(
+        &self,
+        caller: &Caller,
+        workspace: Option<&str>,
+    ) -> Result<Arc<Session>, ApiError> {
+        let mut registered = self.store.list();
+        registered.retain(|w| caller.in_workspace(&w.id).is_some());
         let wanted = workspace.map(str::trim).filter(|name| !name.is_empty());
         let id =
             match wanted {
@@ -508,6 +727,11 @@ impl AppState {
         }
         self.close(id).await;
         self.store.forget(id)?;
+        {
+            let mut instance = self.instance();
+            instance.forget_workspace(id);
+            instance.save()?;
+        }
         self.notify(AppEvent::Workspaces);
         Ok(())
     }

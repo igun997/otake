@@ -64,9 +64,9 @@ pub fn tool_summaries() -> Vec<Value> {
 }
 
 /// Who is on the other end of the protocol.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Who {
-    pub access: Access,
+    pub caller: Caller,
     /// The MCP process runs on the user's machine (`otake mcp`), so a tool may
     /// read a file the user names there.
     pub local: bool,
@@ -74,8 +74,8 @@ pub struct Who {
 
 /// One JSON-RPC message in, its response out (`None` for notifications and for
 /// responses, which this server never waits for).
-pub async fn handle(state: &Arc<AppState>, who: Who, message: Value) -> Option<Value> {
-    match route(message, who) {
+pub async fn handle(state: &Arc<AppState>, who: &Who, message: Value) -> Option<Value> {
+    match route(message, who.caller.access) {
         Routed::Answer(answer) => answer,
         Routed::Invoke { id, invocation } => Some(result_response(
             id,
@@ -92,7 +92,7 @@ pub async fn http(
     body: Bytes,
 ) -> Response {
     let who = Who {
-        access: caller.access,
+        caller,
         local: false,
     };
     // Checked first: a page on another site must not reach the tools by DNS rebinding.
@@ -153,7 +153,7 @@ pub async fn http(
             }
             let mut answers = Vec::with_capacity(items.len());
             for item in items {
-                if let Some(answer) = handle(&state, who, item).await {
+                if let Some(answer) = handle(&state, &who, item).await {
                     answers.push(answer);
                 }
             }
@@ -163,7 +163,7 @@ pub async fn http(
                 Json(Value::Array(answers)).into_response()
             }
         }
-        message => match handle(&state, who, message).await {
+        message => match handle(&state, &who, message).await {
             Some(answer) => Json(answer).into_response(),
             None => StatusCode::ACCEPTED.into_response(),
         },
@@ -184,12 +184,13 @@ pub async fn method_not_allowed() -> Response {
 pub async fn serve_stdio(state: Arc<AppState>) -> Result<(), String> {
     // Whoever starts `otake mcp` on this machine already owns its files.
     let who = Who {
-        access: Access::Admin,
+        caller: state.owner(),
         local: true,
     };
     run_stdio(move |message| {
         let state = state.clone();
-        async move { handle(&state, who, message).await }
+        let who = who.clone();
+        async move { handle(&state, &who, message).await }
     })
     .await
 }
@@ -538,7 +539,7 @@ enum Routed {
     Invoke { id: Value, invocation: Invocation },
 }
 
-fn route(message: Value, who: Who) -> Routed {
+fn route(message: Value, access: Access) -> Routed {
     let Some(object) = message.as_object() else {
         return Routed::Answer(Some(error_response(
             Value::Null,
@@ -608,9 +609,9 @@ fn route(message: Value, who: Who) -> Routed {
         "ping" => Routed::Answer(Some(result_response(reply_id, json!({})))),
         "tools/list" => Routed::Answer(Some(result_response(
             reply_id,
-            json!({"tools": tool_catalogue(who.access)}),
+            json!({"tools": tool_catalogue(access)}),
         ))),
-        "tools/call" => tool_call(reply_id, params, who.access),
+        "tools/call" => tool_call(reply_id, params, access),
         other => Routed::Answer(Some(error_response(
             reply_id,
             METHOD_NOT_FOUND,
@@ -671,7 +672,10 @@ fn tool_call(id: Value, params: &Map<String, Value>, access: Access) -> Routed {
         return Routed::Answer(Some(result_response(id, tool_text(Err(message)))));
     }
     match parse_call(name, args) {
-        Ok(invocation) => Routed::Invoke { id, invocation },
+        Ok(mut invocation) => {
+            invocation.needs = needed;
+            Routed::Invoke { id, invocation }
+        }
         Err(message) => Routed::Answer(Some(error_response(id, INVALID_PARAMS, &message))),
     }
 }
@@ -1181,6 +1185,8 @@ fn whole(description: &str, min: u64, max: u64, default: u64) -> Value {
 struct Invocation {
     workspace: Option<String>,
     call: Call,
+    /// What the tool needs in the workspace it works in.
+    needs: Access,
 }
 
 enum Call {
@@ -1427,7 +1433,11 @@ fn parse_call(name: &str, args: &Map<String, Value>) -> Result<Invocation, Strin
         }),
         _ => Err(format!("unknown tool: {name}")),
     }?;
-    Ok(Invocation { workspace, call })
+    Ok(Invocation {
+        workspace,
+        call,
+        needs: Access::Read,
+    })
 }
 
 /// The workspace arm of `parse_call`, with the error type of its other arms.
@@ -1564,12 +1574,21 @@ impl Output {
     }
 }
 
-async fn run(state: &Arc<AppState>, who: Who, invocation: Invocation) -> Result<Output, ApiError> {
+async fn run(state: &Arc<AppState>, who: &Who, invocation: Invocation) -> Result<Output, ApiError> {
     let hint = invocation.call.hint();
-    let Invocation { workspace, call } = invocation;
+    let Invocation {
+        workspace,
+        call,
+        needs,
+    } = invocation;
     let mut output = match call {
-        Call::Workspaces => list_workspaces(state).await,
+        Call::Workspaces => list_workspaces(state, &who.caller).await,
         Call::CreateWorkspace { name, parent } => {
+            if !who.caller.everywhere() {
+                return Err(ApiError::forbidden(
+                    "members are invited into workspaces: only an admin of this Otake creates one",
+                ));
+            }
             let created = state
                 .create_workspace(&name, parent.as_deref(), true)
                 .await?;
@@ -1582,16 +1601,23 @@ async fn run(state: &Arc<AppState>, who: Who, invocation: Invocation) -> Result<
             )
         }
         Call::Session(action) => {
-            let session = state.resolve(workspace.as_deref()).await?;
-            session_tool(&session, who, action).await?
+            let session = state.resolve(&who.caller, workspace.as_deref()).await?;
+            let here = who.caller.in_workspace(&session.id());
+            if here.is_none_or(|access| access < needs) {
+                return Err(ApiError::forbidden(format!(
+                    "you can read the workspace {} but not change it",
+                    session.workspace().name()
+                )));
+            }
+            session_tool(&session, who.local, action).await?
         }
     };
     output.text = fit(output.text, hint);
     Ok(output)
 }
 
-async fn list_workspaces(state: &AppState) -> Output {
-    let workspaces = state.workspaces().await;
+async fn list_workspaces(state: &AppState, caller: &Caller) -> Output {
+    let workspaces = state.visible(caller).await;
     let text = if workspaces.is_empty() {
         "No workspace is registered. Create or open one in Otake first.".to_string()
     } else {
@@ -1615,11 +1641,11 @@ async fn list_workspaces(state: &AppState) -> Output {
     Output::with(text, json!({"workspaces": to_json(&workspaces)}))
 }
 
-async fn session_tool(session: &Session, who: Who, action: Action) -> Result<Output, ApiError> {
+async fn session_tool(session: &Session, local: bool, action: Action) -> Result<Output, ApiError> {
     Ok(match action {
         Action::EditNote { path, edits } => edit_note(session, &checked(&path)?, &edits).await?,
         Action::UploadFile { path, source } => {
-            upload_file(session, &checked(&path)?, source, who.local).await?
+            upload_file(session, &checked(&path)?, source, local).await?
         }
         Action::ProcessMedia { path } => {
             let path = checked(&path)?;
@@ -2236,25 +2262,19 @@ fn to_json<T: Serialize + ?Sized>(value: &T) -> Value {
 mod tests {
     use super::*;
 
-    const OWNER: Who = Who {
-        access: Access::Admin,
-        local: true,
-    };
-    const REMOTE: Who = Who {
-        access: Access::Write,
-        local: false,
-    };
-    const READER: Who = Who {
-        access: Access::Read,
-        local: false,
-    };
+    fn who(access: Access, local: bool) -> Who {
+        Who {
+            caller: Caller::token(access, "t1", "test"),
+            local,
+        }
+    }
 
     fn answer(message: Value) -> Option<Value> {
-        answer_to(OWNER, message)
+        answer_to(who(Access::Admin, true), message)
     }
 
     fn answer_to(who: Who, message: Value) -> Option<Value> {
-        match route(message, who) {
+        match route(message, who.caller.access) {
             Routed::Answer(answer) => answer,
             Routed::Invoke { .. } => panic!("expected an answer without a tool call"),
         }
@@ -2406,7 +2426,7 @@ mod tests {
                 "search",
                 json!({"workspace": "  ", "query": "plan", "mode": "fts", "limit": 5}),
             ),
-            OWNER,
+            Access::Admin,
         ) {
             Routed::Invoke { id, invocation } => {
                 assert_eq!(id, json!(9));
@@ -2452,7 +2472,7 @@ mod tests {
 
         let exported = handle(
             &state,
-            OWNER,
+            &who(Access::Admin, true),
             call("export_note", json!({"path": "Plan.md", "format": "xlsx"})),
         )
         .await
@@ -2463,7 +2483,7 @@ mod tests {
 
         let pdf = handle(
             &state,
-            OWNER,
+            &who(Access::Admin, true),
             call(
                 "export_note",
                 json!({"path": "Plan.md", "format": "pdf", "destination": "Exports/Plan"}),
@@ -2478,7 +2498,7 @@ mod tests {
 
         let refused = handle(
             &state,
-            OWNER,
+            &who(Access::Admin, true),
             call(
                 "export_note",
                 json!({"path": "Plan.md", "format": "pdf", "destination": "Exports/Plan.pdf"}),
@@ -2494,7 +2514,7 @@ mod tests {
 
         let document = handle(
             &state,
-            OWNER,
+            &who(Access::Admin, true),
             call("create_document", json!({"path": "Reports/Plan.docx", "format": "docx", "markdown": "# Plan\n\nHello.\n"})),
         )
         .await
@@ -2504,7 +2524,7 @@ mod tests {
 
         let sheet = handle(
             &state,
-            OWNER,
+            &who(Access::Admin, true),
             call(
                 "create_spreadsheet",
                 json!({"path": "Budget.xlsx", "sheets": [{"name": "Items", "rows": [["Item"], [1], ["=SUM(A2:A2)"]]}]}),
@@ -2531,7 +2551,7 @@ mod tests {
                 .map(|tool| tool["name"].as_str().unwrap_or_default().to_owned())
                 .collect()
         };
-        let reader = names(READER);
+        let reader = names(who(Access::Read, false));
         assert!(reader.contains(&"search".to_owned()) && reader.contains(&"read".to_owned()));
         for hidden in [
             "write_note",
@@ -2542,15 +2562,15 @@ mod tests {
         ] {
             assert!(!reader.contains(&hidden.to_owned()), "{hidden}");
         }
-        let writer = names(REMOTE);
+        let writer = names(who(Access::Write, false));
         assert!(writer.contains(&"edit_note".to_owned()));
         assert!(writer.contains(&"create_workspace".to_owned()));
         assert!(!writer.contains(&"update_settings".to_owned()));
-        assert_eq!(names(OWNER).len(), 22);
+        assert_eq!(names(who(Access::Admin, true)).len(), 22);
 
         // Calling what is hidden is refused in words the model can act on.
         let refused = answer_to(
-            READER,
+            who(Access::Read, false),
             call("write_note", json!({"path": "A.md", "content": "x"})),
         )
         .expect("a reply");
@@ -2558,7 +2578,8 @@ mod tests {
         assert!(refused["result"]["content"][0]["text"]
             .as_str()
             .is_some_and(|text| text.contains("read-only")));
-        let settings = answer_to(REMOTE, call("get_settings", json!({}))).expect("a reply");
+        let settings =
+            answer_to(who(Access::Write, false), call("get_settings", json!({}))).expect("a reply");
         assert_eq!(settings["result"]["isError"], true);
         assert!(settings["result"]["content"][0]["text"]
             .as_str()
@@ -2671,7 +2692,7 @@ mod tests {
 
         let edited = handle(
             &state,
-            OWNER,
+            &who(Access::Admin, true),
             call(
                 "edit_note",
                 json!({"path": "Plan.md", "edits": [{"old_text": "Owner: A", "new_text": "Owner: B"}]}),
@@ -2686,7 +2707,7 @@ mod tests {
         );
         let stale = handle(
             &state,
-            OWNER,
+            &who(Access::Admin, true),
             call(
                 "edit_note",
                 json!({"path": "Plan.md", "edits": [{"old_text": "Owner: A", "new_text": "Owner: C"}]}),
@@ -2701,13 +2722,13 @@ mod tests {
         let upload = |who: Who, arguments: Value| {
             let state = state.clone();
             async move {
-                handle(&state, who, call("upload_file", arguments))
+                handle(&state, &who, call("upload_file", arguments))
                     .await
                     .expect("a reply")
             }
         };
         let stored = upload(
-            REMOTE,
+            who(Access::Write, false),
             json!({"path": "files/a.txt", "content_base64": "aGVs\nbG8="}),
         )
         .await;
@@ -2718,22 +2739,26 @@ mod tests {
             b"hello"
         );
         let again = upload(
-            REMOTE,
+            who(Access::Write, false),
             json!({"path": "files/a.txt", "content_base64": "aGVsbG8="}),
         )
         .await;
         assert_ne!(again["result"]["structuredContent"]["path"], "files/a.txt");
-        let garbage = upload(REMOTE, json!({"path": "b.bin", "content_base64": "***"})).await;
+        let garbage = upload(
+            who(Access::Write, false),
+            json!({"path": "b.bin", "content_base64": "***"}),
+        )
+        .await;
         assert_eq!(garbage["result"]["isError"], true);
 
         // A file of the machine is read only by the process that runs on it.
         let source = root.path().join("outside.bin");
         std::fs::write(&source, b"12345").expect("a source");
         let from = json!({"path": "in/outside.bin", "source_path": source.to_string_lossy()});
-        let refused = upload(REMOTE, from.clone()).await;
+        let refused = upload(who(Access::Write, false), from.clone()).await;
         assert_eq!(refused["result"]["isError"], true, "{refused}");
         assert!(!workspace.join("in/outside.bin").exists());
-        let local = upload(OWNER, from).await;
+        let local = upload(who(Access::Admin, true), from).await;
         assert_eq!(local["result"]["isError"], false, "{local}");
         assert_eq!(
             std::fs::read(workspace.join("in/outside.bin")).expect("the copy"),
@@ -2748,7 +2773,7 @@ mod tests {
 
         let patched = handle(
             &state,
-            OWNER,
+            &who(Access::Admin, true),
             call(
                 "update_settings",
                 json!({"settings": {"media": {"audio": "advanced"}}}),
@@ -2763,7 +2788,7 @@ mod tests {
         assert_eq!(session.settings_view()["media"]["audio"], "advanced");
         let unknown = handle(
             &state,
-            OWNER,
+            &who(Access::Admin, true),
             call(
                 "update_settings",
                 json!({"settings": {"media": {"audio": "loud"}}}),
@@ -2775,7 +2800,7 @@ mod tests {
 
         let created = handle(
             &state,
-            REMOTE,
+            &who(Access::Write, false),
             call("create_workspace", json!({"name": "Second"})),
         )
         .await
@@ -2786,7 +2811,7 @@ mod tests {
 
         let not_media = handle(
             &state,
-            REMOTE,
+            &who(Access::Write, false),
             call("process_media", json!({"path": "Plan.md"})),
         )
         .await

@@ -49,6 +49,8 @@ struct Code {
     redirect_uri: String,
     challenge: String,
     access: Access,
+    /// The member who allowed the app: the connection acts as them.
+    user: Option<String>,
     expires: i64,
 }
 
@@ -328,7 +330,7 @@ async fn register(State(state): App, Json(body): Json<Value>) -> Response {
         redirect_uris,
         issued: now / 1000,
     };
-    let key = match signing_key(&state) {
+    let key = match state.signing_key() {
         Ok(key) => key,
         Err(error) => return error.into_response(),
     };
@@ -346,15 +348,6 @@ async fn register(State(state): App, Json(body): Json<Value>) -> Response {
         })),
     )
         .into_response()
-}
-
-fn signing_key(state: &AppState) -> Result<String, ApiError> {
-    let mut instance = state.instance();
-    let (key, made) = instance.oauth_key();
-    if made {
-        instance.save()?;
-    }
-    Ok(key)
 }
 
 // ----- the authorization request ------------------------------------------
@@ -405,7 +398,8 @@ fn asked(state: &AppState, issuer: &str, query: &str) -> Result<Asked, Wrong> {
             .map(String::as_str)
             .filter(|v| !v.is_empty())
     };
-    let key = signing_key(state)
+    let key = state
+        .signing_key()
         .map_err(|_| Wrong::Shown("This Otake cannot read its configuration."))?;
     let client_id = param("client_id").unwrap_or("");
     let client = Client::of(client_id, &key).ok_or(Wrong::Shown(
@@ -539,6 +533,7 @@ pub async fn decision(
             redirect_uri: asked.redirect_uri.clone(),
             challenge: asked.challenge,
             access,
+            user: caller.user().map(str::to_owned),
             expires: now + CODE_LIFETIME_MS,
         },
         now,
@@ -612,6 +607,7 @@ async fn token(State(state): App, Form(body): Form<TokenRequest>) -> Response {
                 &code.client_name,
                 &code.client_id,
                 Role::of(code.access),
+                code.user.as_deref(),
                 now,
             );
             issued(&state, &grant)
@@ -741,6 +737,7 @@ mod tests {
             redirect_uri: "https://app.example/cb".into(),
             challenge: "x".into(),
             access: Access::Read,
+            user: None,
             expires,
         };
         pending.put("one", code(100), 0);
