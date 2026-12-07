@@ -3,9 +3,17 @@
 // with setCurrentWorkspace, the one on screen.
 
 export type Mode = 'desktop' | 'server';
-export type TokenRole = 'admin' | 'device';
+export type TokenRole = 'admin' | 'device' | 'readonly';
 
-export type Token = { id: string; name: string; role: TokenRole; created: number; last_used: number | null };
+export type Token = {
+  id: string;
+  name: string;
+  role: TokenRole;
+  created: number;
+  last_used: number | null;
+  /** A connection an app made through the OAuth consent screen. */
+  oauth: boolean;
+};
 export type NewToken = Token & { token: string };
 
 export type WorkspaceInfo = {
@@ -21,6 +29,7 @@ export type AppInfo = {
   version: string;
   mode: Mode;
   admin: boolean;
+  write: boolean;
   workspaces: WorkspaceInfo[];
   home: string | null;
   root: string | null;
@@ -194,9 +203,24 @@ export type McpInfo = {
   http_url: string;
   stdio: { command: string; args: string[] };
   tools: { name: string; description: string }[];
+  oauth: boolean;
 };
 
-export type SessionInfo = { authenticated: boolean; admin: boolean; mode: Mode; version: string };
+export type SessionInfo = { authenticated: boolean; admin: boolean; write: boolean; mode: Mode; version: string };
+
+export type OAuthAccess = 'read' | 'write' | 'admin';
+/** The app asking for access, as `GET /api/oauth/request` describes it. */
+export type OAuthRequest = {
+  client_name: string;
+  redirect_uri: string;
+  redirect_host: string;
+  loopback: boolean;
+  requested: OAuthAccess;
+  max: OAuthAccess;
+};
+export type OAuthRedirect = { redirect: string };
+/** Either the request to show, or a redirect the app must be sent to at once. */
+export type OAuthRequestAnswer = OAuthRequest | OAuthRedirect;
 
 export class ApiError extends Error {
   readonly status: number;
@@ -331,6 +355,11 @@ export const api = {
   tokens: () => request<Token[]>('/api/tokens'),
   createToken: (name: string, role: TokenRole) => request<NewToken>('/api/tokens', { json: { name, role } }),
   deleteToken: (id: string) => request<void>(`/api/tokens/${id}`, { method: 'DELETE' }),
+
+  // OAuth consent (server mode): the page at /oauth/authorize. Both take the raw query string, without the "?".
+  oauthRequest: (query: string) => request<OAuthRequestAnswer>(`/api/oauth/request?${query}`),
+  oauthDecision: (query: string, approve: boolean, access: OAuthAccess) =>
+    request<OAuthRedirect>('/api/oauth/decision', { json: { query, approve, access } }),
 
   // Servers this instance can sync with
   connections: () => request<Connection[]>('/api/connections'),

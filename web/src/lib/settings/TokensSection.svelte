@@ -15,6 +15,9 @@
   let creating = $state(false);
   let created = $state<NewToken | null>(null);
 
+  // The UI names of the roles; a token's role is one of these.
+  const ROLE_LABELS: Record<TokenRole, string> = { admin: 'Admin', device: 'Device', readonly: 'Read only' };
+
   async function load(): Promise<void> {
     try {
       tokens = await api.tokens();
@@ -63,7 +66,7 @@
 <div class="stack">
   <p class="field-hint">
     A token signs in to this server. <em>Admin</em> tokens also change settings and manage tokens; <em>device</em>
-    tokens read and write workspaces only.
+    tokens read and write workspaces only; <em>read only</em> tokens cannot change anything.
   </p>
 
   {#if created}
@@ -97,7 +100,8 @@
           <div class="token">
             <div class="token-main">
               <span class="token-name">{token.name}</span>
-              <span class="chip">{token.role}</span>
+              <span class="chip">{ROLE_LABELS[token.role]}</span>
+              {#if token.oauth}<span class="chip">Connected app</span>{/if}
             </div>
             <span class="token-meta">
               Created {formatTime(token.created)} · {token.last_used ? `last used ${formatTime(token.last_used)}` : 'never used'}
@@ -121,6 +125,7 @@
     <label class="field">
       <span>Role</span>
       <select class="select" bind:value={role}>
+        <option value="readonly">Read only: can read and search. Cannot change anything.</option>
         <option value="device">Device: reads and writes workspaces</option>
         <option value="admin">Admin: everything</option>
       </select>

@@ -17,9 +17,11 @@ import { ui } from './ui.svelte';
 import { workspace } from './workspace.svelte';
 
 /** Which top-level screen is shown. */
-export type Phase = 'loading' | 'login' | 'picker' | 'setup' | 'workspace' | 'error';
+export type Phase = 'loading' | 'login' | 'consent' | 'picker' | 'setup' | 'workspace' | 'error';
 
 const WORKSPACE_PATH = /^\/w\/([0-9a-f]{32})\/?$/;
+/** The OAuth consent page. Its address is kept: nothing here may rewrite it. */
+const CONSENT_PATH = /^\/oauth\/authorize\/?$/;
 
 /** The workspace the address bar names (`/w/<id>`), or null. */
 function urlWorkspaceId(): string | null {
@@ -70,6 +72,10 @@ class SessionStore {
       this.admin = session.admin;
       if (!session.authenticated) {
         this.phase = 'login';
+        return;
+      }
+      if (CONSENT_PATH.test(window.location.pathname)) {
+        this.phase = 'consent';
         return;
       }
       if (!this.#listening) {
