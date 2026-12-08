@@ -1078,11 +1078,29 @@ struct SyncFileQuery {
     path: String,
     #[serde(default)]
     base: String,
+    /// An upload session of this caller whose parts hold the content, instead of a body.
+    upload: Option<String>,
 }
 
-async fn sync_file_put(Ws(session): Ws, Query(query): Query<SyncFileQuery>, body: Body) -> Api {
-    let tmp = receive(&session, body, None).await?;
-    let stored = session.sync_store(&query.path, &query.base, &tmp).await?;
+async fn sync_file_put(
+    State(state): App,
+    Ws(session): Ws,
+    Extension(caller): Extension<Caller>,
+    Query(query): Query<SyncFileQuery>,
+    body: Body,
+) -> Api {
+    let tmp = match &query.upload {
+        Some(upload) => {
+            crate::uploads::claim(&state, &session.id(), &caller.actor.id, upload).await?
+        }
+        None => receive(&session, body, None).await?,
+    };
+    let stored = session.sync_store(&query.path, &query.base, &tmp).await;
+    if stored.is_err() {
+        // Refused (the server holds something else there): the bytes are not kept.
+        let _ = tokio::fs::remove_file(&tmp).await;
+    }
+    let stored = stored?;
     Ok(Json(json!({"hash": stored.hash, "mtime": stored.mtime})))
 }
 

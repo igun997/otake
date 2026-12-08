@@ -440,6 +440,37 @@ pub async fn finish(
     Ok(stored)
 }
 
+/// The file of a server session whose bytes are all in place, handed to a caller that puts it
+/// into the workspace itself (the sync, which stores it at a path it names). The session ends;
+/// the file is the caller's to move or remove.
+pub async fn claim(
+    state: &AppState,
+    workspace: &str,
+    owner: &str,
+    id: &str,
+) -> Result<PathBuf, ApiError> {
+    let now = now_ms();
+    state.uploads.sweep(now);
+    let upload = state
+        .uploads
+        .find(workspace, owner, id, now)
+        .ok_or_else(no_such_upload)?;
+    let Route::Server { tmp, .. } = &upload.plan.route else {
+        return Err(ApiError::invalid(
+            "this upload went to the bucket: finish it with its complete route",
+        ));
+    };
+    let received = upload.received.lock().await;
+    if *received != upload.plan.size {
+        return Err(ApiError::invalid(format!(
+            "the file is incomplete: {} of {} bytes are in place",
+            *received, upload.plan.size
+        )));
+    }
+    state.uploads.take(id);
+    Ok(tmp.clone())
+}
+
 async fn land_from_bucket(
     state: &AppState,
     session: &Arc<Session>,
@@ -753,6 +784,150 @@ mod tests {
         .await;
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
         answer.body
+    }
+
+    /// What a server saw of one request: method, path, query and the length it announced.
+    type Seen = Arc<Mutex<Vec<(String, String, String, Option<u64>)>>>;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_linked_desktop_sends_a_large_file_in_parts_and_a_small_one_whole() {
+        use crate::state::Mode;
+        use otake_core::app::AppStore;
+
+        // A server that listens for real, and notes every request it gets.
+        let server_root = tempfile::tempdir().expect("a folder");
+        let (server, remote, token) = crate::state::testing::served(server_root.path()).await;
+        let seen: Seen = Arc::default();
+        let log = seen.clone();
+        let app = crate::http::router(server.clone()).layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let log = log.clone();
+                async move {
+                    let length = request
+                        .headers()
+                        .get(axum::http::header::CONTENT_LENGTH)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| value.parse().ok());
+                    lock(&log).push((
+                        request.method().to_string(),
+                        request.uri().path().to_owned(),
+                        request.uri().query().unwrap_or_default().to_owned(),
+                        length,
+                    ));
+                    next.run(request).await
+                }
+            },
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port");
+        let url = format!("http://{}", listener.local_addr().expect("an address"));
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await });
+
+        // The app on someone's machine, with a workspace linked to the server's.
+        let home = tempfile::tempdir().expect("a folder");
+        let instance = crate::instance::Instance::load(&home.path().join("instance.toml"))
+            .expect("an instance");
+        let desktop = Arc::new(AppState::new(
+            Mode::Desktop,
+            None,
+            Some("the-desktop-token-0123".into()),
+            instance,
+            AppStore::at(&home.path().join("app.json")),
+        ));
+        let local = desktop
+            .create_workspace("Mine", Some(&home.path().to_string_lossy()), false)
+            .await
+            .expect("a workspace");
+        let session = desktop.session(&local.id).await.expect("the session");
+        let connection = desktop
+            .add_connection(&url, &token, None)
+            .await
+            .expect("a connection");
+        desktop
+            .link(
+                &session,
+                connection["id"].as_str().expect("an id"),
+                Some(&remote),
+            )
+            .await
+            .expect("linked");
+
+        // 20 MiB and a bit: three parts. And a note, far below one part.
+        let big: Vec<u8> = (0..20 * 1024 * 1024 + 4321u32)
+            .map(|n| (n % 251) as u8)
+            .collect();
+        std::fs::write(home.path().join("Mine/talk.bin"), &big).expect("a file");
+        std::fs::write(home.path().join("Mine/Note.md"), "# Note\n").expect("a note");
+        session.rescan(Vec::new()).await.expect("a scan");
+
+        let arrived = server_root.path().join("Notes/talk.bin");
+        let note = server_root.path().join("Notes/Note.md");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let complete = || {
+            std::fs::metadata(&arrived).is_ok_and(|meta| meta.len() == big.len() as u64)
+                && note.is_file()
+        };
+        while !complete() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        assert!(
+            complete(),
+            "the files did not reach the server: {:?}",
+            lock(&seen)
+        );
+        assert!(
+            std::fs::read(&arrived).expect("the file") == big,
+            "the bytes differ"
+        );
+
+        let seen = lock(&seen).clone();
+        let parts: Vec<_> = seen
+            .iter()
+            .filter(|(method, path, _, _)| method == "PUT" && path.starts_with("/api/uploads/"))
+            .collect();
+        assert_eq!(parts.len(), 3, "{parts:?}");
+        assert!(
+            parts
+                .iter()
+                .all(|(_, _, _, length)| length.is_some_and(|n| n <= CHUNK)),
+            "no request is larger than a part: {parts:?}"
+        );
+        let stores: Vec<_> = seen
+            .iter()
+            .filter(|(method, path, _, _)| method == "PUT" && path.ends_with("/sync/file"))
+            .collect();
+        let whole = |name: &str| {
+            stores
+                .iter()
+                .filter(|(_, _, query, _)| query.contains(name) && !query.contains("upload="))
+                .count()
+        };
+        assert_eq!(
+            whole("talk.bin"),
+            0,
+            "the large file never goes in one request: {stores:?}"
+        );
+        assert_eq!(whole("Note.md"), 1, "{stores:?}");
+        assert!(
+            stores
+                .iter()
+                .any(|(_, _, query, length)| query.contains("talk.bin")
+                    && query.contains("upload=")
+                    && length.is_none_or(|n| n == 0)),
+            "{stores:?}"
+        );
+        // Nothing of the upload is left behind on the server.
+        let tmp = server_root
+            .path()
+            .join("Notes")
+            .join(otake_core::workspace::DATA_DIR)
+            .join("tmp");
+        assert_eq!(std::fs::read_dir(&tmp).map(Iterator::count).unwrap_or(0), 0);
+
+        desktop.close_all().await;
+        server.close_all().await;
+        serving.abort();
     }
 
     #[tokio::test]

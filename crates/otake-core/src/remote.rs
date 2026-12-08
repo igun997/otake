@@ -16,7 +16,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use reqwest::{Method, RequestBuilder, Response, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{broadcast, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -42,6 +42,14 @@ const QUIET_MAX: Duration = Duration::from_secs(10);
 const RETRY_MIN: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(60);
 /// The server's answer to a token it does not accept, as the API reports it.
+/// A file larger than this goes to the server in parts of this size: what the server's upload
+/// sessions take, and well below what proxies in front of a server refuse (Cloudflare: 100 MB).
+const PART: u64 = 8 * 1024 * 1024;
+/// One part may take this long on a slow line.
+const PART_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// A part is tried this often in a row before the upload counts as failed for this pass.
+const PART_TRIES: u32 = 4;
+
 const REFUSED: &str = "the server refused the token";
 
 /// Called with the paths a pass changed on this side, once they are written.
@@ -511,23 +519,127 @@ impl Http {
     }
 
     /// Uploads `body` to `path` if the server holds `base` there; answers the hash it stored.
+    /// A file larger than one part goes up in parts, so that no request is larger than
+    /// proxies in front of a server allow, and an interrupted upload resumes.
     async fn upload(
         &self,
         remote: &str,
         path: &str,
         base: &str,
-        body: tokio::fs::File,
+        mut body: tokio::fs::File,
     ) -> Result<String, Failed> {
         #[derive(Deserialize)]
         struct Stored {
             hash: String,
         }
-        let request = self
-            .request(Method::PUT, &["api", "w", remote, "sync", "file"])?
-            .query(&[("path", path), ("base", base)])
-            .body(body);
+        let size = body.metadata().await?.len();
+        let session = if size > PART {
+            self.upload_parts(remote, path, size, &mut body).await?
+        } else {
+            None
+        };
+        let request = match &session {
+            Some(id) => self
+                .call(Method::PUT, &["api", "w", remote, "sync", "file"])?
+                .query(&[("path", path), ("base", base), ("upload", id)]),
+            None => {
+                body.seek(io::SeekFrom::Start(0)).await?;
+                self.request(Method::PUT, &["api", "w", remote, "sync", "file"])?
+                    .query(&[("path", path), ("base", base)])
+                    .body(body)
+            }
+        };
         let stored: Stored = Http::json(self.send(request).await?).await?;
         Ok(stored.hash)
+    }
+
+    /// Sends `body` to an upload session of the server in parts and answers the session's id.
+    /// `None`: the server offers no sessions for this file (it is older, or the file is larger
+    /// than its sessions take), so the file goes in one request as before.
+    async fn upload_parts(
+        &self,
+        remote: &str,
+        path: &str,
+        size: u64,
+        body: &mut tokio::fs::File,
+    ) -> Result<Option<String>, Failed> {
+        #[derive(Deserialize)]
+        struct Offer {
+            id: String,
+            url: String,
+        }
+        #[derive(Deserialize)]
+        struct Progress {
+            received: u64,
+        }
+        let ask = self
+            .call(Method::POST, &["api", "w", remote, "uploads"])?
+            .json(&serde_json::json!({
+                "name": paths::name(path), "dir": "", "size": size, "direct": false,
+            }));
+        let offer: Offer = match self.send(ask).await {
+            Ok(response) => Http::json(response).await?,
+            Err(Failed::Status { status, .. })
+                if matches!(
+                    status,
+                    StatusCode::NOT_FOUND
+                        | StatusCode::METHOD_NOT_ALLOWED
+                        | StatusCode::PAYLOAD_TOO_LARGE
+                ) =>
+            {
+                return Ok(None)
+            }
+            Err(e) => return Err(e),
+        };
+        // The address of this server as this side reaches it, with the session's ticket.
+        let ticket = offer.url.rsplit('/').next().unwrap_or_default();
+        let mut offset = 0u64;
+        let mut failures = 0u32;
+        while offset < size {
+            let length = usize::try_from(PART.min(size - offset)).unwrap_or(usize::MAX);
+            let mut part = vec![0u8; length];
+            body.seek(io::SeekFrom::Start(offset)).await?;
+            body.read_exact(&mut part).await?;
+            let request = self
+                .request(Method::PUT, &["api", "uploads", ticket])?
+                .query(&[("offset", offset)])
+                .timeout(PART_TIMEOUT)
+                .body(part);
+            let sent = match self.send_raw(request).await {
+                Ok(response) if response.status() == StatusCode::CONFLICT => {
+                    // The server holds another count (a part whose answer was lost): go on there.
+                    Http::json::<Progress>(response).await.map(|p| p.received)
+                }
+                Ok(response) => match Http::check(response).await {
+                    Ok(response) => Http::json::<Progress>(response).await.map(|p| p.received),
+                    Err(e) => Err(e),
+                },
+                Err(e) => Err(e),
+            };
+            match sent {
+                Ok(received) if received > offset && received <= size => {
+                    offset = received;
+                    failures = 0;
+                }
+                Ok(received) if received < offset => offset = received,
+                // A lapsed session cannot go on; anything else is tried again a few times.
+                Err(Failed::Status { status, message }) if status == StatusCode::NOT_FOUND => {
+                    return Err(Failed::Status { status, message })
+                }
+                other => {
+                    failures += 1;
+                    if failures >= PART_TRIES {
+                        return Err(other.err().unwrap_or_else(|| {
+                            Failed::Other(Error::unavailable(
+                                "the server did not take a part of the file",
+                            ))
+                        }));
+                    }
+                    tokio::time::sleep(RETRY_MIN).await;
+                }
+            }
+        }
+        Ok(Some(offer.id))
     }
 
     async fn delete(&self, remote: &str, path: &str, base: &str) -> Result<(), Failed> {

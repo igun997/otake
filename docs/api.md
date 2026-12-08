@@ -605,6 +605,7 @@ Routes the other side answers:
 |---|---|---|
 | `GET /api/w/{id}/sync/manifest` | | `{"name": string, "files": [{"path", "size", "mtime", "hash"}]}`; `hash` is the SHA-256 of the content |
 | `PUT /api/w/{id}/sync/file?path=&base=` | raw bytes | `{"hash", "mtime"}`; `base` is the hash the sender believes is there (`""`: no file). 409 `conflict` when it is something else |
+| `PUT /api/w/{id}/sync/file?path=&base=&upload=<id>` | none | the same, with the content taken from an [upload session](#uploads) of the caller whose parts are all in place. The desktop app sends every file over 8 MiB this way, so no request is larger than a part and an interrupted upload resumes. Against a server without upload sessions, or for a file over 300 MB, it sends the file in one request as above |
 | `DELETE /api/w/{id}/sync/file?path=&base=` | | 204; 409 `conflict` when the content is not `base` |
 | `GET /api/w/{id}/sync/derived?hash=` | | the stored transcript or description of the file with that content: `{"status": "done" \| "failed" \| "pending" \| "none", "text": string \| null, "model": string \| null, "error": string \| null, "processed_at": number \| null, "template": string \| null, "speakers": [{"id", "seconds"}], "names": {"S1": "Budi"}}`; `none`: nothing is stored and this side is not going to produce it. `template` is `text` with `{{S1}}` in place of the speakers' names |
 
