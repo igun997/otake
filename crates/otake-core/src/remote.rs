@@ -579,16 +579,13 @@ impl Http {
             }));
         let offer: Offer = match self.send(ask).await {
             Ok(response) => Http::json(response).await?,
-            Err(Failed::Status { status, .. })
-                if matches!(
-                    status,
+            Err(Failed::Status {
+                status:
                     StatusCode::NOT_FOUND
-                        | StatusCode::METHOD_NOT_ALLOWED
-                        | StatusCode::PAYLOAD_TOO_LARGE
-                ) =>
-            {
-                return Ok(None)
-            }
+                    | StatusCode::METHOD_NOT_ALLOWED
+                    | StatusCode::PAYLOAD_TOO_LARGE,
+                ..
+            }) => return Ok(None),
             Err(e) => return Err(e),
         };
         // The address of this server as this side reaches it, with the session's ticket.

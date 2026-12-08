@@ -5803,7 +5803,6 @@ dependencies = [
  "flate2",
  "futures-util",
  "hmac 0.12.1",
- "jiff 1.1.0",
  "lettre",
  "md-5 0.10.6",
  "mime_guess",

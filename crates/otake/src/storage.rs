@@ -23,7 +23,7 @@ use otake_core::remote::FileState;
 use otake_core::session::{Event, Session};
 use otake_core::{now_ms, Error};
 use rusty_s3::actions::{ListObjectsV2, S3Action};
-use rusty_s3::{signing, Bucket, Credentials, Method, UrlStyle};
+use rusty_s3::{Bucket, Credentials, UrlStyle};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
@@ -345,29 +345,35 @@ impl Store {
     pub async fn set_cors(&self, origin: &str) -> Result<(), Error> {
         let body = cors_xml(origin);
         let md5 = base64::engine::general_purpose::STANDARD.encode(Md5::digest(body.as_bytes()));
-        let length = body.len().to_string();
-        // A presigned `PUT ?cors` with the body's length and checksum signed.
-        let url = signing::sign(
-            &jiff::Timestamp::now(),
-            Method::Put,
-            self.bucket.base_url().clone(),
-            self.credentials.key(),
-            self.credentials.secret(),
-            self.credentials.token(),
-            &self.region,
-            URL_SECONDS,
-            [("cors", "")].into_iter(),
-            [
-                ("content-length", length.as_str()),
-                ("content-md5", md5.as_str()),
-            ]
-            .into_iter(),
-        );
+        // Signed in the `Authorization` header: stores (R2 among them) take a bucket's settings
+        // only that way, not through a presigned address.
+        let url = self.bucket.base_url();
+        let host = match (url.host_str(), url.port()) {
+            (Some(host), Some(port)) => format!("{host}:{port}"),
+            (Some(host), None) => host.to_owned(),
+            (None, _) => return Err(Error::invalid("the endpoint has no host")),
+        };
+        let signed = authorization(&Signing {
+            method: "PUT",
+            path: url.path(),
+            query: "cors=",
+            host: &host,
+            headers: &[("content-md5", md5.as_str())],
+            body: body.as_bytes(),
+            key: self.credentials.key(),
+            secret: self.credentials.secret(),
+            region: &self.region,
+            now: chrono::Utc::now(),
+        });
+        let mut target = url.clone();
+        target.set_query(Some("cors="));
         let request = self
             .http
-            .put(url.as_str())
-            .header(header::CONTENT_LENGTH, length)
+            .put(target)
             .header("content-md5", md5)
+            .header("x-amz-date", signed.date)
+            .header("x-amz-content-sha256", signed.body_hash)
+            .header(header::AUTHORIZATION, signed.authorization)
             .body(body);
         check(send(request).await?).await.map(|_| ())
     }
@@ -438,6 +444,87 @@ fn xml_escape(text: &str) -> String {
 }
 
 /// The CORS rule a bucket needs for browsers to upload to it from `origin`.
+/// One request to sign with AWS Signature Version 4 in its headers.
+struct Signing<'a> {
+    method: &'a str,
+    /// The path as it is sent, already percent-encoded.
+    path: &'a str,
+    /// The query as it is sent: sorted `name=value` pairs.
+    query: &'a str,
+    host: &'a str,
+    /// Headers signed besides `host` and the two `x-amz` ones, lower case, sorted.
+    headers: &'a [(&'a str, &'a str)],
+    body: &'a [u8],
+    key: &'a str,
+    secret: &'a str,
+    region: &'a str,
+    now: chrono::DateTime<chrono::Utc>,
+}
+
+struct Signed {
+    authorization: String,
+    /// The value of `x-amz-date`.
+    date: String,
+    /// The value of `x-amz-content-sha256`.
+    body_hash: String,
+}
+
+fn hmac(key: &[u8], text: &str) -> Vec<u8> {
+    use hmac::Mac as _;
+    // HMAC takes a key of any length, so this cannot fail.
+    let Ok(mut mac) = hmac::Hmac::<sha2::Sha256>::new_from_slice(key) else {
+        return Vec::new();
+    };
+    mac.update(text.as_bytes());
+    mac.finalize().into_bytes().to_vec()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn authorization(request: &Signing) -> Signed {
+    let date = request.now.format("%Y%m%dT%H%M%SZ").to_string();
+    let day = request.now.format("%Y%m%d").to_string();
+    let body_hash = otake_core::sha256_hex(request.body);
+    let mut headers: Vec<(&str, &str)> = request.headers.to_vec();
+    headers.push(("host", request.host));
+    headers.push(("x-amz-content-sha256", &body_hash));
+    headers.push(("x-amz-date", &date));
+    headers.sort_unstable();
+    let names = headers
+        .iter()
+        .map(|(name, _)| *name)
+        .collect::<Vec<_>>()
+        .join(";");
+    let lines: String = headers
+        .iter()
+        .map(|(name, value)| format!("{name}:{}\n", value.trim()))
+        .collect();
+    let canonical = format!(
+        "{}\n{}\n{}\n{lines}\n{names}\n{body_hash}",
+        request.method, request.path, request.query
+    );
+    let scope = format!("{day}/{}/s3/aws4_request", request.region);
+    let to_sign = format!(
+        "AWS4-HMAC-SHA256\n{date}\n{scope}\n{}",
+        otake_core::sha256_hex(canonical.as_bytes())
+    );
+    let mut key = hmac(format!("AWS4{}", request.secret).as_bytes(), &day);
+    for part in [request.region, "s3", "aws4_request"] {
+        key = hmac(&key, part);
+    }
+    Signed {
+        authorization: format!(
+            "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={names}, Signature={}",
+            request.key,
+            hex(&hmac(&key, &to_sign))
+        ),
+        date,
+        body_hash,
+    }
+}
+
 fn cors_xml(origin: &str) -> String {
     format!(
         "<CORSConfiguration><CORSRule><AllowedOrigin>{}</AllowedOrigin>\
@@ -1103,7 +1190,11 @@ async fn settings_cors(State(state): App, _: Admin, headers: HeaderMap) -> Api {
     };
     Ok(Json(match outcome {
         Ok(()) => json!({"applied": true, "message": null}),
-        Err(e) => json!({"applied": false, "message": e.to_string()}),
+        // A key that only reads and writes objects (R2: "Object Read & Write") is refused here.
+        Err(e) => json!({"applied": false, "message": format!(
+            "The bucket did not take the rule ({e}). The key may not change the bucket's settings: \
+        paste the rule into the bucket's CORS settings yourself, or use a key that may administer the bucket."
+        )}),
     }))
 }
 
@@ -1134,6 +1225,31 @@ mod tests {
     use crate::instance::Role;
     use crate::uploads::testing::{call, As};
     use axum::http::Method;
+
+    /// The example "GET Bucket Lifecycle" of the AWS Signature Version 4 documentation for S3.
+    #[test]
+    fn a_request_is_signed_as_the_published_example() {
+        use chrono::TimeZone as _;
+        let signed = authorization(&Signing {
+            method: "GET",
+            path: "/",
+            query: "lifecycle=",
+            host: "examplebucket.s3.amazonaws.com",
+            headers: &[],
+            body: b"",
+            key: "AKIAIOSFODNN7EXAMPLE",
+            secret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            region: "us-east-1",
+            now: chrono::Utc.with_ymd_and_hms(2013, 5, 24, 0, 0, 0).unwrap(),
+        });
+        assert_eq!(signed.date, "20130524T000000Z");
+        assert_eq!(
+            signed.authorization,
+            "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, \
+SignedHeaders=host;x-amz-content-sha256;x-amz-date, \
+Signature=fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543"
+        );
+    }
 
     fn seen(hash: &str, etag: &str) -> Seen {
         Seen {

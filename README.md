@@ -213,8 +213,11 @@ path-style addresses; Test connection writes, reads and deletes one small object
   file; without one the file goes to the server in 8 MB parts and resumes where it stopped. So
   large files also pass proxies that refuse large requests.
 - For uploads from the browser the bucket must allow them (CORS): Settings, Storage shows the
-  rule and can set it on the bucket. Until then the browser falls back to sending parts
-  through the server.
+  rule and can set it on the bucket. A key that only reads and writes objects (an R2 token
+  with "Object Read & Write") may not change the bucket's settings: paste the rule into the
+  bucket's CORS settings in that case. Until the rule is there the browser falls back to
+  sending parts through the server.
+- A linked desktop app sends files over 8 MB to its server in parts too.
 - Agents: `request_upload` gives the temporary address and the `curl` command for it,
   `finish_upload` brings the file into the workspace. See
   [Storage and Uploads](docs/api.md#storage) for the routes and the sync rules.
