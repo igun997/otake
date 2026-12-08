@@ -105,7 +105,7 @@ impl MembersSection {
             shown: None,
             busy: None,
             email,
-            role: MemberRole::Editor,
+            role: MemberRole::Viewer,
             _observing,
             _submit,
         };
