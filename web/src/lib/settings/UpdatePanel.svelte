@@ -19,6 +19,9 @@
   let busy = $state(false);
   let restarting = $state(false);
 
+  const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
+  const clock = (hour: number): string => `${String(hour).padStart(2, '0')}:00`;
+
   const working = $derived(info !== null && (info.state === 'checking' || info.state === 'downloading'));
 
   const text = $derived.by(() => {
@@ -101,6 +104,13 @@
     error = 'Otake did not answer after the restart. Reload this page in a moment.';
   }
 
+  /** Stores whether the server updates itself, and at which hour. */
+  function setAuto(enabled: boolean, hour: number): Promise<void> {
+    return run(async () => {
+      info = await updates.setAuto(enabled, hour);
+    });
+  }
+
   onMount(() => {
     if (!session.admin) return;
     void run(async () => {
@@ -147,6 +157,52 @@
           Open the release <ExternalLink size={12} aria-hidden="true" />
         </a>
       </p>
+    {/if}
+
+    {#if info?.auto}
+      {@const auto = info.auto}
+      <div class="setting">
+        <div class="setting-text">
+          <label class="setting-label" for="update-auto">Update automatically</label>
+          <span class="setting-desc">
+            Once a day at the hour below, this server looks for a new release, installs it and restarts. People at
+            work are cut off for a few seconds. A restart waits for files that are still being uploaded.
+          </span>
+        </div>
+        <div class="setting-control">
+          <span class="switch">
+            <input
+              id="update-auto"
+              type="checkbox"
+              role="switch"
+              checked={auto.enabled}
+              disabled={busy}
+              onchange={(e) => void setAuto(e.currentTarget.checked, auto.hour)}
+            />
+          </span>
+        </div>
+      </div>
+      {#if auto.enabled}
+        <div class="setting">
+          <div class="setting-text">
+            <label class="setting-label" for="update-hour">Hour</label>
+            <span class="setting-desc">In the server's own time (UTC{auto.zone}).</span>
+          </div>
+          <div class="setting-control">
+            <select
+              id="update-hour"
+              class="select"
+              value={auto.hour}
+              disabled={busy}
+              onchange={(e) => void setAuto(true, Number(e.currentTarget.value))}
+            >
+              {#each HOURS as hour (hour)}
+                <option value={hour}>{clock(hour)}</option>
+              {/each}
+            </select>
+          </div>
+        </div>
+      {/if}
     {/if}
 
     {#if error}

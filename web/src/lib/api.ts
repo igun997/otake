@@ -495,13 +495,19 @@ export type UpdateInfo = {
   /** 0 to 100, while downloading. */
   progress: number | null;
   message: string | null;
+  /** On a server that can replace itself: whether it does so on its own. Null everywhere else. */
+  auto: UpdateAuto | null;
 };
+/** `hour` is 0 to 23 in the server's own time; `zone` is its offset from UTC, such as `+07:00`. */
+export type UpdateAuto = { enabled: boolean; hour: number; zone: string };
 
 /** Updates of this program. Admins only. */
 export const updates = {
   check: (refresh: boolean) => request<UpdateInfo>(`/api/update${qs({ refresh })}`),
   start: () => request<void>('/api/update', { method: 'POST' }),
   restart: () => request<void>('/api/update/restart', { method: 'POST' }),
+  setAuto: (enabled: boolean, hour: number) =>
+    request<UpdateInfo>('/api/update/auto', { method: 'PUT', json: { enabled, hour } }),
 };
 
 // Accounts, invitations, members and mail (the web team). Calls are grouped here; the API above is unchanged.

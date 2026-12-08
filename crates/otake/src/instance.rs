@@ -246,6 +246,25 @@ impl Default for StorageSection {
     }
 }
 
+/// Whether a server installs new releases by itself. Off unless the admin turns it on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateSection {
+    /// Check once a day, install a new release and restart.
+    pub automatic: bool,
+    /// The hour of the day, 0 to 23 in the server's own time, at which that happens.
+    pub hour: u8,
+}
+
+impl Default for UpdateSection {
+    fn default() -> Self {
+        UpdateSection {
+            automatic: false,
+            hour: 3,
+        }
+    }
+}
+
 /// What makes a token a connection an app obtained through OAuth: it expires
 /// and is renewed with a refresh token.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -358,6 +377,8 @@ pub struct InstanceFile {
     pub mail: MailSection,
     /// Where the files of workspaces are kept (`storage.rs`).
     pub storage: StorageSection,
+    /// Whether this server updates itself (`update.rs`).
+    pub update: UpdateSection,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<UserEntry>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

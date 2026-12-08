@@ -429,6 +429,8 @@ async fn serve(cli: Cli, config: PathBuf, root: Option<PathBuf>) -> Result<(), S
     let notifier = tokio::spawn(crate::members::notifier(state.clone()));
     // Syncs the workspaces that keep their files in a bucket, and sweeps upload sessions.
     let storage = tokio::spawn(crate::storage::worker(state.clone()));
+    // Installs new releases by itself, when the admin turned that on.
+    let updater = tokio::spawn(update::auto(state.clone()));
     let served = tokio::select! {
         result = async { axum::serve(listener, app).await } => result.map_err(|e| e.to_string()),
         () = shutdown_signal() => Ok(()),
@@ -436,6 +438,7 @@ async fn serve(cli: Cli, config: PathBuf, root: Option<PathBuf>) -> Result<(), S
     };
     notifier.abort();
     storage.abort();
+    updater.abort();
     // Stops the adapters' child processes.
     state.close_all().await;
     served

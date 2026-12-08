@@ -136,6 +136,13 @@ impl Uploads {
         }
     }
 
+    /// Whether a file is on its way in: a restart would lose what was sent of it.
+    pub fn busy(&self, now: i64) -> bool {
+        lock(&self.sessions)
+            .values()
+            .any(|lease| lease.expires > now)
+    }
+
     /// The keys the bucket holds for sessions of `workspace` that are still open: their objects
     /// belong to those sessions, not to the sync.
     pub fn pending_keys(&self, workspace: &str, now: i64) -> HashSet<String> {

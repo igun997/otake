@@ -612,8 +612,9 @@ Routes the other side answers:
 
 ## Updates
 
-Otake follows the releases of its GitHub repository. Nothing is installed on a server unless
-an admin asks; the desktop app installs by itself when `Update automatically` is on.
+Otake follows the releases of its GitHub repository. A server installs nothing unless an admin
+asks, or turned on that it updates itself; the desktop app installs by itself when
+`Update automatically` is on.
 
 ```ts
 type Update = {
@@ -625,6 +626,10 @@ type Update = {
   state: "idle" | "checking" | "downloading" | "ready" | "failed";
   progress: number | null;       // 0 to 100 while downloading and the size is known
   message: string | null;        // why the last check or install failed
+  auto: { enabled: boolean; hour: number; zone: string } | null;
+                                 // on a server whose install is "self": whether it updates itself, at which
+                                 // hour (0 to 23, the server's own time) and that time's offset from UTC
+                                 // ("+07:00"). null in the desktop app and for other installs
 };
 ```
 
@@ -634,7 +639,15 @@ type Update = {
 | `POST /api/update` | 202 (admin): download the release's file, check it against the release's `SHA256SUMS`, replace this program. 409 when one is in progress or `install` is not `self` |
 | `POST /api/update/restart` | 202 (admin): restart into the installed version. A server closes its workspaces and replaces its process with the new program and the same arguments |
 
+| `PUT /api/update/auto` | `Update` (admin). Body `{"enabled": bool, "hour": 0..23}`, stored in `instance.toml` under `[update]` (`automatic`, `hour`). 409 when this is not a server that can replace itself |
+
 `otake update` does the same from the command line (`--check` only reports).
+
+A server with `auto.enabled` looks for a release once a day, during the chosen hour. A newer one
+is installed and the server restarts into it as `POST /api/update/restart` does. While an upload
+session is open the restart waits, for an hour at most. A look that fails (GitHub does not
+answer, the checksum is wrong) is tried again every five minutes until the hour is over, then
+the next day.
 
 ## MCP
 

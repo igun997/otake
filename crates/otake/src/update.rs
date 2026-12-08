@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::Query;
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
 use otake_core::Error;
 use semver::Version;
@@ -29,7 +29,8 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 
 use crate::http::ApiError;
-use crate::state::{AppState, Caller};
+use crate::instance::UpdateSection;
+use crate::state::{AppState, Caller, Mode};
 
 const REPO: &str = "igun997/otake";
 const GITHUB_API: &str = "https://api.github.com";
@@ -37,6 +38,10 @@ const GITHUB: &str = "https://github.com";
 const SUMS: &str = "SHA256SUMS";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// How often a server that updates itself looks at the clock.
+const AUTO_TICK: Duration = Duration::from_secs(5 * 60);
+/// How long a restart waits for files that are on their way in.
+const AUTO_WAIT: Duration = Duration::from_secs(60 * 60);
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 24 * HOUR_MS;
 
@@ -892,6 +897,7 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/update", get(get_status).post(post_install))
         .route("/api/update/restart", post(post_restart))
+        .route("/api/update/auto", put(put_auto))
 }
 
 fn admin(caller: Caller) -> Result<(), ApiError> {
@@ -908,17 +914,58 @@ struct Refresh {
     refresh: bool,
 }
 
+/// Whether this server updates itself, as the API says it. `zone` is the server's offset from
+/// UTC (`+07:00`), which the hour is counted in.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Auto {
+    pub enabled: bool,
+    pub hour: u8,
+    pub zone: String,
+}
+
+/// The answer of the update routes: the status, and on a server that can replace itself
+/// whether it does so on its own. `auto` is null everywhere else.
+#[derive(Serialize)]
+struct Answer {
+    #[serde(flatten)]
+    status: Status,
+    auto: Option<Auto>,
+}
+
+/// Only a server that replaces its own program updates itself: the app on a desktop has its
+/// own switch, and an image or a build from source is updated by hand.
+fn automatic(state: &AppState) -> Option<Auto> {
+    if state.mode != Mode::Server || plan().install() != Install::SelfReplace {
+        return None;
+    }
+    let settings = state.instance().file().update;
+    Some(Auto {
+        enabled: settings.automatic,
+        hour: settings.hour,
+        zone: chrono::Local::now().format("%:z").to_string(),
+    })
+}
+
+fn answer(state: &AppState, status: Status) -> Json<Answer> {
+    Json(Answer {
+        status,
+        auto: automatic(state),
+    })
+}
+
 async fn get_status(
+    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
     Extension(caller): Extension<Caller>,
     Query(query): Query<Refresh>,
-) -> Result<Json<Status>, ApiError> {
+) -> Result<Json<Answer>, ApiError> {
     admin(caller)?;
-    Ok(Json(check(query.refresh).await))
+    Ok(answer(&state, check(query.refresh).await))
 }
 
 async fn post_install(
+    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
     Extension(caller): Extension<Caller>,
-) -> Result<(StatusCode, Json<Status>), ApiError> {
+) -> Result<(StatusCode, Json<Answer>), ApiError> {
     admin(caller)?;
     let prepared = prepare().await?;
     tokio::spawn(async move {
@@ -926,15 +973,112 @@ async fn post_install(
             tracing::warn!("the update failed: {message}");
         }
     });
-    Ok((StatusCode::ACCEPTED, Json(status())))
+    Ok((StatusCode::ACCEPTED, answer(&state, status())))
 }
 
 async fn post_restart(
+    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
     Extension(caller): Extension<Caller>,
-) -> Result<(StatusCode, Json<Status>), ApiError> {
+) -> Result<(StatusCode, Json<Answer>), ApiError> {
     admin(caller)?;
     request_restart()?;
-    Ok((StatusCode::ACCEPTED, Json(status())))
+    Ok((StatusCode::ACCEPTED, answer(&state, status())))
+}
+
+#[derive(Deserialize)]
+struct AutoBody {
+    enabled: bool,
+    hour: u8,
+}
+
+/// `PUT /api/update/auto`: whether this server updates itself, and at which hour.
+async fn put_auto(
+    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<AutoBody>,
+) -> Result<Json<Answer>, ApiError> {
+    admin(caller)?;
+    if automatic(&state).is_none() {
+        return Err(Error::Conflict(match state.mode {
+            Mode::Server => plan().refusal(),
+            Mode::Desktop => "the app on your own machine has its own switch for this".into(),
+        })
+        .into());
+    }
+    if body.hour > 23 {
+        return Err(ApiError::invalid("the hour is a number from 0 to 23"));
+    }
+    {
+        let mut instance = state.instance();
+        instance.file_mut().update = UpdateSection {
+            automatic: body.enabled,
+            hour: body.hour,
+        };
+        instance.save()?;
+    }
+    Ok(answer(&state, status()))
+}
+
+/// Whether the daily look is due: it is the chosen hour, and today had none yet.
+fn auto_due(
+    hour_now: u32,
+    hour_set: u8,
+    today: chrono::NaiveDate,
+    done: Option<chrono::NaiveDate>,
+) -> bool {
+    hour_now == u32::from(hour_set) && done != Some(today)
+}
+
+/// One look of a server that updates itself. `Ok(true)`: a new version is in place and waits
+/// for the restart. `Ok(false)`: this is the latest. An error is tried again at the next tick.
+async fn auto_install() -> Result<bool, String> {
+    if status().state == State::Ready {
+        return Ok(true);
+    }
+    latest(true).await?;
+    if !status().available {
+        return Ok(false);
+    }
+    let version = install().await?;
+    tracing::info!("Otake {version} is installed");
+    Ok(true)
+}
+
+/// On a server whose admin turned it on: once a day, at the chosen hour, look for a new
+/// release, install it and restart into it. A restart waits while files are on their way in,
+/// for an hour at most. Runs for as long as the server does.
+pub async fn auto(state: Arc<AppState>) {
+    use chrono::Timelike as _;
+    let mut done = None;
+    loop {
+        tokio::time::sleep(AUTO_TICK).await;
+        let Some(settings) = automatic(&state).filter(|auto| auto.enabled) else {
+            continue;
+        };
+        let now = chrono::Local::now();
+        if !auto_due(now.hour(), settings.hour, now.date_naive(), done) {
+            continue;
+        }
+        match auto_install().await {
+            Ok(false) => done = Some(now.date_naive()),
+            Ok(true) => {
+                let waited = tokio::time::Instant::now();
+                while state.uploads.busy(now_ms()) && waited.elapsed() < AUTO_WAIT {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                }
+                println!("Otake updates itself: restarting into the new version.");
+                match request_restart() {
+                    // The serve loop ends and starts the new program; nothing is left to do here.
+                    Ok(()) => return,
+                    Err(e) => {
+                        tracing::warn!("the restart after the update failed: {e}");
+                        done = Some(now.date_naive());
+                    }
+                }
+            }
+            Err(message) => tracing::warn!("the automatic update failed: {message}"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -944,6 +1088,20 @@ mod tests {
 
     fn version(text: &str) -> Version {
         parse_tag(text).expect("a version")
+    }
+
+    #[test]
+    fn a_server_looks_once_a_day_at_its_hour() {
+        let day = |d| chrono::NaiveDate::from_ymd_opt(2026, 12, d).expect("a date");
+        // Not before the hour, not after it.
+        assert!(!auto_due(2, 3, day(8), None));
+        assert!(!auto_due(4, 3, day(8), None));
+        // At the hour, until the look of that day is done.
+        assert!(auto_due(3, 3, day(8), None));
+        assert!(!auto_due(3, 3, day(8), Some(day(8))));
+        // And again the next day.
+        assert!(auto_due(3, 3, day(9), Some(day(8))));
+        assert!(auto_due(0, 0, day(9), Some(day(8))));
     }
 
     #[test]
