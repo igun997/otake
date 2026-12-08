@@ -488,6 +488,157 @@ pub struct RemoteWorkspace {
     pub name: String,
 }
 
+// ----- a server, managed through a connection (docs/api.md: Members, Mail, Storage) -----
+
+/// An account on a server.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Me {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+}
+
+/// Who a connection is on its server, and the workspaces it sees there.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ServerInfo {
+    pub version: String,
+    /// The connection holds an admin token: it may manage members, mail and storage.
+    pub admin: bool,
+    /// The member the connection is signed in as; `None` for a token.
+    #[serde(default)]
+    pub user: Option<Me>,
+    pub workspaces: Vec<RemoteWorkspace>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MemberRole {
+    Editor,
+    Viewer,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Member {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub role: MemberRole,
+    pub joined: i64,
+    pub last_seen: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Invite {
+    pub id: String,
+    pub email: String,
+    pub role: MemberRole,
+    pub created: i64,
+    pub expires: i64,
+    pub mailed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Members {
+    pub members: Vec<Member>,
+    pub invites: Vec<Invite>,
+    /// The server has a mail server set up: invitations are mailed.
+    pub mail: bool,
+}
+
+/// A link the server made for someone (an invitation, a password reset), and whether a mail
+/// carried it. Without mail the admin passes the link on.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct HandedLink {
+    #[serde(default)]
+    pub invite: Option<Invite>,
+    pub link: String,
+    pub mailed: bool,
+    #[serde(default)]
+    pub mail_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MailSecurity {
+    Starttls,
+    Tls,
+    None,
+}
+
+/// A server's mail settings as it answers them. The password itself is never returned.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct MailSettings {
+    pub host: String,
+    pub port: u16,
+    pub security: MailSecurity,
+    pub username: String,
+    pub password_set: bool,
+    pub from: String,
+    pub from_name: String,
+    pub public_url: String,
+    pub configured: bool,
+}
+
+/// What `PUT /api/mail` takes. `password`: `None` keeps the stored one, `""` clears it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MailUpdate {
+    pub host: String,
+    pub port: u16,
+    pub security: MailSecurity,
+    pub username: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    pub from: String,
+    pub from_name: String,
+    pub public_url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StorageKind {
+    Local,
+    S3,
+}
+
+/// A server's storage settings as it answers them. The secret key itself is never returned.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct StorageSettings {
+    pub kind: StorageKind,
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    pub prefix: String,
+    pub path_style: bool,
+    pub access_key: String,
+    pub secret_set: bool,
+    /// The largest file the server takes, in bytes.
+    pub max_upload: u64,
+    /// The JSON for the bucket's CORS settings, which browsers need to upload to it.
+    pub cors_rule: String,
+}
+
+/// What `PUT /api/storage` and its test take. `secret_key`: `None` keeps the stored one.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StorageUpdate {
+    pub kind: StorageKind,
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    pub prefix: String,
+    pub path_style: bool,
+    pub access_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_key: Option<String>,
+}
+
+/// Whether the bucket took the CORS rule; `message` says why not.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CorsApplied {
+    pub applied: bool,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct RemoteStatus {
     pub linked: bool,
@@ -832,6 +983,141 @@ impl Api {
             Vec::new(),
             Body::None,
         )
+    }
+
+    // ----- a server, through a connection --------------------------------------
+    //
+    // These reach the server behind `connection` with the sign-in kept for it. The server
+    // answers 403 when that sign-in is not its admin's.
+
+    fn on_server(connection: &str, path: &str) -> String {
+        format!("/api/connections/{connection}/server/api{path}")
+    }
+
+    fn put<T: DeserializeOwned + Send + 'static>(&self, path: String, json: Value) -> Call<T> {
+        self.call(Method::PUT, path, Vec::new(), Body::Json(json))
+    }
+
+    fn remove<T: DeserializeOwned + Send + 'static>(&self, path: String) -> Call<T> {
+        self.call(Method::DELETE, path, Vec::new(), Body::None)
+    }
+
+    pub fn server_info(&self, connection: &str) -> Call<ServerInfo> {
+        self.get(Api::on_server(connection, "/app"))
+    }
+
+    pub fn server_members(&self, connection: &str, workspace: &str) -> Call<Members> {
+        self.get(Api::on_server(
+            connection,
+            &format!("/w/{workspace}/members"),
+        ))
+    }
+
+    /// Invites `email` into the workspace. Inviting an address again replaces its link.
+    pub fn invite_member(
+        &self,
+        connection: &str,
+        workspace: &str,
+        email: &str,
+        role: MemberRole,
+    ) -> Call<HandedLink> {
+        self.post(
+            Api::on_server(connection, &format!("/w/{workspace}/members/invite")),
+            json!({"email": email, "role": role}),
+        )
+    }
+
+    pub fn resend_invite(
+        &self,
+        connection: &str,
+        workspace: &str,
+        invite: &str,
+    ) -> Call<HandedLink> {
+        self.post(
+            Api::on_server(
+                connection,
+                &format!("/w/{workspace}/members/invite/{invite}/resend"),
+            ),
+            Value::Null,
+        )
+    }
+
+    pub fn revoke_invite(&self, connection: &str, workspace: &str, invite: &str) -> Call<()> {
+        self.remove(Api::on_server(
+            connection,
+            &format!("/w/{workspace}/members/invite/{invite}"),
+        ))
+    }
+
+    pub fn set_member_role(
+        &self,
+        connection: &str,
+        workspace: &str,
+        user: &str,
+        role: MemberRole,
+    ) -> Call<Member> {
+        self.put(
+            Api::on_server(connection, &format!("/w/{workspace}/members/{user}")),
+            json!({"role": role}),
+        )
+    }
+
+    /// Takes the member out of the workspace. An account left in no workspace is deleted.
+    pub fn remove_member(&self, connection: &str, workspace: &str, user: &str) -> Call<()> {
+        self.remove(Api::on_server(
+            connection,
+            &format!("/w/{workspace}/members/{user}"),
+        ))
+    }
+
+    /// A link for the member to choose a new password.
+    pub fn reset_member_password(
+        &self,
+        connection: &str,
+        workspace: &str,
+        user: &str,
+    ) -> Call<HandedLink> {
+        self.post(
+            Api::on_server(connection, &format!("/w/{workspace}/members/{user}/reset")),
+            Value::Null,
+        )
+    }
+
+    pub fn server_mail(&self, connection: &str) -> Call<MailSettings> {
+        self.get(Api::on_server(connection, "/mail"))
+    }
+
+    pub fn save_server_mail(&self, connection: &str, mail: &MailUpdate) -> Call<MailSettings> {
+        self.put(Api::on_server(connection, "/mail"), json!(mail))
+    }
+
+    /// Sends a test mail to `to`; the error carries the mail server's answer.
+    pub fn test_server_mail(&self, connection: &str, to: &str) -> Call<()> {
+        self.post(Api::on_server(connection, "/mail/test"), json!({"to": to}))
+    }
+
+    pub fn server_storage(&self, connection: &str) -> Call<StorageSettings> {
+        self.get(Api::on_server(connection, "/storage"))
+    }
+
+    /// Saves the storage settings. With S3 the server checks the bucket first and stores
+    /// nothing when the check fails; the error carries the store's answer.
+    pub fn save_server_storage(
+        &self,
+        connection: &str,
+        storage: &StorageUpdate,
+    ) -> Call<StorageSettings> {
+        self.put(Api::on_server(connection, "/storage"), json!(storage))
+    }
+
+    /// Writes, reads and deletes one small object with these settings, saved or not.
+    pub fn test_server_storage(&self, connection: &str, storage: &StorageUpdate) -> Call<()> {
+        self.post(Api::on_server(connection, "/storage/test"), json!(storage))
+    }
+
+    /// Sets the CORS rule on the bucket of the saved settings.
+    pub fn apply_server_cors(&self, connection: &str) -> Call<CorsApplied> {
+        self.post(Api::on_server(connection, "/storage/cors"), Value::Null)
     }
 
     pub fn remote_workspaces(&self, connection: &str) -> Call<Vec<RemoteWorkspace>> {

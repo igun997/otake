@@ -629,6 +629,63 @@ async fn connection_workspaces(State(state): App, Path(id): Path<String>) -> Api
     Ok(Json(json!(state.server(&id)?.workspaces().await?)))
 }
 
+/// What the admin of a server may do there from this Otake: read who is signed in, and manage
+/// the server's members, mail and storage. Nothing else is passed on.
+fn relayed(method: &Method, segments: &[&str]) -> bool {
+    matches!(
+        (method.as_str(), segments),
+        ("GET", ["api", "app"])
+            | ("GET" | "PUT", ["api", "mail" | "storage"])
+            | ("POST", ["api", "mail", "test"])
+            | ("POST", ["api", "storage", "test" | "cors"])
+            | ("GET", ["api", "w", _, "members"])
+            | ("POST", ["api", "w", _, "members", "invite"])
+            | ("POST", ["api", "w", _, "members", "invite", _, "resend"])
+            | ("DELETE", ["api", "w", _, "members", "invite", _])
+            | ("PUT" | "DELETE", ["api", "w", _, "members", _])
+            | ("POST", ["api", "w", _, "members", _, "reset"])
+    )
+}
+
+/// Passes a call of this Otake's admin on to a server it is connected to, with the sign-in
+/// kept for that server, and answers what the server answered. The token never leaves for
+/// anywhere but its server.
+async fn connection_relay(
+    State(state): App,
+    _: Admin,
+    Path((id, path)): Path<(String, String)>,
+    method: Method,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let segments: Vec<&str> = path.split('/').collect();
+    if !relayed(&method, &segments) {
+        return Err(Error::not_found("this is not something Otake asks a server").into());
+    }
+    let body = optional_json(&body)?;
+    let server = state.server(&id)?;
+    let (status, answer) = server
+        .relay(
+            method.as_str(),
+            &segments,
+            (!body.is_null()).then_some(&body),
+        )
+        .await?;
+    // 401 here would read as "this Otake's own token is wrong".
+    if status == 401 {
+        return Err(Error::conflict(format!(
+            "{} no longer takes the sign-in kept for it: remove the server and connect again",
+            server.name
+        ))
+        .into());
+    }
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+    Ok(if answer.is_null() {
+        status.into_response()
+    } else {
+        (status, Json(answer)).into_response()
+    })
+}
+
 #[derive(Deserialize)]
 struct CloneBody {
     workspace: String,
@@ -1464,6 +1521,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(connection_workspaces),
         )
         .route("/api/connections/{id}/clone", post(connection_clone))
+        .route(
+            "/api/connections/{id}/server/{*path}",
+            axum::routing::any(connection_relay),
+        )
         .route("/api/mcp", get(mcp_info))
         .route("/api/oauth/request", get(crate::oauth::request))
         .route("/api/oauth/decision", post(crate::oauth::decision))
@@ -1528,6 +1589,163 @@ mod tests {
         let cookie = format!("theme=dark; {COOKIE}={value}");
         headers.insert(header::COOKIE, HeaderValue::from_str(&cookie).unwrap());
         headers
+    }
+
+    /// The app on someone's machine, connected to a server that listens for real: what the
+    /// native Members, Email and Storage screens go through.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_admin_of_a_server_manages_it_through_a_connection_and_nothing_else_passes() {
+        use crate::uploads::testing::{call, As};
+        use std::sync::Mutex;
+
+        let server_root = tempfile::tempdir().expect("a folder");
+        let (server, workspace, device) = crate::state::testing::served(server_root.path()).await;
+        let admin = {
+            let mut instance = server.instance();
+            let (_, admin) = instance
+                .add_token("admin", Role::Admin, None)
+                .expect("an admin token");
+            admin
+        };
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = seen.clone();
+        let app = router(server.clone()).layer(middleware::from_fn(
+            move |request: Request, next: Next| {
+                let log = log.clone();
+                async move {
+                    log.lock().expect("the log").push(format!(
+                        "{} {}",
+                        request.method(),
+                        request.uri().path()
+                    ));
+                    next.run(request).await
+                }
+            },
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port");
+        let url = format!("http://{}", listener.local_addr().expect("an address"));
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let home = tempfile::tempdir().expect("a folder");
+        let instance = crate::instance::Instance::load(&home.path().join("instance.toml"))
+            .expect("an instance");
+        let local = "the-desktop-token-0123";
+        let desktop = Arc::new(AppState::new(
+            Mode::Desktop,
+            None,
+            Some(local.into()),
+            instance,
+            AppStore::at(&home.path().join("app.json")),
+        ));
+        let as_admin = desktop
+            .add_connection(&url, &admin, Some("As admin"))
+            .await
+            .expect("a connection");
+        let as_device = desktop
+            .add_connection(&url, &device, Some("As a device"))
+            .await
+            .expect("a connection");
+        let ui = router(desktop.clone());
+        let me = As::Token(local.into());
+        let through = |connection: &Value, path: &str| {
+            format!(
+                "/api/connections/{}/server/{path}",
+                connection["id"].as_str().expect("an id")
+            )
+        };
+
+        // Who the connection is on the server.
+        let app = call(&ui, &me, Method::GET, &through(&as_admin, "api/app"), None).await;
+        assert_eq!(app.status, StatusCode::OK);
+        assert_eq!(app.body["admin"], true);
+        assert_eq!(app.body["mode"], "server");
+
+        // The server's mail settings are changed from here, and its members read.
+        let mail = call(
+            &ui,
+            &me,
+            Method::PUT,
+            &through(&as_admin, "api/mail"),
+            Some(json!({"host": "smtp.example", "port": 587, "security": "starttls",
+                "username": "", "from": "otake@example.com", "from_name": "Otake", "public_url": ""})),
+        )
+        .await;
+        assert_eq!(mail.status, StatusCode::OK, "{}", mail.body);
+        assert_eq!(server.instance().file().mail.host, "smtp.example");
+        let members = call(
+            &ui,
+            &me,
+            Method::GET,
+            &through(&as_admin, &format!("api/w/{workspace}/members")),
+            None,
+        )
+        .await;
+        assert_eq!(members.status, StatusCode::OK, "{}", members.body);
+        assert_eq!(members.body["mail"], true);
+
+        // What the server refuses a device token stays refused, in the server's words.
+        let refused = call(
+            &ui,
+            &me,
+            Method::GET,
+            &through(&as_device, "api/mail"),
+            None,
+        )
+        .await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+
+        // Anything else is not passed on at all.
+        seen.lock().expect("the log").clear();
+        for (method, path) in [
+            (Method::GET, "api/tokens".to_owned()),
+            (Method::POST, "api/tokens".to_owned()),
+            (Method::DELETE, format!("api/workspaces/{workspace}")),
+            (Method::GET, format!("api/w/{workspace}/tree")),
+            (Method::DELETE, "api/mail".to_owned()),
+            (
+                Method::GET,
+                format!("api/w/{workspace}/members/../../../tokens"),
+            ),
+        ] {
+            let answer = call(&ui, &me, method.clone(), &through(&as_admin, &path), None).await;
+            assert_eq!(answer.status, StatusCode::NOT_FOUND, "{method} {path}");
+        }
+        assert!(
+            seen.lock().expect("the log").is_empty(),
+            "the server was asked: {:?}",
+            seen.lock().expect("the log")
+        );
+
+        // Only this Otake's admin may speak for it on a server.
+        let nobody = call(
+            &ui,
+            &As::Nobody,
+            Method::GET,
+            &through(&as_admin, "api/app"),
+            None,
+        )
+        .await;
+        assert_eq!(nobody.status, StatusCode::UNAUTHORIZED);
+
+        // A sign-in the server no longer takes is said as that, not as this Otake's own 401.
+        {
+            let mut instance = server.instance();
+            // A server keeps one admin token at least.
+            instance
+                .add_token("spare", Role::Admin, None)
+                .expect("an admin token");
+            instance
+                .revoke_token("admin")
+                .expect("the token is revoked");
+        }
+        let stale = call(&ui, &me, Method::GET, &through(&as_admin, "api/app"), None).await;
+        assert_eq!(stale.status, StatusCode::CONFLICT, "{}", stale.body);
+
+        desktop.close_all().await;
+        server.close_all().await;
+        serving.abort();
     }
 
     #[test]

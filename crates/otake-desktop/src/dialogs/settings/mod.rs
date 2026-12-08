@@ -13,9 +13,13 @@ mod chat;
 mod draft;
 mod engine;
 mod files;
+mod mail;
 mod media;
+mod members;
 mod requirements;
+mod server;
 mod speech;
+mod storage;
 
 use std::collections::HashMap;
 
@@ -49,6 +53,9 @@ enum Section {
     Chat,
     Files,
     Sync,
+    Members,
+    Mail,
+    Storage,
     Requirements,
     Tokens,
     Mcp,
@@ -57,7 +64,7 @@ enum Section {
     About,
 }
 
-const GROUPS: [(&str, &[Section]); 2] = [
+const GROUPS: [(&str, &[Section]); 3] = [
     (
         "Workspace",
         &[
@@ -68,6 +75,11 @@ const GROUPS: [(&str, &[Section]); 2] = [
             Section::Files,
             Section::Sync,
         ],
+    ),
+    // What an Otake server has and this app does not: managed through a connection to one.
+    (
+        "Server",
+        &[Section::Members, Section::Mail, Section::Storage],
     ),
     (
         "This Otake",
@@ -91,6 +103,9 @@ impl Section {
             Section::Chat => "sec-chat",
             Section::Files => "sec-files",
             Section::Sync => "sec-sync",
+            Section::Members => "sec-members",
+            Section::Mail => "sec-mail",
+            Section::Storage => "sec-storage",
             Section::Requirements => "sec-requirements",
             Section::Tokens => "sec-tokens",
             Section::Mcp => "sec-mcp",
@@ -108,6 +123,9 @@ impl Section {
             Section::Chat => "Chat model",
             Section::Files => "Files",
             Section::Sync => "Sync",
+            Section::Members => "Members",
+            Section::Mail => "Email",
+            Section::Storage => "Storage",
             Section::Requirements => "Requirements",
             Section::Tokens => "Access tokens",
             Section::Mcp => "AI agents (MCP)",
@@ -127,6 +145,11 @@ impl Section {
     /// Appearance and About stay usable for everyone: they are not the workspace's settings.
     fn local(self) -> bool {
         matches!(self, Section::Appearance | Section::About)
+    }
+
+    /// The section manages a server this Otake is connected to.
+    fn of_server(self) -> bool {
+        matches!(self, Section::Members | Section::Mail | Section::Storage)
     }
 }
 
@@ -164,6 +187,10 @@ pub struct SettingsDialog {
     saving: bool,
     /// The sections that are views of their own, created when first shown.
     views: HashMap<Section, AnyView>,
+    /// The server the Members, Email and Storage sections act on, once one of them was shown.
+    server: Option<Entity<server::ServerTarget>>,
+    /// The section drawn last: coming to a server section reads the connections again.
+    shown: Option<Section>,
     nav_focus: HashMap<Section, FocusHandle>,
     _observing: Vec<Subscription>,
 }
@@ -202,6 +229,8 @@ impl SettingsDialog {
             error: None,
             saving: false,
             views: HashMap::new(),
+            server: None,
+            shown: None,
             nav_focus: GROUPS
                 .iter()
                 .flat_map(|(_, sections)| sections.iter().copied())
@@ -327,6 +356,21 @@ impl SettingsDialog {
         }
         let workspace = self.workspace.clone();
         let view: AnyView = match section {
+            Section::Members => {
+                let target = self.server_target(window, cx);
+                cx.new(|cx| members::MembersSection::new(target, window, cx))
+                    .into()
+            }
+            Section::Mail => {
+                let target = self.server_target(window, cx);
+                cx.new(|cx| mail::MailSection::new(target, window, cx))
+                    .into()
+            }
+            Section::Storage => {
+                let target = self.server_target(window, cx);
+                cx.new(|cx| storage::StorageSection::new(target, window, cx))
+                    .into()
+            }
             Section::Sync => cx
                 .new(|cx| sync::SyncSection::new(workspace, window, cx))
                 .into(),
@@ -342,6 +386,29 @@ impl SettingsDialog {
             _ => return,
         };
         self.views.insert(section, view);
+    }
+
+    /// The server the server sections share. Its "connect" buttons lead to Servers.
+    fn server_target(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<server::ServerTarget> {
+        if let Some(target) = &self.server {
+            return target.clone();
+        }
+        let workspace = self.workspace.clone();
+        let target = cx.new(|cx| server::ServerTarget::new(&workspace, cx));
+        self._observing.push(cx.subscribe_in(
+            &target,
+            window,
+            |this: &mut Self, _, _: &server::ShowServers, _, cx| {
+                this.active = Section::Servers;
+                cx.notify();
+            },
+        ));
+        self.server = Some(target.clone());
+        target
     }
 
     fn nav_item(
@@ -402,12 +469,16 @@ impl SettingsDialog {
             }
             Section::Appearance => appearance::render(cx).into_any_element(),
             Section::About => about::render(&self.workspace, cx).into_any_element(),
-            Section::Sync | Section::Mcp | Section::Servers | Section::Tokens => {
-                match self.views.get(&section) {
-                    Some(view) => view.clone().into_any_element(),
-                    None => div().into_any_element(),
-                }
-            }
+            Section::Sync
+            | Section::Mcp
+            | Section::Servers
+            | Section::Tokens
+            | Section::Members
+            | Section::Mail
+            | Section::Storage => match self.views.get(&section) {
+                Some(view) => view.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
         }
     }
 }
@@ -437,8 +508,15 @@ impl Render for SettingsDialog {
         } else {
             let admin = self.loaded.as_ref().is_some_and(|loaded| loaded.app.admin);
             if !self.active.local() && admin {
+                // A server may have been added or removed under Servers since.
+                if self.shown != Some(self.active) && self.active.of_server() {
+                    if let Some(target) = &self.server {
+                        target.update(cx, |target, cx| target.load(cx));
+                    }
+                }
                 self.ensure_view(self.active, window, cx);
             }
+            self.shown = Some(self.active);
             self.layout(window, cx).into_any_element()
         };
         div()

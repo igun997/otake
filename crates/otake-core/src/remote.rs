@@ -741,6 +741,34 @@ impl Server {
         Ok(app.workspaces)
     }
 
+    /// One call to this server with the sign-in kept for it, answered as the server answered
+    /// it: its status and its JSON body (`Null` when it sent none). Only a server that does not
+    /// answer at all is an error. The caller decides which calls it passes on.
+    pub async fn relay(
+        &self,
+        method: &str,
+        segments: &[&str],
+        body: Option<&serde_json::Value>,
+    ) -> Result<(u16, serde_json::Value)> {
+        let http = Http::new(self)?;
+        let method = Method::from_bytes(method.as_bytes())
+            .map_err(|_| Error::invalid("not an HTTP method"))?;
+        let mut request = http.call(method, segments)?;
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = http.send_raw(request).await?;
+        let status = response.status().as_u16();
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|_| Error::unavailable(format!("{} stopped answering", http.origin)))?;
+        Ok((
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        ))
+    }
+
     /// `POST /api/workspaces {name}`.
     pub async fn create_workspace(&self, name: &str) -> Result<RemoteWorkspace> {
         let http = Http::new(self)?;
