@@ -582,6 +582,7 @@ type RemoteStatus = {
 | `DELETE /api/connections/{id}` | | 204; 409 while a workspace is linked through it (admin) |
 | `GET /api/connections/{id}/workspaces` | | `RemoteWorkspace[]`: what the server has |
 | `POST /api/connections/{id}/clone` | `{"workspace": remote id, "parent": abs}` | `WorkspaceInfo`; creates `<parent>/<name>` here, linked, and starts fetching. Desktop only |
+| `ANY /api/connections/{id}/server/{path}` | as the server's route | what the server answered: its status and JSON (admin). Passes a call on to the connected server with the sign-in kept for it, so the native app can manage a server's members, mail and storage. Only these are passed on: `GET api/app`, `GET`/`PUT api/mail`, `POST api/mail/test`, `GET`/`PUT api/storage`, `POST api/storage/test`, `POST api/storage/cors` and the admin routes under `api/w/{workspace}/members` (see Members); anything else is 404 and the server is not asked. 503 `unavailable` when the server does not answer; 409 `conflict` when it no longer takes the sign-in |
 | `GET /api/w/{id}/remote` | | `RemoteStatus` |
 | `PUT /api/w/{id}/remote` | `{"connection": id, "workspace"?: remote id}` | `RemoteStatus`; without `workspace` a workspace of the same name is created on the server (admin) |
 | `DELETE /api/w/{id}/remote` | | 204; unlinks, files stay on both sides (admin) |

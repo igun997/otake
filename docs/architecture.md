@@ -45,6 +45,12 @@ line) and PDFs are drawn by a Rust renderer. With a command (`serve`, `mcp`, ...
 `--no-open` or `--browser` it behaves as `otake` does, which is why the AppImage needs only
 this one binary.
 
+A server's members, mail and storage are settings of that server, and the native app has no
+window onto another machine. Its Settings reach them through a connection it already keeps: the
+local server passes a short list of admin calls on to the connected server with the connection's
+token (`/api/connections/{id}/server/...`), so the token stays in one place and the UI still
+speaks only to its own server.
+
 `otake` without a command opens the web UI in a browser window: `window.rs` starts an installed
 Chromium-family browser in app mode (`--app=<url>`) with a profile of its own, so that browser
 process lives exactly as long as the window; when it ends, the server stops and takes the

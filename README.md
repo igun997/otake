@@ -174,7 +174,10 @@ minutes are written by the server.
 
 ### Team: members, mail, history
 
-A server can be shared. The app on your own machine needs none of this.
+A server can be shared. The app on your own machine needs none of this for itself. The admin
+manages the server in its web page, or from the native app: once the app is connected to the
+server with its admin token (Settings, Servers), Settings shows Members, Email and Storage of
+that server under "Server".
 
 - **Mail**: after the first sign-in the admin opens Settings, Email and gives the SMTP server
   (host, port, STARTTLS, TLS or none, user, password, From address) and the public address of
