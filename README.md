@@ -309,6 +309,8 @@ The native app shows the same screens:
 |---|---|
 | ![Native app, reading view](docs/screenshots/16-desktop-reading.png) A note in the native app | ![Native app, search](docs/screenshots/17-desktop-search.png) Search |
 | ![Native app, settings](docs/screenshots/18-desktop-settings.png) Settings | ![Native app, dark](docs/screenshots/19-desktop-dark.png) Dark appearance |
+| ![Native app, members](docs/screenshots/20-desktop-members.png) Members of a server's workspace, managed from the native app | ![Native app, email](docs/screenshots/21-desktop-email.png) The server's mail settings |
+| ![Native app, storage](docs/screenshots/22-desktop-storage.png) The server's storage: local or an S3 bucket such as Cloudflare R2 | |
 
 ## Build
 
