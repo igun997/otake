@@ -130,10 +130,10 @@ main() {
     tag=$OTAKE_VERSION
     case $tag in v*) ;; *) tag=v$tag ;; esac
   else
-    json=$(curl -fsSL -H 'Accept: application/vnd.github+json' \
-      "https://api.github.com/repos/$repo/releases/latest") \
+    # The page of the latest release redirects to the page of its tag.
+    latest=$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest") \
       || die "could not read the latest release from GitHub; set OTAKE_VERSION to a release such as v0.5.0"
-    tag=$(printf '%s\n' "$json" | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+    tag=${latest##*/}
   fi
   case $tag in
     v[0-9]*) ;;
