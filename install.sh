@@ -7,7 +7,7 @@
 #       the server and command line: the otake program from the tarball
 #
 # Environment:
-#   OTAKE_VERSION   the release to install, such as v0.4.0 (default: the latest release)
+#   OTAKE_VERSION   the release to install, such as v0.5.0 (default: the latest release)
 #   OTAKE_BIN_DIR   where the program goes (default: $HOME/.local/bin)
 #   OTAKE_BASE_URL  for testing only: a folder with SHA256SUMS and the release files,
 #                   used instead of the GitHub download folder of the chosen release
@@ -132,7 +132,7 @@ main() {
   else
     json=$(curl -fsSL -H 'Accept: application/vnd.github+json' \
       "https://api.github.com/repos/$repo/releases/latest") \
-      || die "could not read the latest release from GitHub; set OTAKE_VERSION to a release such as v0.4.0"
+      || die "could not read the latest release from GitHub; set OTAKE_VERSION to a release such as v0.5.0"
     tag=$(printf '%s\n' "$json" | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
   fi
   case $tag in
