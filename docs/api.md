@@ -688,7 +688,8 @@ Memories belong to the workspace and live in its knowledge engine: uteke keeps t
 type Figure = { label: string; value: number };   // exactly "Action items" (rows of the action table of minutes), "Spellings to check", "Not transcribed" (audio and video without a transcript), in this order
 type Waiting = { title: string; path: string; act: "review" | "transcribe" };
 // one per file with spellings to check ("7 spellings to check") or not transcribed ("Not transcribed"),
-// newest file first, at most 10
+// newest file first, at most 10. A file that is queued or being transcribed is counted in the
+// figure and left out here: it waits for nobody
 ```
 
 `since` holds the workspace's changes of the last 24 hours, newest first, at most 8; with none, the 3 latest changes, and `recent` is then false. `views` are the pinned runs, newest first.

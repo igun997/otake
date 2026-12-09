@@ -194,17 +194,26 @@ impl Shell {
     }
 }
 
-/// The mark with each fold drawn up to a share of its length, at an opacity.
+/// The mark with each fold drawn up to a share of its length, at an opacity. A fold that has
+/// not begun is left out, and one that is done is drawn plainly: a dash that covers nothing,
+/// or everything, is not a dash the renderer takes.
 fn mark_drawn(folds: [(f32, f32); 2]) -> Vec<u8> {
     let mut image = String::from(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">"#,
     );
     for (fold, (drawn, opacity)) in FOLDS.iter().zip(folds) {
-        let _ = write!(
-            image,
-            r#"<path d="{fold}" stroke-dasharray="{FOLD_DASH}" stroke-dashoffset="{:.2}" stroke-opacity="{opacity:.3}"/>"#,
-            FOLD_DASH * (1. - drawn),
-        );
+        let hidden = FOLD_DASH * (1. - drawn);
+        if hidden >= FOLD_DASH - 0.5 {
+            continue;
+        }
+        let _ = if hidden <= 0.5 {
+            write!(image, r#"<path d="{fold}" stroke-opacity="{opacity:.3}"/>"#)
+        } else {
+            write!(
+                image,
+                r#"<path d="{fold}" stroke-dasharray="{FOLD_DASH}" stroke-dashoffset="{hidden:.2}" stroke-opacity="{opacity:.3}"/>"#,
+            )
+        };
     }
     image.push_str("</svg>");
     image.into_bytes()

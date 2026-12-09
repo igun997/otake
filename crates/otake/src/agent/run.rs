@@ -97,16 +97,15 @@ fn plain(error: &str) -> String {
     if lower.contains("maxturns") || lower.contains("max turns") {
         return format!("The agent did not finish in {MAX_TURNS} steps.");
     }
-    // The model's server answered with a JSON error: its message is the useful part.
-    let said = error
-        .find('{')
-        .and_then(|at| serde_json::from_str::<Value>(&error[at..]).ok())
-        .and_then(|body| {
-            body.pointer("/error/message")
-                .or_else(|| body.pointer("/message"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        });
+    // The model's server answered with a JSON error: its message is the useful part. A gateway
+    // in front of the model wraps the model's own JSON in its message, so look inside again.
+    let mut said = message_in(error);
+    for _ in 0..2 {
+        match said.as_deref().and_then(message_in) {
+            Some(inner) => said = Some(inner),
+            None => break,
+        }
+    }
     if let Some(message) = said {
         return cut(
             &format!("The model refused the request: {message}"),
@@ -119,6 +118,46 @@ fn plain(error: &str) -> String {
         _ => error,
     };
     cut(&format!("The model could not answer: {text}"), ERROR_MAX)
+}
+
+/// The message of the first JSON object in `text`, whatever follows it: `error.message`,
+/// `message` or `detail`, as servers of chat models name it. A body that was cut short
+/// on its way here no longer parses; the first of those strings that is whole is taken.
+fn message_in(text: &str) -> Option<String> {
+    let body = &text[text.find('{')?..];
+    let parsed = serde_json::Deserializer::from_str(body)
+        .into_iter::<Value>()
+        .next()
+        .and_then(Result::ok);
+    match parsed {
+        Some(value) => ["/error/message", "/message", "/detail"]
+            .iter()
+            .find_map(|at| value.pointer(at).and_then(Value::as_str))
+            .map(str::to_owned),
+        None => ["message", "detail"]
+            .iter()
+            .find_map(|name| whole_string(body, name)),
+    }
+}
+
+/// The string value of `name` in JSON text that does not parse, when that string is whole.
+fn whole_string(body: &str, name: &str) -> Option<String> {
+    let opening = format!("\"{name}\":\"");
+    let rest = &body[body.find(&opening)? + opening.len()..];
+    let mut value = String::new();
+    let mut escaped = false;
+    for character in rest.chars() {
+        match character {
+            _ if escaped => {
+                value.push(character);
+                escaped = false;
+            }
+            '\\' => escaped = true,
+            '"' => return Some(value),
+            _ => value.push(character),
+        }
+    }
+    None
 }
 
 /// What applying a plan needs.
@@ -191,6 +230,24 @@ mod plain_tests {
         assert_eq!(
             plain(error),
             "The model refused the request: This model does not support tool calling."
+        );
+    }
+
+    #[test]
+    fn the_message_a_gateway_wraps_is_the_one_shown() {
+        let error = r#"ProviderResponseError: status 400: {"error": {"message": "[cx/none] [400]: {\"detail\":\"The model is not supported.\",\"error\":{\"message\":\"The model is not supported.\"}} (request 12)"}}"#;
+        assert_eq!(
+            plain(error),
+            "The model refused the request: The model is not supported."
+        );
+    }
+
+    #[test]
+    fn a_wrapped_message_that_was_cut_short_still_gives_its_whole_part() {
+        let error = r#"ProviderResponseError: status 400: {"error": {"message": "[cx/none] [400]: {\"detail\":\"The model is not supported.\",\"error\":{\"code\":\"model_not_found\",\"message\":\"The mod (reset after 23m)"}}"#;
+        assert_eq!(
+            plain(error),
+            "The model refused the request: The model is not supported."
         );
     }
 

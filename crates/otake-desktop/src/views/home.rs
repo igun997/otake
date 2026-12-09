@@ -44,7 +44,11 @@ impl HomeView {
         let following = cx.subscribe(&workspace, |this: &mut Self, _, change: &Changed, cx| {
             if matches!(
                 change,
-                Changed::Tree | Changed::Meta { .. } | Changed::File { .. } | Changed::Agent { .. }
+                Changed::Tree
+                    | Changed::Meta { .. }
+                    | Changed::File { .. }
+                    | Changed::Agent { .. }
+                    | Changed::Status
             ) {
                 this.load(cx);
             }
@@ -376,6 +380,27 @@ impl Render for HomeView {
 
         if can_write {
             column = column.child(self.quick_actions(&palette));
+        }
+
+        // The file being transcribed or described now, stage by stage.
+        let job = self
+            .workspace
+            .read(cx)
+            .status
+            .as_ref()
+            .map(|status| status.media.clone())
+            .filter(|media| media.processing.is_some());
+        if let Some(media) = job {
+            let path = media.processing.clone().unwrap_or_default();
+            column = column.child(card(&palette).child(heading("Working on", &palette)).child(
+                div().mt(px(12.)).child(parts::job(
+                    paths::basename(&path),
+                    media.progress,
+                    &media.stages,
+                    media.stage,
+                    &palette,
+                )),
+            ));
         }
 
         for (index, run) in briefing.views.iter().enumerate() {

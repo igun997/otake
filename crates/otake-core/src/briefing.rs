@@ -114,11 +114,16 @@ impl Session {
                                 act: "review",
                             },
                         ));
-                    } else if self
-                        .media_state(entry)
-                        .is_none_or(|state| state.status != "done")
-                    {
+                    } else {
+                        let status = self.media_state(entry).map(|state| state.status);
+                        if status == Some("done") {
+                            continue;
+                        }
                         untranscribed += 1;
+                        // One that is queued or being worked on is not waiting for anyone.
+                        if matches!(status, Some("queued" | "processing")) {
+                            continue;
+                        }
                         waiting.push((
                             entry.mtime,
                             Waiting {

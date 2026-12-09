@@ -201,7 +201,7 @@ fn scoped(mut graph: Graph, folder: Option<&str>) -> Graph {
         let id = format!("{MEMORY_PREFIX}{}", memory.id);
         graph.nodes.push(GraphNode {
             id: id.clone(),
-            title: memory.fact.chars().take(60).collect(),
+            title: fact_label(&memory.fact),
             kind: Kind::Other,
             exists: true,
         });
@@ -522,6 +522,19 @@ impl Scene {
     pub fn thinned(&self) -> bool {
         self.busy() && self.nodes.len() > THIN_NODES
     }
+}
+
+/// How much of a remembered fact its label shows, as in the web app.
+const FACT_LABEL: usize = 32;
+
+/// The label of a memory's node: the start of the fact, with an ellipsis when it is cut.
+fn fact_label(fact: &str) -> String {
+    if fact.chars().count() <= FACT_LABEL {
+        return fact.to_owned();
+    }
+    let mut label: String = fact.chars().take(FACT_LABEL - 1).collect();
+    label.push('…');
+    label
 }
 
 #[cfg(test)]
