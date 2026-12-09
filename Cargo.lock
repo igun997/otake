@@ -5905,7 +5905,7 @@ dependencies = [
 
 [[package]]
 name = "otake"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "argon2",
  "async-trait",
@@ -5947,7 +5947,7 @@ dependencies = [
 
 [[package]]
 name = "otake-core"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5982,7 +5982,7 @@ dependencies = [
 
 [[package]]
 name = "otake-desktop"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "cpal",
@@ -6003,7 +6003,7 @@ dependencies = [
 
 [[package]]
 name = "otake-uteke"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "chrono",

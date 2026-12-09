@@ -58,7 +58,7 @@ curl -fsSL https://raw.githubusercontent.com/igun997/otake/main/install.sh | sh
 The script downloads the AppImage of the latest release, checks it against the release's
 `SHA256SUMS`, and installs it as `~/.local/bin/otake`, with a menu entry. Start it with `otake`.
 The app stops when its window is closed. `OTAKE_BIN_DIR` picks another folder, and
-`OTAKE_VERSION=v0.5.4` another release.
+`OTAKE_VERSION=v0.6.0` another release.
 
 **Server and command line**, the same app headless and in the browser:
 
@@ -373,6 +373,25 @@ speech-to-text endpoint) configure the models for every workspace without writin
 disk; set the URL together with the key, because a key is only ever sent to the endpoint it
 was configured with. ffmpeg and ffprobe on `PATH` are needed for audio, video frames and for
 converting image formats.
+
+## Otake and uteke
+
+The knowledge engine Otake uses by default is [uteke](https://github.com/codecoradev/uteke).
+The two projects keep in step:
+
+- The engine Otake installs and runs for a workspace is pinned to uteke 0.24.2; an uteke
+  server of your own needs 0.24.0 or newer.
+- Otake uses uteke's document API (`/doc/create`, `/doc/update`, `/doc/delete`, `/doc/list`,
+  `/doc/search`, `/doc/similar`) for indexing, search by meaning and similar notes, and its
+  memory API (`/remember`, `/recall`, `/list`, `/forget`, `/graph`, `/graph/edge`) for what a
+  workspace's agent remembers.
+- uteke's maintainer leaves a note in [issue #1](https://github.com/igun997/otake/issues/1)
+  before a release changes something the adapter relies on, so that the pin follows with
+  context. Questions about the two together are welcome there.
+
+The engine stays replaceable: the adapter's contract is in
+[docs/architecture.md](docs/architecture.md), and a workspace also runs on the built-in
+engine, without uteke.
 
 ## Screenshots
 
