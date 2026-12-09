@@ -51,10 +51,16 @@ class TabStore {
     this.activeKey = null;
   }
 
-  /** Opens a file, or a folder's page, in a tab, reusing the tab when it is already open. */
+  /**
+   * Opens a file, or a folder's page, in a tab, reusing the tab when it is already open.
+   * Folders are walked through, not kept: a folder's page takes the place of the folder tab
+   * there is, so going down a tree does not leave a tab for every step.
+   */
   openFile(path: string, kind: Kind): void {
     if (!this.items.some((t) => t.key === path)) {
-      this.items = [...this.items, { key: path, kind, path }];
+      const tab: Tab = { key: path, kind, path };
+      const at = kind === 'folder' ? this.items.findIndex((t) => t.kind === 'folder') : -1;
+      this.items = at < 0 ? [...this.items, tab] : this.items.with(at, tab);
     }
     this.front(path);
   }

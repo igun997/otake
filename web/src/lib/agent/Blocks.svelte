@@ -6,6 +6,11 @@
 
   let { blocks, fresh = false }: { blocks: Block[]; fresh?: boolean } = $props();
 
+  /** A date, a number, an id: a cell of one short word is kept on one line. */
+  function isShort(cell: string): boolean {
+    return cell.length <= 14 && !/\s/.test(cell);
+  }
+
   function most(rows: { value: number }[]): number {
     return Math.max(1, ...rows.map((row) => row.value));
   }
@@ -21,7 +26,7 @@
           {#each block.items as item, at (at)}
             <div class="stat">
               <dt>{item.label}</dt>
-              <dd class="num">{item.value}{#if item.note}<span class="stat-note"> {item.note}</span>{/if}</dd>
+              <dd class="num">{item.value}{#if item.note}<span class="stat-note">{item.note}</span>{/if}</dd>
             </div>
           {/each}
         </dl>
@@ -43,14 +48,14 @@
         <h4 class="block-title" id="t-{index}">{block.title}</h4>
         <!-- A wide table scrolls inside its own box, by keyboard too; the page never does. -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="table-box" role="region" aria-labelledby="t-{index}" tabindex="0">
+        <div class="table-box" role="region" aria-labelledby="t-{index}" tabindex="0" style:--cols={block.columns.length}>
           <table>
             <thead>
               <tr>{#each block.columns as column, at (at)}<th scope="col">{column}</th>{/each}</tr>
             </thead>
             <tbody>
               {#each block.rows as row, r (r)}
-                <tr>{#each row as cell, at (at)}<td class:num={at === 0}>{cell}</td>{/each}</tr>
+                <tr>{#each row as cell, at (at)}<td class:num={at === 0} class:short={isShort(cell)}>{cell}</td>{/each}</tr>
               {/each}
             </tbody>
           </table>
@@ -132,6 +137,7 @@
   }
 
   .stat-note {
+    display: block;
     font-size: 13px;
     font-weight: 400;
     letter-spacing: 0;
@@ -196,8 +202,11 @@
     overflow-x: auto;
   }
 
+  /* A column keeps room for a few words: on a narrow screen the table scrolls in its box
+     instead of breaking every cell into a word a line. */
   table {
     width: 100%;
+    min-width: calc(var(--cols, 1) * 6.5em);
     border-collapse: collapse;
     font-size: 14px;
   }
@@ -227,7 +236,15 @@
 
   td.num {
     color: var(--text-muted);
+  }
+
+  td.short {
     white-space: nowrap;
+  }
+
+  /* A cell of several words keeps a readable measure; the table scrolls before it breaks them up. */
+  td:not(.short) {
+    min-width: 11em;
   }
 
   .sources {

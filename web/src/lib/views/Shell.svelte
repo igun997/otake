@@ -16,6 +16,7 @@
   import { tabs } from '../stores/tabs.svelte';
   import { ui } from '../stores/ui.svelte';
   import { viewport } from '../stores/viewport.svelte';
+  import { workspace } from '../stores/workspace.svelte';
   import Drawer from '../ui/Drawer.svelte';
   import { isMedia } from '../util';
   import FilesScreen from './FilesScreen.svelte';
@@ -56,10 +57,16 @@
     untrack(() => ui.entered(tabs.activeKey));
   });
 
-  // The system's back ended on a tab: bring it to the front again.
+  // The system's back ended on a file or folder: bring it to the front again. A folder's page
+  // may have given its tab to a deeper folder since, and is opened anew.
   $effect(() => {
     const request = ui.backKey;
-    if (request) untrack(() => tabs.activate(request.key));
+    if (!request) return;
+    untrack(() => {
+      const entry = workspace.entry(request.key);
+      if (tabs.items.some((tab) => tab.key === request.key)) tabs.activate(request.key);
+      else if (entry) tabs.openFile(entry.path, entry.kind);
+    });
   });
 
   // A drawer left open does not come back when the window narrows again.

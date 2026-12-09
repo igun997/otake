@@ -135,14 +135,14 @@
   }
 
   .head h2 {
-    flex: 1;
-    min-width: 0;
+    flex: none;
+    margin-inline-end: auto;
     font-size: 16px;
   }
 
   .head .select {
+    flex: 0 1 200px;
     min-width: 0;
-    max-width: 50%;
   }
 
   .thread {

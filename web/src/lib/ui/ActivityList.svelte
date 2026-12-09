@@ -22,7 +22,7 @@
   }
 </script>
 
-<ul class="rows">
+<ul class="activity">
   {#each items as item (item.id)}
     {@const entry = workspace.entry(item.path)}
     <li>
@@ -45,7 +45,7 @@
 </ul>
 
 <style>
-  .rows {
+  .activity {
     margin: 0;
     padding: 4px;
     list-style: none;

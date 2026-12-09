@@ -2,13 +2,21 @@
 
 # Otake
 
-A knowledge base in Rust: plain Markdown files underneath, the calm look of Notion on top, as a
-native desktop app and as a server with the same app in the browser. Your workspace is a folder
-of Markdown notes and attachments; Otake gives it an editor,
-links, a graph and search, and hands the "understanding" (indexing, search by meaning, similar
-notes) to a pluggable knowledge engine. The default engine is
+A knowledge base in Rust: plain Markdown files underneath, a calm app on top, as a native
+desktop app and as a server with the same app in the browser and on a phone. Your workspace is
+a folder of Markdown notes and attachments; Otake gives it an editor, links, a graph, search
+and an agent of its own, and hands the "understanding" (indexing, search by meaning, similar
+notes, what the agent remembers) to a pluggable knowledge engine. The default engine is
 [uteke](https://github.com/codecoradev/uteke).
 
+- **Home**: a workspace opens on its day: how many action items are open, what waits for you
+  (spellings to check, recordings not transcribed), what changed since yesterday, and the views
+  you pinned.
+- **An agent per workspace**: one command line on every screen. Ask about the workspace, or
+  hand it a job: build a view of the action items, tidy the folders, transcribe the new
+  recordings. It answers with figures, bars and tables drawn in the app, names the files it
+  read, and changes files only through a plan you tick and apply; what it removes goes to the
+  trash. What it learns about a workspace it keeps in that workspace's knowledge engine.
 - **Notes**: Markdown, `[[wikilinks]]`, embeds, backlinks, tags, outline, graph, daily notes,
   quick switcher, command palette, Mermaid diagrams.
 - **Several workspaces at once**: each folder is a workspace with its own engine; switch
@@ -319,6 +327,28 @@ gets one sheet per table, named after the heading above it. The PDF embeds Inter
 JetBrains Mono, so it looks the same everywhere; a Word file names those fonts and uses them
 where they are installed. Nothing else needs to be installed: the files are written by Otake
 itself.
+
+### The agent
+
+Every workspace has an agent, behind the command line at the foot of each screen (Ctrl+J) and in
+its own room: the right panel of a wide window, the middle button of a phone's bar. It needs a
+chat model that can call tools (Settings, Chat model, or the `OTAKE_LLM_*` variables below).
+
+- It reads with the same tools the MCP server gives other agents (`search`, `read`, `list`,
+  `tags`, `similar`, `history`), as the person who asked, so it sees what that person may see.
+- An answer is a view: text, figures, bars, a table and the files it rests on. Pin one and it
+  stays on home.
+- A change is a plan: each move, removal, note or transcription is a line you can untick.
+  Nothing happens before Apply, each line then reports done or why it failed, and what was
+  removed is in the workspace's trash.
+- It can be asked about one folder: a folder's page has "Ask about this folder".
+- It remembers per workspace. With uteke the facts are uteke memories, linked in uteke's own
+  memory graph; the built-in engine keeps them in a file of the workspace. The brain button of
+  the agent's room lists them and forgets one at a click, and the graph view draws them beside
+  the notes they came from.
+
+The loop is [rig](https://rig.rs), an open source Rust SDK, speaking Chat Completions to the
+model you configured. The routes are in [docs/api.md](docs/api.md#agent).
 
 ### Models
 

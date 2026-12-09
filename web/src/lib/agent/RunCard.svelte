@@ -28,6 +28,9 @@
     return `${parts.join(', ')}.`;
   });
 
+  /** Something was removed: the line under the plan says where it went. */
+  const removed = $derived(run.plan.some((item) => item.state === 'done' && item.verb === 'Remove'));
+
   function toggle(index: number, on: boolean): void {
     unticked = on ? unticked.filter((i) => i !== index) : [...unticked, index];
   }
@@ -38,7 +41,7 @@
     {#if run.title || run.blocks.length > 0}
       <header class="head">
         <h3 class="title">{run.title}</h3>
-        {#if run.blocks.length > 0 && session.canWrite}
+        {#if run.blocks.length > 0 && run.plan.length === 0 && session.canWrite}
           <button
             type="button"
             class="icon-btn"
@@ -108,7 +111,7 @@
         {:else if run.applying}
           <p class="plan-sub" role="status">Applying…</p>
         {:else}
-          <p class="plan-sub" role="status">{outcome} What was removed is in the trash.</p>
+          <p class="plan-sub" role="status">{outcome}{removed ? ' What was removed is in the trash.' : ''}</p>
         {/if}
       </div>
     {/if}
@@ -200,6 +203,11 @@
   .step > :global(svg) {
     flex: none;
     color: var(--accent-text);
+  }
+
+  /* The spinner takes the place of the check: the line does not shift when it turns into one. */
+  .step > .spinner {
+    margin-inline: 1px;
   }
 
   .fresh .step {

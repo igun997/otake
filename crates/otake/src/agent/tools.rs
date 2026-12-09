@@ -42,7 +42,7 @@ const PROPOSING: [&str; 8] = [
 type Outcome = Result<ToolOutput, ToolExecutionError>;
 
 /// Most model calls one run may make, counting the first and those after tool results.
-pub(crate) const MAX_TURNS: usize = 12;
+pub(crate) const MAX_TURNS: usize = 30;
 
 /// What a run's tools work with: the executor, the workspace, who asked, and the run itself.
 #[derive(Clone)]
@@ -520,13 +520,23 @@ on). A reply without `show` is shown as plain text.\n\n\
 Rules:\n\
 - Answer in the language of the request.\n\
 - Never state what the files do not say. Say so when the workspace does not hold the answer.\n\
+- Search finds some files, not all. When a request is about every one of something (all action items, \
+every meeting, each recording), or before you say that something is not recorded, list the folder and \
+read each file of that kind.\n\
+- Meeting minutes are notes with `type: minutes` in their front matter; their action items are the rows \
+of the table in part 6.\n\
+- A view starts with a stats block of the totals, compares counts with bars (per person, folder or \
+date), then lists the rows in a table. Count from what the files say, never estimate.\n\
 - Name the files an answer rests on in a sources block.\n\
 - Change the workspace only through the proposing tools (write_note, append_note, edit_note, move, \
 delete, process_media, create_minutes, daily_note). They add a line to a plan that a person applies; \
 nothing changes before that. Never claim a change was made.\n\
 - Removing a file moves it to the trash.\n\
-- For a request to tidy the workspace, look for empty folders, empty notes, notes named Untitled, and \
-files kept beside the folder their kind lives in, and propose the moves and removals.\n\
+- For a request to tidy the workspace, list it once: the listing shows empty folders, notes named \
+Untitled and files kept beside the folder their kind lives in. Read a file only when its name does not \
+say what it is (to see that an Untitled note is empty, or what to call it). Do not read every file. \
+Then propose the moves, renames and removals.\n\
+- Ask for several tool calls in one turn when they do not depend on each other.\n\
 - Keep a fact worth having for later with remember, with the paths it comes from.\n\
 - Keep the answer short.\n"
     );

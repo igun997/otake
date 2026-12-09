@@ -16,7 +16,8 @@
 <div class="job">
   <div class="job-head">
     <span class="job-name">{name}</span>
-    {#if percent !== null}<span class="job-percent num">{percent}%</span>{/if}
+    <!-- The stages after listening report no share of their own: a full bar with work left says no number. -->
+    {#if percent !== null && percent < 100}<span class="job-percent num">{percent}%</span>{/if}
   </div>
   <div
     class="track"

@@ -619,7 +619,7 @@ session cookie; a request with a foreign `Origin` is refused.
 
 Each workspace has an agent. It reads the workspace with the tools of the MCP server, as the person who asked, and answers with blocks: text, figures, bars, a table and the files the answer rests on. It changes the workspace only through a **plan**: each change it proposes is a line a person can untick, nothing happens before *Apply*, and what is removed goes to the workspace trash (`.otake/trash`). Runs are kept in `.otake/agent/runs.json` (the latest 50, pinned ones always kept). One run goes at a time per workspace, and a run that was going when the server stopped is failed ("the server restarted").
 
-The model is the workspace's chat model (`llm` in [Settings](#settings)), spoken to on the Chat Completions route. It must support tool calling; a model that refuses the request fails the run with its message. A run makes at most 12 model calls.
+The model is the workspace's chat model (`llm` in [Settings](#settings)), spoken to on the Chat Completions route. It must support tool calling; a model that refuses the request fails the run with its message. A run makes at most 30 model calls.
 
 ```ts
 type Block =

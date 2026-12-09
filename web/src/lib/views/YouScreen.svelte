@@ -27,7 +27,7 @@
       </div>
     {/if}
 
-    <ul class="card rows">
+    <ul class="card links">
       <li>
         <button type="button" class="row" onclick={() => ui.openDialog('workspaces')}>
           <span class="row-text">
@@ -113,7 +113,7 @@
     font-weight: 600;
   }
 
-  .rows {
+  .links {
     margin: 0;
     padding: 4px;
     list-style: none;

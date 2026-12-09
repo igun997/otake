@@ -80,8 +80,66 @@ async fn answer(job: Job) -> Result<String, String> {
         .max_turns(MAX_TURNS)
         .add_hook(Steps(ctx))
         .await
-        .map_err(|e| cut(&e.to_string(), ERROR_MAX))?;
+        .map_err(|e| plain(&e.to_string()))?;
     Ok(response.output())
+}
+
+/// A failure of the SDK or the model, in words a person can act on: the
+/// model's own message when it sent one, without the SDK's type names and
+/// the raw answer around it.
+fn plain(error: &str) -> String {
+    let lower = error.to_lowercase();
+    if lower.contains("maxturns") || lower.contains("max turns") {
+        return format!("The agent did not finish in {MAX_TURNS} steps.");
+    }
+    // The model's server answered with a JSON error: its message is the useful part.
+    let said = error
+        .find('{')
+        .and_then(|at| serde_json::from_str::<Value>(&error[at..]).ok())
+        .and_then(|body| {
+            body.pointer("/error/message")
+                .or_else(|| body.pointer("/message"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+    if let Some(message) = said {
+        return cut(
+            &format!("The model refused the request: {message}"),
+            ERROR_MAX,
+        );
+    }
+    // "SomethingError: what happened" loses the type name.
+    let text = match error.split_once(": ") {
+        Some((kind, rest)) if kind.ends_with("Error") && !kind.contains(' ') => rest,
+        _ => error,
+    };
+    cut(&format!("The model could not answer: {text}"), ERROR_MAX)
+}
+
+#[cfg(test)]
+mod plain_tests {
+    use super::plain;
+
+    #[test]
+    fn a_refusal_of_the_model_is_told_in_its_own_words() {
+        let error = r#"ProviderResponseError: status 400 Bad Request: {"error": {"message": "This model does not support tool calling."}}"#;
+        assert_eq!(
+            plain(error),
+            "The model refused the request: This model does not support tool calling."
+        );
+    }
+
+    #[test]
+    fn other_failures_lose_the_type_name_only() {
+        assert_eq!(
+            plain("HttpError: connection refused"),
+            "The model could not answer: connection refused"
+        );
+        assert_eq!(
+            plain("MaxTurnsError: (reached max turn limit: 30)"),
+            "The agent did not finish in 30 steps."
+        );
+    }
 }
 
 /// What applying a plan needs.
