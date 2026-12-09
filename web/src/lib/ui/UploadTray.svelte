@@ -96,8 +96,8 @@
   .tray {
     position: fixed;
     right: 16px;
-    bottom: 16px;
-    z-index: 900;
+    bottom: calc(16px + var(--foot-h));
+    z-index: var(--z-drawer);
     display: flex;
     flex-direction: column;
     width: min(340px, calc(100vw - 32px));
@@ -198,7 +198,7 @@
   @media (max-width: 767px) {
     .tray {
       right: 8px;
-      bottom: calc(8px + env(safe-area-inset-bottom));
+      bottom: calc(8px + var(--foot-h) + env(safe-area-inset-bottom));
       left: 8px;
       width: auto;
       max-height: min(45dvh, 360px);

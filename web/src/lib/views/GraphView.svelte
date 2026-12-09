@@ -13,14 +13,22 @@
   import { createLinkedNote, openPath } from '../actions';
   import { api, type GraphNode, type GraphResponse } from '../api';
   import { colorOf } from '../colors';
+  import { agent } from '../stores/agent.svelte';
   import { tabs } from '../stores/tabs.svelte';
   import { theme } from '../stores/theme.svelte';
   import { toasts } from '../stores/toasts.svelte';
   import { workspace } from '../stores/workspace.svelte';
-  import { errorMessage } from '../util';
+  import { errorMessage, isWithin } from '../util';
 
-  type GNode = SimulationNodeDatum & GraphNode & { degree: number };
+  // `within`: only the notes under this folder (a folder's page shows its own graph).
+  let { within = '' }: { within?: string } = $props();
+
+  /** `fact` is set on what the agent remembers: a node of its own kind, tied to the files it rests on. */
+  type GNode = SimulationNodeDatum & GraphNode & { degree: number; fact?: string };
   type GLink = SimulationLinkDatum<GNode> & { embed: boolean };
+
+  /** How much of a remembered fact its label shows. */
+  const FACT_LABEL = 48;
 
   const MIN_ZOOM = 0.2;
   const MAX_ZOOM = 4;
@@ -69,16 +77,20 @@
     });
   }
 
-  function cssColors(): Record<'note' | 'attach' | 'missing' | 'edge' | 'hot' | 'label' | 'bg' | 'accent', string> {
+  function cssColors(): Record<
+    'note' | 'attach' | 'missing' | 'memory' | 'edge' | 'hot' | 'label' | 'bg' | 'accent',
+    string
+  > {
     return {
       note: colorOf('var(--graph-note)'),
       attach: colorOf('var(--graph-attach)'),
       missing: colorOf('var(--graph-missing)'),
+      memory: colorOf('var(--graph-memory)'),
       edge: colorOf('var(--graph-edge)'),
       hot: colorOf('var(--graph-edge-hot)'),
       label: colorOf('var(--text-muted)'),
       bg: colorOf('var(--bg)'),
-      accent: colorOf('var(--accent-strong)'),
+      accent: colorOf('var(--text)'),
     };
   }
 
@@ -87,7 +99,7 @@
     if (!ctx) return;
     const dpr = window.devicePixelRatio || 1;
     const colors = cssColors();
-    const activePath = tabs.active && tabs.active.kind !== 'graph' ? tabs.active.path : null;
+    const activePath = tabs.activeFile;
     const focus = hovered?.id ?? null;
     const focusNeighbors = focus ? (adjacency.get(focus) ?? new Set<string>()) : null;
 
@@ -117,11 +129,21 @@
       const r = radiusOf(node);
       ctx.globalAlpha = lit ? 1 : 0.25;
       ctx.beginPath();
-      ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
-      if (node.exists) {
+      if (node.fact !== undefined) {
+        // A memory is a diamond: told from a note by its shape, not by its colour alone.
+        ctx.moveTo(node.x, node.y - r - 1);
+        ctx.lineTo(node.x + r + 1, node.y);
+        ctx.lineTo(node.x, node.y + r + 1);
+        ctx.lineTo(node.x - r - 1, node.y);
+        ctx.closePath();
+        ctx.fillStyle = colors.memory;
+        ctx.fill();
+      } else if (node.exists) {
+        ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
         ctx.fillStyle = node.kind === 'note' ? colors.note : colors.attach;
         ctx.fill();
       } else {
+        ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
         ctx.fillStyle = colors.bg;
         ctx.fill();
         ctx.strokeStyle = colors.missing;
@@ -213,10 +235,39 @@
     if (document.hidden) sim.stop();
   }
 
+  /** The graph as the server gives it, cut to `within`, with what the agent remembers as nodes of its own. */
+  function shaped(graph: GraphResponse): GraphResponse {
+    const nodes = within === '' ? [...graph.nodes] : graph.nodes.filter((node) => isWithin(node.id, within));
+    const known = new Set(nodes.map((node) => node.id));
+    const edges = graph.edges.filter((edge) => known.has(edge.source) && known.has(edge.target));
+    const memoryId = (id: string): string => `\u0000memory:${id}`;
+    const shown = new Set<string>();
+    for (const memory of graph.memories ?? []) {
+      const sources = memory.sources.filter((path) => known.has(path));
+      // Inside a folder a memory shows only when it rests on a file of that folder.
+      if (within !== '' && sources.length === 0) continue;
+      const id = memoryId(memory.id);
+      shown.add(memory.id);
+      const title = memory.fact.length > FACT_LABEL ? `${memory.fact.slice(0, FACT_LABEL - 1)}…` : memory.fact;
+      nodes.push({ id, title, kind: 'other', exists: true, fact: memory.fact } as GraphNode);
+      for (const source of sources) edges.push({ source: id, target: source, embed: false });
+    }
+    // What the engine's own graph links: memories that belong together. Each pair once, dashed.
+    for (const memory of graph.memories ?? []) {
+      if (!shown.has(memory.id)) continue;
+      for (const other of memory.related ?? []) {
+        if (shown.has(other) && memory.id < other) {
+          edges.push({ source: memoryId(memory.id), target: memoryId(other), embed: true });
+        }
+      }
+    }
+    return { nodes, edges, memories: [] };
+  }
+
   async function load(): Promise<void> {
     loading = true;
     try {
-      buildSimulation(await api.graph());
+      buildSimulation(shaped(await api.graph()));
     } catch (err) {
       toasts.show(errorMessage(err), 'error');
     } finally {
@@ -237,7 +288,8 @@
   }
 
   function open(node: GNode): void {
-    if (node.exists) openPath(node.id);
+    if (node.fact !== undefined) toasts.show(node.fact, 'info');
+    else if (node.exists) openPath(node.id);
     else void createLinkedNote(node.title);
   }
 
@@ -400,9 +452,11 @@
     schedule();
   });
 
-  // Reload the graph when files are added, removed or renamed.
+  // Reload the graph when files are added, removed or renamed, and when the agent finished a
+  // run: it may have remembered something.
   $effect(() => {
     void workspace.entries;
+    void agent.runs.filter((run) => run.state === 'done').length;
     untrack(() => void load());
   });
 
@@ -448,7 +502,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <canvas
     bind:this={canvas}
-    aria-label="Graph of notes and their links. Drag to pan, scroll to zoom, click a note to open it."
+    aria-label="Graph of notes, their links and what the agent remembers. Drag to pan, scroll to zoom, click a note to open it."
     onpointerdown={onPointerDown}
     onpointermove={onPointerMove}
     onpointerup={onPointerUp}

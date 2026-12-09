@@ -78,7 +78,7 @@
     gap: 8px 16px;
     padding: 8px 16px;
     border-bottom: 1px solid var(--border);
-    background: var(--bg-sidebar);
+    background: var(--bg-page);
     flex: none;
   }
 

@@ -2,6 +2,7 @@
   import { X } from '@lucide/svelte';
   import { docs } from '../stores/docs.svelte';
   import { tabs, type Tab } from '../stores/tabs.svelte';
+  import { ui } from '../stores/ui.svelte';
   import { basename, noteTitle } from '../util';
 
   function label(tab: Tab): string {
@@ -34,7 +35,7 @@
   <div class="tabbar" role="tablist" aria-label="Open tabs" bind:this={bar} onwheel={onWheel}>
     {#each tabs.items as tab (tab.key)}
       {@const text = label(tab)}
-      {@const selected = tab.key === tabs.activeKey}
+      {@const selected = tab.key === tabs.activeKey && ui.place === 'view'}
       <div
         class="tab"
         class:active={selected}
@@ -75,7 +76,7 @@
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: thin;
-    background: var(--bg-sidebar);
+    background: var(--bg-page);
     flex: none;
   }
 

@@ -34,11 +34,13 @@
   });
 
   const media = $derived(workspace.status?.media ?? null);
-  const mediaProgress = $derived(
-    media?.processing
-      ? `${basename(media.processing)}${media.progress === null ? '' : ` ${Math.round(media.progress)}%`}`
-      : '',
-  );
+  /** The file being worked on, the stage it is in, and how far the job is. */
+  const mediaProgress = $derived.by(() => {
+    if (!media?.processing) return '';
+    const stage = media.stage === null ? undefined : media.stages?.[media.stage];
+    const percent = media.progress === null ? '' : ` ${Math.round(media.progress)}%`;
+    return `${basename(media.processing)}${stage ? ` · ${stage}` : ''}${percent}`;
+  });
 
   const storage = $derived(workspace.status?.storage);
   const storageLabel = $derived.by(() => {

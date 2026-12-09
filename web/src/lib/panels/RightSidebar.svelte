@@ -13,7 +13,7 @@
   import { X } from '@lucide/svelte';
   import Section from './Section.svelte';
 
-  const activePath = $derived(tabs.active && tabs.active.kind !== 'graph' ? tabs.active.path : null);
+  const activePath = $derived(tabs.activeFile);
   const data = $derived(activePath !== null && meta.path === activePath ? meta.data : null);
 
   type BacklinkGroup = { path: string; title: string; items: Backlink[] };
@@ -325,7 +325,7 @@
     .right {
       position: absolute;
       inset: 0 0 0 auto;
-      z-index: 5;
+      z-index: var(--z-panel);
       max-width: calc(100% - 48px);
       box-shadow: var(--shadow);
     }

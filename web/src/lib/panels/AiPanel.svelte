@@ -9,7 +9,8 @@
   import { session } from '../stores/session.svelte';
   import { toasts } from '../stores/toasts.svelte';
   import { workspace } from '../stores/workspace.svelte';
-  import { errorMessage, formatTime } from '../util';
+  import JobProgress from '../ui/JobProgress.svelte';
+  import { basename, errorMessage, formatTime } from '../util';
 
   let {
     path,
@@ -72,10 +73,10 @@
     pdf: 'Its text was not extracted. It is found by its name only.',
   };
 
-  // Transcription progress is reported for one file at a time; it only applies when that file is this one.
-  const progress = $derived.by(() => {
+  // A job is reported for one file at a time; it only applies when that file is this one.
+  const job = $derived.by(() => {
     const mediaStatus = workspace.status?.media;
-    return mediaStatus && mediaStatus.processing === path ? mediaStatus.progress : null;
+    return mediaStatus && mediaStatus.processing === path ? mediaStatus : null;
   });
 
   const busyStatus = $derived(media?.status === 'queued' || media?.status === 'processing');
@@ -197,15 +198,13 @@
       <p class="muted">{REFERENCE_HINT[kind] ?? 'Found by its name only.'}</p>
     {:else if media.status === 'queued'}
       <p class="muted">Waiting for its turn.</p>
-    {:else if media.status === 'processing' && progress === null}
-      <p class="muted"><span class="spinner"></span> Working on it…</p>
-    {/if}
-
-    {#if progress !== null && media.status === 'processing'}
-      <div class="progress-row">
-        <progress class="progress" max="100" value={progress} aria-label="Transcription progress"></progress>
-        <span class="pct">{progress}%</span>
-      </div>
+    {:else if media.status === 'processing'}
+      <JobProgress
+        name={basename(path)}
+        progress={job?.progress ?? null}
+        stages={job?.stages ?? []}
+        stage={job?.stage ?? null}
+      />
     {/if}
 
     {#if media.error}
@@ -320,45 +319,6 @@
     line-height: 1.5;
     color: var(--text-muted);
     overflow-wrap: anywhere;
-  }
-
-  .progress-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  /* A 4px accent bar with its percentage beside it. */
-  .progress {
-    flex: 1;
-    min-width: 0;
-    width: 100%;
-    height: 4px;
-    margin: 0;
-    border: 0;
-    border-radius: 2px;
-    appearance: none;
-    background: var(--bg-hover);
-    overflow: hidden;
-  }
-
-  .progress::-webkit-progress-bar {
-    background: var(--bg-hover);
-  }
-
-  .progress::-webkit-progress-value {
-    background: var(--accent);
-  }
-
-  .progress::-moz-progress-bar {
-    background: var(--accent);
-  }
-
-  .pct {
-    flex: none;
-    font-size: 12px;
-    color: var(--text-muted);
-    font-variant-numeric: tabular-nums;
   }
 
   .block {

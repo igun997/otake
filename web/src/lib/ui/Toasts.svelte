@@ -44,9 +44,9 @@
     color: inherit;
     overflow: visible;
     left: 50%;
-    bottom: calc(16px + env(safe-area-inset-bottom));
+    bottom: calc(16px + var(--foot-h) + env(safe-area-inset-bottom));
     transform: translateX(-50%);
-    z-index: 1000;
+    z-index: var(--z-toast);
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -64,7 +64,7 @@
      --upload-tray-h, and keep to the window's width. */
   @media (max-width: 767px) {
     .toasts {
-      bottom: calc(16px + env(safe-area-inset-bottom) + var(--upload-tray-h, 0px));
+      bottom: calc(16px + var(--foot-h) + env(safe-area-inset-bottom) + var(--upload-tray-h, 0px));
       max-width: calc(100dvw - 32px);
     }
   }

@@ -6,7 +6,7 @@ import { theme } from '../stores/theme.svelte';
 /** Page colours Mermaid draws with, as the theme's CSS custom properties name them. */
 const COLOR_VARS = {
   bg: '--bg',
-  bgSidebar: '--bg-sidebar',
+  bgSidebar: '--bg-page',
   bgElev: '--bg-elev',
   bgHover: '--bg-hover',
   border: '--border',

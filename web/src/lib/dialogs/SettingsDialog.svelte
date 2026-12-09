@@ -400,7 +400,7 @@
     min-height: 0;
     padding: 12px 8px;
     overflow: auto;
-    background: var(--bg-sidebar);
+    background: var(--bg-page);
   }
 
   .nav-group {
@@ -426,7 +426,7 @@
     border: 0;
     border-radius: var(--radius);
     background: transparent;
-    color: var(--text-sidebar);
+    color: var(--text-muted);
     font-size: 14px;
     font-weight: 500;
     text-align: left;

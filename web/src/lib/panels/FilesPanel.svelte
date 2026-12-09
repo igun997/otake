@@ -32,7 +32,7 @@
   const DRAG_TYPE = 'application/x-otake-path';
 
   const rows = $derived(buildRows(workspace.entries, workspace.expanded));
-  const activePath = $derived(tabs.active?.path ?? null);
+  const activePath = $derived(ui.place === 'view' ? (tabs.active?.path ?? null) : null);
 
   let focusedPath = $state<string | null>(null);
   let renaming = $state<string | null>(null);
@@ -69,8 +69,9 @@
 
   function activate(row: TreeRow): void {
     focusedPath = row.path;
-    if (row.isFolder) toggle(row.path);
-    else openPath(row.path);
+    // A folder's row opens its page, and the folder in the tree so its files are at hand.
+    if (row.isFolder) workspace.expanded.add(row.path);
+    openPath(row.path);
   }
 
   async function focusRow(path: string): Promise<void> {
@@ -238,7 +239,17 @@
         ondrop={(e) => onDrop(e, folderOf(row))}
       >
         {#if row.isFolder}
-          <span class="chev" class:open={row.expanded} aria-hidden="true">
+          <!-- The arrow opens and closes the folder; the rest of the row opens its page. -->
+          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+          <span
+            class="chev"
+            class:open={row.expanded}
+            aria-hidden="true"
+            onclick={(e) => {
+              e.stopPropagation();
+              toggle(row.path);
+            }}
+          >
             <ChevronRight size={12} />
           </span>
           {#if row.expanded}
@@ -370,7 +381,7 @@
     height: var(--row-h);
     padding-right: 4px;
     border-radius: var(--radius);
-    color: var(--text-sidebar);
+    color: var(--text-muted);
     font-size: 14px;
     font-weight: 500;
     white-space: nowrap;
@@ -404,9 +415,13 @@
 
   .chev {
     display: inline-flex;
-    width: 16px;
+    width: 20px;
+    height: 24px;
+    margin-inline: -2px;
     flex: none;
+    align-items: center;
     justify-content: center;
+    border-radius: 4px;
     transition: transform var(--transition);
     color: var(--icon);
   }

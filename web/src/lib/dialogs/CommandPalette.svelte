@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Search } from '@lucide/svelte';
-  import { copyPath, createFolder, createNote, openDaily, openGraph, reindex } from '../actions';
+  import { copyPath, createFolder, createNote, openDaily, openGraph, openHome, reindex } from '../actions';
+  import { agent } from '../stores/agent.svelte';
   import { session } from '../stores/session.svelte';
   import { tabs } from '../stores/tabs.svelte';
   import { theme } from '../stores/theme.svelte';
@@ -15,10 +16,11 @@
 
   type Command = { id: string; label: string; shortcut?: string; run: () => void };
 
-  /** Folder for "New note": the folder of the open file, else the workspace root. */
+  /** Folder for "New note": the open folder's page, the folder of the open file, else the workspace root. */
   function currentFolder(): string {
     const active = tabs.active;
-    return active && active.kind !== 'graph' ? dirname(active.path) : '';
+    if (!active || active.kind === 'graph') return '';
+    return active.kind === 'folder' ? active.path : dirname(active.path);
   }
 
   const commands = $derived.by<Command[]>(() => {
@@ -30,8 +32,12 @@
             { id: 'daily', label: 'Open today’s daily note', run: () => void openDaily() },
           ]
         : []),
+      { id: 'home', label: 'Go home', run: openHome },
+      ...(session.canWrite
+        ? [{ id: 'ask', label: 'Ask the agent', shortcut: 'Ctrl+J', run: () => void agent.focusSeq++ }]
+        : []),
       { id: 'left', label: 'Toggle left sidebar', run: () => ui.toggleLeft() },
-      { id: 'right', label: 'Toggle right sidebar', run: () => ui.toggleRight() },
+      { id: 'right', label: 'Toggle right panel', run: () => ui.toggleRight() },
       { id: 'mode', label: 'Toggle editing and reading', shortcut: 'Ctrl+E', run: () => ui.toggleMode() },
       { id: 'graph', label: 'Open graph view', run: openGraph },
       { id: 'search', label: 'Search the workspace', shortcut: 'Ctrl+K', run: () => ui.focusSearch() },

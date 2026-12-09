@@ -1,8 +1,7 @@
 /*
- * Theme tokens, after Notion's interface. Where Notion's own value reads below 4.5:1 as text
- * (muted text, red, yellow, green, blue), the token is the nearest shade that does.
- * One definition per token: light-dark() picks the side from color-scheme, and color-scheme
- * follows the system unless the page's <meta name="color-scheme"> pins it
+ * Theme tokens: the roles of DESIGN.md. One hue (185, the teal of the mark) for the accent and
+ * for the neutrals. One definition per token: light-dark() picks the side from color-scheme, and
+ * color-scheme follows the system unless the page's <meta name="color-scheme"> pins it
  * (stores/theme.svelte.ts writes that meta).
  */
 :root {
@@ -18,77 +17,89 @@
 }
 
 :root {
-  /* Surfaces */
-  --bg: light-dark(#ffffff, #191919);
-  --bg-sidebar: light-dark(#f7f7f5, #202020);
-  --bg-elev: light-dark(#ffffff, #252525);
-  --bg-modal: light-dark(#ffffff, #202020);
-  --bg-hover: light-dark(rgba(55, 53, 47, 0.06), rgba(255, 255, 255, 0.055));
-  --bg-active: light-dark(rgba(55, 53, 47, 0.1), rgba(255, 255, 255, 0.09));
-  --bg-input: light-dark(rgba(242, 241, 238, 0.6), rgba(255, 255, 255, 0.055));
-  --bg-code: light-dark(#f7f6f3, rgba(255, 255, 255, 0.03));
-  --bg-code-inline: rgba(135, 131, 120, 0.15);
-  --bg-callout: light-dark(#f1f1ef, #252525);
-  --bg-tag: light-dark(rgba(227, 226, 224, 0.5), rgba(255, 255, 255, 0.094));
-  --bg-overlay: light-dark(rgba(15, 15, 15, 0.6), rgba(15, 15, 15, 0.8));
-
-  --bg-table-head: light-dark(#f7f6f3, rgba(255, 255, 255, 0.03));
-  --bg-toast: light-dark(#0f0f0f, #2f2f2f);
-  --text-toast: light-dark(#ffffff, rgba(255, 255, 255, 0.9));
+  /* Surfaces: the page, and what is raised off it (a sheet, a card, a panel). */
+  --bg-page: light-dark(oklch(0.975 0.004 185), oklch(0.165 0.01 185));
+  --bg: light-dark(oklch(0.995 0.002 185), oklch(0.215 0.011 185));
+  --bg-sunken: light-dark(oklch(0.955 0.005 185), oklch(0.135 0.009 185));
+  --bg-elev: light-dark(oklch(0.995 0.002 185), oklch(0.25 0.012 185));
+  --bg-modal: light-dark(oklch(0.995 0.002 185), oklch(0.215 0.011 185));
+  --bg-hover: light-dark(oklch(0.215 0.011 185 / 0.05), oklch(0.955 0.005 185 / 0.07));
+  --bg-active: light-dark(oklch(0.215 0.011 185 / 0.09), oklch(0.955 0.005 185 / 0.12));
+  --bg-input: light-dark(oklch(0.955 0.005 185 / 0.7), oklch(0.955 0.005 185 / 0.06));
+  --bg-code: light-dark(oklch(0.955 0.005 185), oklch(0.955 0.005 185 / 0.04));
+  --bg-code-inline: oklch(0.6 0.012 185 / 0.16);
+  --bg-callout: light-dark(oklch(0.955 0.005 185), oklch(0.25 0.012 185));
+  --bg-tag: light-dark(oklch(0.915 0.006 185 / 0.6), oklch(0.955 0.005 185 / 0.1));
+  --bg-overlay: light-dark(oklch(0.215 0.03 185 / 0.45), oklch(0.1 0.01 185 / 0.7));
+  --bg-toast: light-dark(oklch(0.215 0.011 185), oklch(0.3 0.012 185));
+  --text-toast: oklch(0.975 0.004 185);
 
   /* Lines */
-  --border-table: light-dark(#e9e9e7, #2f2f2f);
-  --border: light-dark(rgba(55, 53, 47, 0.09), rgba(255, 255, 255, 0.094));
-  --border-strong: light-dark(rgba(55, 53, 47, 0.16), rgba(255, 255, 255, 0.13));
+  --border-table: light-dark(oklch(0.915 0.006 185), oklch(0.3 0.012 185));
+  --border: light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.09));
+  --border-strong: light-dark(rgb(0 0 0 / 0.16), rgb(255 255 255 / 0.16));
 
-  /* Text */
-  --text: light-dark(#37352f, rgba(255, 255, 255, 0.81));
-  --text-muted: light-dark(rgba(55, 53, 47, 0.7), rgba(255, 255, 255, 0.5));
-  --text-faint: light-dark(rgba(55, 53, 47, 0.5), rgba(255, 255, 255, 0.282));
-  --text-sidebar: light-dark(#5f5e5b, #9b9b9b);
-  --icon: light-dark(#91918e, #7f7f7f);
+  /* Text: primary, secondary (lines under a title, labels), tertiary (placeholders, metadata). */
+  --text: light-dark(oklch(0.215 0.011 185), oklch(0.955 0.005 185));
+  --text-muted: light-dark(oklch(0.46 0.013 185), oklch(0.74 0.01 185));
+  --text-faint: light-dark(oklch(0.53 0.012 185), oklch(0.64 0.011 185));
+  --icon: light-dark(oklch(0.58 0.012 185), oklch(0.62 0.011 185));
   /* The track of a switch that is off: visible on both surfaces. */
-  --switch-off: light-dark(rgba(135, 131, 120, 0.4), rgba(255, 255, 255, 0.28));
-  --code-inline: light-dark(#c4352f, #ff7369);
+  --switch-off: light-dark(oklch(0.6 0.012 185 / 0.45), oklch(0.955 0.005 185 / 0.28));
 
-  /* Accent: Notion's blue, the same in both schemes */
-  --accent: #2383e2;
-  --accent-strong: #0077d4;
-  --accent-contrast: #ffffff;
-  /* The accent as text: dark enough to read on the page and on its own soft background. */
-  --accent-text: light-dark(#0a66c2, #4a9cf0);
-  --accent-soft: light-dark(rgba(35, 131, 226, 0.14), rgba(35, 131, 226, 0.2));
-  --selection: rgba(35, 131, 226, 0.28);
+  /* Accent: the teal of the mark, with the mark's ink on it. White on this teal is 3.3:1. */
+  --accent: oklch(0.63 0.098 185);
+  --accent-strong: oklch(0.715 0.1 185);
+  --accent-contrast: oklch(0.205 0.02 190);
+  /* The accent as text: links, the open tab, a status in words. */
+  --accent-text: light-dark(oklch(0.455 0.075 185), oklch(0.7 0.1 185));
+  /* Behind an icon that stands for a folder or the agent, and behind a short status. */
+  --accent-tint: light-dark(oklch(0.975 0.012 185), oklch(0.26 0.04 185));
+  --accent-soft: light-dark(oklch(0.94 0.03 185), oklch(0.31 0.05 185));
+  --selection: oklch(0.63 0.098 185 / 0.3);
+  /* The band of home and of a folder's page, the same in both schemes. */
+  --band: oklch(0.29 0.045 185);
+  --on-band: oklch(0.97 0.012 185);
+  --on-band-muted: oklch(0.82 0.045 185);
   /* Links read as text with a quiet underline. */
   --link: var(--text);
-  --link-underline: light-dark(rgba(55, 53, 47, 0.4), rgba(255, 255, 255, 0.4));
+  --link-underline: light-dark(oklch(0.215 0.011 185 / 0.4), oklch(0.955 0.005 185 / 0.4));
 
-  /* States */
-  --danger: light-dark(#c4352f, #ff7369);
-  --danger-soft: light-dark(rgba(235, 87, 87, 0.1), rgba(255, 115, 105, 0.15));
-  --warn: light-dark(#946300, #ca9849);
-  --warn-soft: light-dark(rgba(203, 145, 47, 0.12), rgba(202, 152, 73, 0.16));
-  --ok: light-dark(#3b7556, #62b384);
-  --ok-soft: light-dark(rgba(68, 131, 97, 0.12), rgba(82, 158, 114, 0.16));
+  /* States. Success is said in the accent: a second green next to it would only compete. */
+  --danger: light-dark(oklch(0.52 0.19 27), oklch(0.72 0.15 27));
+  --danger-soft: light-dark(oklch(0.52 0.19 27 / 0.1), oklch(0.72 0.15 27 / 0.16));
+  --warn: light-dark(oklch(0.47 0.09 75), oklch(0.78 0.12 80));
+  --warn-soft: light-dark(oklch(0.955 0.035 85), oklch(0.3 0.05 80));
+  --ok: var(--accent-text);
+  --ok-soft: var(--accent-soft);
+  --code-inline: var(--danger);
 
-  /* Elevation */
-  --focus-ring: inset 0 0 0 1px rgba(35, 131, 226, 0.57), 0 0 0 2px rgba(35, 131, 226, 0.35);
+  /* Focus: the text colour, never the accent, so it reads on every surface. */
+  --focus: var(--text);
+  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--focus);
+
+  /* Elevation. A card has the shadow and no border; in the dark it is one ring. */
+  --shadow-card:
+    0 0 0 1px light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.09)),
+    0 1px 2px light-dark(rgb(0 0 0 / 0.04), transparent),
+    0 4px 10px -4px light-dark(rgb(0 0 0 / 0.06), transparent);
   --shadow:
-    0 0 0 1px light-dark(rgba(15, 15, 15, 0.05), rgba(255, 255, 255, 0.07)),
-    0 3px 6px light-dark(rgba(15, 15, 15, 0.1), rgba(15, 15, 15, 0.2)),
-    0 9px 24px light-dark(rgba(15, 15, 15, 0.2), rgba(15, 15, 15, 0.4));
+    0 0 0 1px light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.1)),
+    0 4px 8px -2px light-dark(rgb(0 0 0 / 0.08), rgb(0 0 0 / 0.3)),
+    0 12px 28px -6px light-dark(rgb(0 0 0 / 0.14), rgb(0 0 0 / 0.5));
   --shadow-modal:
-    0 0 0 1px light-dark(rgba(15, 15, 15, 0.05), rgba(255, 255, 255, 0.07)),
-    0 5px 10px light-dark(rgba(15, 15, 15, 0.1), rgba(15, 15, 15, 0.2)),
-    0 15px 40px light-dark(rgba(15, 15, 15, 0.2), rgba(15, 15, 15, 0.4));
+    0 0 0 1px light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.1)),
+    0 8px 16px -4px light-dark(rgb(0 0 0 / 0.1), rgb(0 0 0 / 0.3)),
+    0 24px 48px -12px light-dark(rgb(0 0 0 / 0.2), rgb(0 0 0 / 0.6));
 
   /* Scrollbars: the thumb keeps 3:1 against every surface it sits on. */
-  --scrollbar-thumb: light-dark(#91918e, #7f7f7f);
+  --scrollbar-thumb: light-dark(oklch(0.58 0.012 185), oklch(0.55 0.011 185));
 
-  /* Graph */
-  --graph-note: #2383e2;
-  --graph-attach: light-dark(#9065b0, #9d68d3);
-  --graph-missing: light-dark(#b9b8b4, #5a5a5a);
-  --graph-edge: light-dark(rgba(55, 53, 47, 0.16), rgba(255, 255, 255, 0.13));
-  --graph-edge-hot: rgba(35, 131, 226, 0.85);
+  /* Graph: notes in the accent, what the agent remembers in the warm colour. */
+  --graph-note: var(--accent);
+  --graph-attach: light-dark(oklch(0.53 0.012 185), oklch(0.64 0.011 185));
+  --graph-missing: light-dark(oklch(0.8 0.008 185), oklch(0.4 0.01 185));
+  --graph-memory: light-dark(oklch(0.62 0.12 75), oklch(0.78 0.12 80));
+  --graph-edge: light-dark(rgb(0 0 0 / 0.16), rgb(255 255 255 / 0.16));
+  --graph-edge-hot: oklch(0.63 0.098 185 / 0.9);
 }

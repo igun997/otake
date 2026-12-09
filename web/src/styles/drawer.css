@@ -91,7 +91,7 @@
   height: 100svh;
   padding-top: env(safe-area-inset-top, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
-  background: var(--bg-sidebar);
+  background: var(--bg-page);
   overflow: hidden;
   /* The panels inside were sized for a place beside the page: here they fill the drawer. */
   --sidebar-w: 100%;

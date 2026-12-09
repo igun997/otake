@@ -337,7 +337,7 @@
     gap: 8px;
     padding: 8px 16px;
     border-bottom: 1px solid var(--warn);
-    background: var(--bg-sidebar);
+    background: var(--bg-page);
     flex: none;
   }
 

@@ -93,6 +93,22 @@ One system for both apps. The web UI writes these roles as CSS custom properties
 `crates/otake-desktop/src/theme.rs`. Components use roles, never primitives, and dark mode is
 the same roles with other values, never a per-component override.
 
+The names in code are older than this file and were kept:
+
+| Role | CSS variable | Palette field |
+|---|---|---|
+| surface-page | `--bg-page` | `bg_sidebar` |
+| surface-raised | `--bg` | `bg` |
+| surface-sunken | `--bg-sunken` | `bg_input` |
+| content-primary, -secondary, -tertiary | `--text`, `--text-muted`, `--text-faint` | `text`, `text_muted`, `text_faint` |
+| border, border-strong | `--border`, `--border-strong` | `border`, `border_strong` |
+| accent, on-accent, accent-hover | `--accent`, `--accent-contrast`, `--accent-strong` | `accent`, `accent_contrast`, `accent_strong` |
+| accent-text | `--accent-text` | `accent_text` |
+| accent-tint, accent-tint-strong | `--accent-tint`, `--accent-soft` | `accent_tint`, `accent_soft` |
+| band, on-band, on-band-muted | `--band`, `--on-band`, `--on-band-muted` | `band`, `on_band`, `on_band_muted` |
+| danger, warn, warn-tint | `--danger`, `--warn`, `--warn-soft` | `danger`, `warn`, `warn_soft` |
+| the raised elevation | `--shadow-card` | `shadow()` |
+
 ## The direction
 
 Rooms+ — decided from `web/proto/revamp` (branch `proto-revamp`), mixed from Console and Briefing

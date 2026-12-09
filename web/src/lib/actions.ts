@@ -10,7 +10,7 @@ import { toasts } from './stores/toasts.svelte';
 import { uploadLimit, uploads } from './stores/uploads.svelte';
 import { ui } from './stores/ui.svelte';
 import { workspace } from './stores/workspace.svelte';
-import { basename, dirname, errorMessage, isWithin, joinPath, nextUntitled } from './util';
+import { basename, dirname, entryName, errorMessage, isWithin, joinPath, nextUntitled } from './util';
 
 /** Returns a message when `name` cannot be a single file or folder name, else null. */
 export function invalidName(name: string): string | null {
@@ -20,10 +20,8 @@ export function invalidName(name: string): string | null {
   return null;
 }
 
-/** Opens a file in a tab (folders are only revealed in the tree). */
+/** Opens a file, or a folder's page, in a tab. */
 export function openPath(path: string): void {
-  // On a phone the file list is a drawer over the page: opening a file, even the one on screen, puts it away.
-  ui.closeDrawer();
   const entry = workspace.entry(path);
   if (!entry) {
     toasts.show('That file no longer exists.', 'error');
@@ -34,8 +32,30 @@ export function openPath(path: string): void {
 }
 
 export function openGraph(): void {
-  ui.closeDrawer();
   tabs.openGraph();
+}
+
+/** Brings home to the front. */
+export function openHome(): void {
+  ui.go('home');
+}
+
+/** Renames a file or folder by asking for its new name: the way where no tree row can turn into a field. */
+export async function renameByAsking(path: string): Promise<void> {
+  const entry = workspace.entry(path);
+  if (!entry) return;
+  const name = await prompts.text({ title: 'Rename', label: 'Name', value: entryName(entry), okLabel: 'Rename' });
+  if (name !== null) await renameEntry(path, name);
+}
+
+/** Sends a recording, picture or PDF to the models. Its progress shows wherever the file does. */
+export async function processMedia(path: string): Promise<void> {
+  try {
+    await api.processMedia(path);
+    await workspace.loadStatus();
+  } catch (err) {
+    toasts.error(err);
+  }
 }
 
 /** Creates a note at `path`, opens it and optionally puts its title into rename mode. */

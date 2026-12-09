@@ -10,6 +10,8 @@ import {
   type WorkspaceInfo,
 } from '../api';
 import { errorMessage } from '../util';
+import { agent } from './agent.svelte';
+import { briefing } from './briefing.svelte';
 import { docs } from './docs.svelte';
 import { followWorkspace, startAppEvents, unfollowWorkspace } from './live.svelte';
 import { meta } from './meta.svelte';
@@ -264,6 +266,9 @@ class SessionStore {
     await workspace.loadTree();
     workspace.restoreExpanded(id);
     tabs.restore(id, (path) => workspace.entry(path)?.kind);
+    // A workspace opens on its home; the tabs it had are one click away.
+    ui.go('home');
+    void agent.load();
     this.phase = 'workspace';
   }
 
@@ -273,6 +278,8 @@ class SessionStore {
     docs.clear();
     tabs.reset();
     meta.clear();
+    agent.reset();
+    briefing.reset();
     ui.pendingRename = null;
     workspace.reset();
     unfollowWorkspace();

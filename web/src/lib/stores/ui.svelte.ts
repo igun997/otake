@@ -12,10 +12,18 @@ export type DialogName =
   | 'open-folder'
   | 'clone';
 export type ViewMode = 'edit' | 'read';
-/** In a phone-sized window the sidebar ('left') and the details panel ('right') are drawers. */
-export type DrawerSide = 'left' | 'right';
+/** In a phone-sized window the details panel is a drawer from the right. */
+export type DrawerSide = 'right';
+/**
+ * What is in front. A wide window knows `home` and `view` (the open tab); a phone-sized one
+ * shows one place at a time, so the file list, the agent and the person have a screen each.
+ */
+export type Place = 'home' | 'files' | 'agent' | 'you' | 'view';
+/** The right panel holds the agent's room or the details of the open file. */
+export type RightMode = 'agent' | 'details';
 
 const MODE_KEY = 'otake.mode';
+const RIGHT_KEY = 'otake.right';
 
 export type ScrollRequest = { path: string; line: number; seq: number };
 export type TagRequest = { tag: string; seq: number };
@@ -24,9 +32,11 @@ export type TreeRequest = { path: string; expand: boolean; rename: boolean; seq:
 
 class UiStore {
   leftOpen = $state(true);
-  /** The right panel opens by default only where the note keeps room beside it. */
+  /** The right panel opens by default only where the page keeps room beside it. */
   rightOpen = $state(typeof window === 'undefined' || window.innerWidth >= 1100);
-  /** The drawer that is open in a phone-sized window. One at a time; the page is inert under it. */
+  rightMode = $state<RightMode>(readStorage(RIGHT_KEY) === 'details' ? 'details' : 'agent');
+  place = $state<Place>('home');
+  /** The drawer that is open in a phone-sized window; the page is inert under it. */
   drawer = $state<DrawerSide | null>(null);
   mode = $state<ViewMode>(readStorage(MODE_KEY) === 'read' ? 'read' : 'edit');
   dialog = $state<DialogName | null>(null);
@@ -48,6 +58,18 @@ class UiStore {
   editorFocusPath = $state<string | null>(null);
 
   #seq = 0;
+  /** Where a phone came from, newest last: the back arrow and the system's back walk it. */
+  #trail: { place: Place; key: string | null }[] = [];
+  /** The tab in front of a phone-sized window while `place` is `view`. */
+  #viewKey: string | null = null;
+
+  constructor() {
+    if (typeof window === 'undefined') return;
+    // The system's back (a phone's button or swipe) goes where the back arrow goes.
+    window.addEventListener('popstate', () => {
+      if (viewport.compact) this.stepBack();
+    });
+  }
 
   setMode(mode: ViewMode): void {
     this.mode = mode;
@@ -58,9 +80,9 @@ class UiStore {
     this.setMode(this.mode === 'edit' ? 'read' : 'edit');
   }
 
-  /** The sidebar is on screen: beside the page, or as the open drawer of a phone-sized window. */
+  /** The sidebar is on screen. A phone-sized window has none: its places are in the bar at the foot. */
   get sidebarShown(): boolean {
-    return viewport.compact ? this.drawer === 'left' : this.leftOpen;
+    return !viewport.compact && this.leftOpen;
   }
 
   /** The details panel is on screen. */
@@ -69,8 +91,7 @@ class UiStore {
   }
 
   toggleLeft(): void {
-    if (viewport.compact) this.drawer = this.drawer === 'left' ? null : 'left';
-    else this.leftOpen = !this.leftOpen;
+    this.leftOpen = !this.leftOpen;
   }
 
   toggleRight(): void {
@@ -78,9 +99,62 @@ class UiStore {
     else this.rightOpen = !this.rightOpen;
   }
 
-  /** Closes the open drawer; with `side`, only when that one is open. */
-  closeDrawer(side?: DrawerSide): void {
-    if (side === undefined || this.drawer === side) this.drawer = null;
+  setRightMode(mode: RightMode): void {
+    this.rightMode = mode;
+    writeStorage(RIGHT_KEY, mode);
+  }
+
+  /** Brings the agent's room to the front: the right panel, or its screen on a phone. */
+  showAgent(): void {
+    if (viewport.compact) this.go('agent');
+    else {
+      this.rightOpen = true;
+      this.rightMode = 'agent';
+    }
+  }
+
+  /** Closes the open drawer. */
+  closeDrawer(): void {
+    this.drawer = null;
+  }
+
+  /** A place of the bar at the foot, or home in the sidebar: a move sideways, so the way back starts over. */
+  go(place: Exclude<Place, 'view'>): void {
+    this.drawer = null;
+    this.#trail = [];
+    this.#viewKey = null;
+    this.place = place;
+  }
+
+  /** A tab came to the front (`key`). On a phone that is a step deeper, which back undoes. */
+  entered(key: string | null): void {
+    this.drawer = null;
+    if (key === null) return;
+    if (this.place === 'view' && this.#viewKey === key) return;
+    if (viewport.compact) {
+      this.#trail.push({ place: this.place, key: this.#viewKey });
+      history.pushState({ otake: this.#trail.length }, '');
+    }
+    this.#viewKey = key;
+    this.place = 'view';
+  }
+
+  /** The back arrow of a phone-sized window. */
+  back(): void {
+    if (this.#trail.length > 0) history.back();
+    else this.go('files');
+  }
+
+  /** The tab to bring back to the front after a step back, if the step ends on one. */
+  backKey = $state<{ key: string; seq: number } | null>(null);
+
+  private stepBack(): void {
+    const stop = this.#trail.pop();
+    if (!stop) return;
+    this.drawer = null;
+    this.#viewKey = stop.key;
+    this.place = stop.place;
+    if (stop.place === 'view' && stop.key !== null) this.backKey = { key: stop.key, seq: ++this.#seq };
   }
 
   /** Opens the search dialog; a second call while it is open moves focus into its input. */
@@ -96,8 +170,7 @@ class UiStore {
 
   /** Shows a file or folder in the sidebar tree, optionally expanding it or starting its rename. */
   revealInTree(path: string, options: { expand?: boolean; rename?: boolean } = {}): void {
-    if (viewport.compact) this.drawer = 'left';
-    else this.leftOpen = true;
+    this.leftOpen = true;
     this.treeRequest = {
       path,
       expand: options.expand ?? false,

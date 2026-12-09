@@ -1,4 +1,6 @@
 import { errorMessage } from '../util';
+import { agent } from './agent.svelte';
+import { briefing } from './briefing.svelte';
 import { docs } from './docs.svelte';
 import { history } from './history.svelte';
 import { meta } from './meta.svelte';
@@ -48,6 +50,8 @@ function reloadWorkspace(): void {
   void workspace.loadStatus().catch(report);
   void workspace.loadRemote().catch(report);
   void meta.refresh();
+  void agent.load();
+  briefing.stale();
 }
 
 function onMessage(message: LiveMessage): void {
@@ -61,9 +65,14 @@ function onMessage(message: LiveMessage): void {
       if (!workspace.active) return;
       void workspace.loadTree().then(closeVanished).catch(report);
       void meta.refresh();
+      briefing.stale();
       return;
     case 'status':
       if (workspace.active) void workspace.loadStatus().catch(report);
+      briefing.stale();
+      return;
+    case 'agent':
+      if (workspace.active) void agent.changed((message.data as { run: string }).run);
       return;
     case 'remote':
       if (workspace.active) void workspace.loadRemote().catch(report);
@@ -78,6 +87,7 @@ function onMessage(message: LiveMessage): void {
       const { path } = message.data as { path: string };
       meta.onChanged(path);
       history.onChanged(path);
+      briefing.stale();
       return;
     }
     case 'reload':

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { createNote, openGraph } from '../actions';
-  import { session } from '../stores/session.svelte';
+  import AgentRoom from '../agent/AgentRoom.svelte';
+  import CommandLine from '../agent/CommandLine.svelte';
   import CommandPalette from '../dialogs/CommandPalette.svelte';
   import QuickSwitcher from '../dialogs/QuickSwitcher.svelte';
   import SearchDialog from '../dialogs/SearchDialog.svelte';
@@ -9,34 +9,57 @@
   import TagsDialog from '../dialogs/TagsDialog.svelte';
   import WorkspaceSwitcher from '../dialogs/WorkspaceSwitcher.svelte';
   import LeftSidebar from '../panels/LeftSidebar.svelte';
+  import RightPanel from '../panels/RightPanel.svelte';
   import RightSidebar from '../panels/RightSidebar.svelte';
+  import { agent } from '../stores/agent.svelte';
   import { meta } from '../stores/meta.svelte';
   import { tabs } from '../stores/tabs.svelte';
   import { ui } from '../stores/ui.svelte';
   import { viewport } from '../stores/viewport.svelte';
   import Drawer from '../ui/Drawer.svelte';
-  import Logo from '../ui/Logo.svelte';
   import { isMedia } from '../util';
+  import FilesScreen from './FilesScreen.svelte';
+  import FolderView from './FolderView.svelte';
   import GraphView from './GraphView.svelte';
+  import HomeView from './HomeView.svelte';
   import MediaView from './MediaView.svelte';
   import NoteView from './NoteView.svelte';
   import OtherView from './OtherView.svelte';
+  import PlaceBar from './PlaceBar.svelte';
   import TabBar from './TabBar.svelte';
   import ViewHeader from './ViewHeader.svelte';
+  import YouScreen from './YouScreen.svelte';
 
   const active = $derived(tabs.active);
-  const activeFile = $derived(active && active.kind !== 'graph' ? active.path : null);
+  /**
+   * What the page column shows. A wide window has the open tab or home; a phone-sized one has a
+   * screen for each place of its bar.
+   */
+  const showing = $derived.by(() => {
+    if (ui.place === 'view' && active) return 'view';
+    if (!viewport.compact) return 'home';
+    return ui.place === 'view' ? 'files' : ui.place;
+  });
 
-  // The right sidebar and the media panel show the active file's meta.
+  // The details panel and the media view show the meta of the file in front.
   $effect(() => {
-    const path = activeFile;
+    const path = showing === 'view' ? tabs.activeFile : null;
     untrack(() => void meta.show(path));
   });
 
-  // A phone-sized window shows one thing at a time: opening a file puts the drawer away.
+  // A tab brought to the front is what the page shows; on a phone that is a step deeper.
+  let seen = tabs.shown;
   $effect(() => {
-    void tabs.activeKey;
-    untrack(() => ui.closeDrawer());
+    const now = tabs.shown;
+    if (now === seen) return;
+    seen = now;
+    untrack(() => ui.entered(tabs.activeKey));
+  });
+
+  // The system's back ended on a tab: bring it to the front again.
+  $effect(() => {
+    const request = ui.backKey;
+    if (request) untrack(() => tabs.activate(request.key));
   });
 
   // A drawer left open does not come back when the window narrows again.
@@ -50,6 +73,7 @@
     if (key === 'o' && !event.shiftKey) ui.openDialog('quick');
     else if (key === 'p' && !event.shiftKey) ui.openDialog('palette');
     else if (key === 'k' && !event.shiftKey) ui.focusSearch();
+    else if (key === 'j' && !event.shiftKey) agent.focusSeq++;
     else if (key === 'e' && !event.shiftKey) ui.toggleMode();
     else if (key === 'w' && !event.shiftKey) tabs.closeActive();
     else return;
@@ -59,26 +83,24 @@
 
 <svelte:window onkeydown={onKey} />
 
-<div class="workspace">
-  {#if viewport.compact}
-    <Drawer side="left" label="Menu" trigger=".top .open-side" open={ui.drawer === 'left'} onclose={() => ui.closeDrawer('left')}>
-      <LeftSidebar />
-    </Drawer>
-  {:else if ui.leftOpen}
+<div class="workspace" class:compact={viewport.compact}>
+  {#if ui.sidebarShown}
     <LeftSidebar />
   {/if}
 
   <!-- Under an open drawer the page takes no input: the drawer is all there is to use. -->
-  <section class="center" aria-label="Editor" inert={viewport.compact && ui.drawer !== null}>
-    <TabBar />
-    <div class="view">
-      {#if active}
+  <main class="center" inert={viewport.compact && ui.drawer !== null}>
+    {#if !viewport.compact}<TabBar />{/if}
+    <div class="view" class:file={showing === 'view' && tabs.activeFile !== null}>
+      {#if showing === 'view' && active}
         {#key active.key}
           {#if active.kind === 'graph'}
             <ViewHeader>
               {#snippet title()}Graph view{/snippet}
             </ViewHeader>
             <GraphView />
+          {:else if active.kind === 'folder'}
+            <FolderView path={active.path} />
           {:else if active.kind === 'note'}
             <NoteView path={active.path} />
           {:else if isMedia(active.kind)}
@@ -87,29 +109,29 @@
             <OtherView path={active.path} />
           {/if}
         {/key}
+      {:else if showing === 'files'}
+        <FilesScreen />
+      {:else if showing === 'agent'}
+        <AgentRoom />
+      {:else if showing === 'you'}
+        <YouScreen />
       {:else}
-        <ViewHeader />
-        <div class="empty">
-          <span class="mark"><Logo size={40} /></span>
-          <h1>No file open.</h1>
-          <p class="muted">
-            {#if viewport.compact}Pick a file from the menu.{:else}Pick a file in the sidebar, or press Ctrl+O to open one.{/if}
-          </p>
-          <div class="empty-actions">
-            {#if session.canWrite}<button class="btn" onclick={() => createNote('')}>New note</button>{/if}
-            <button class="btn" onclick={openGraph}>Graph view</button>
-          </div>
-        </div>
+        {#if !viewport.compact}<ViewHeader />{/if}
+        <HomeView />
       {/if}
     </div>
-  </section>
+    {#if showing !== 'you'}
+      <div class="foot"><CommandLine /></div>
+    {/if}
+  </main>
 
   {#if viewport.compact}
-    <Drawer side="right" label="Details" trigger=".top .open-details" open={ui.drawer === 'right'} onclose={() => ui.closeDrawer('right')}>
+    <PlaceBar />
+    <Drawer side="right" label="Details" trigger=".top .open-details" open={ui.drawer === 'right'} onclose={() => ui.closeDrawer()}>
       <RightSidebar />
     </Drawer>
   {:else if ui.rightOpen}
-    <RightSidebar />
+    <RightPanel />
   {/if}
 </div>
 
@@ -126,6 +148,12 @@
     height: 100%;
     display: flex;
     min-width: 0;
+    background: var(--bg-page);
+  }
+
+  /* A phone: the page above the bar of places. */
+  .workspace.compact {
+    flex-direction: column;
   }
 
   .center {
@@ -134,7 +162,6 @@
     flex-direction: column;
     min-width: 0;
     min-height: 0;
-    background: var(--bg);
   }
 
   .view {
@@ -145,43 +172,13 @@
     position: relative;
   }
 
-  .empty {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    padding: 24px;
-    text-align: center;
+  /* An open file is a sheet on the page. */
+  .view.file {
+    background: var(--bg);
   }
 
-  .mark {
-    display: flex;
-    color: var(--icon);
+  .foot {
+    flex: none;
   }
 
-  .empty h1 {
-    margin: 8px 0 0;
-    font-size: 22px;
-    font-weight: 600;
-    line-height: 1.3;
-  }
-
-  .empty p {
-    margin: 0;
-  }
-
-  .empty-actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 8px;
-    margin-top: 12px;
-  }
-
-  .empty .btn {
-    height: 36px;
-    padding: 0 14px;
-  }
 </style>

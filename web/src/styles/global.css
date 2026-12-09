@@ -71,21 +71,33 @@
   --font-mono:
     'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, 'PT Mono', 'Liberation Mono', Courier, monospace;
   --font-text: var(--font-ui);
-  --font-size-ui: 14px;
+  --font-size-ui: 15px;
   --font-size-text: 16px;
-  --radius-sm: 4px;
-  --radius: 6px;
-  --radius-lg: 10px;
-  --radius-xl: 12px;
-  --row-h: 30px;
-  --sidebar-w: 240px;
-  --right-w: 320px;
-  --topbar-h: 44px;
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --row-h: 36px;
+  --sidebar-w: 248px;
+  --right-w: 400px;
+  --topbar-h: 48px;
   --page-w: 708px;
   --page-pad: 96px;
-  --transition: 60ms ease-in;
+  /* Colour answers a pointer at once; nothing eases in. */
+  --transition: 120ms ease-out;
+  /* What arrives while a person watches: a result, a row, a sheet. */
+  --ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --arrive: 220ms;
   /* The least a control measures: 24 px for a mouse, 44 px for a finger. */
   --target-size: 24px;
+  /* What stands at the foot of the window (the command line; on a phone the bar of places
+     too): what floats above the foot stays clear of it. */
+  --foot-h: 56px;
+  /* One scale for what lies over what. */
+  --z-bar: 10;
+  --z-panel: 20;
+  --z-drawer: 30;
+  --z-toast: 40;
   accent-color: var(--accent);
 }
 
@@ -93,8 +105,8 @@
 @media (pointer: coarse) {
   :root {
     --target-size: 44px;
-    --row-h: 40px;
-    --topbar-h: 48px;
+    --row-h: 44px;
+    --topbar-h: 52px;
   }
 }
 
@@ -102,6 +114,7 @@
 @media (max-width: 767px) {
   :root {
     --page-pad: 20px;
+    --foot-h: 112px;
   }
 }
 
@@ -124,12 +137,14 @@ body,
 }
 
 body {
-  background: var(--bg);
+  background: var(--bg-page);
   color: var(--text);
   font-family: var(--font-ui);
   font-size: var(--font-size-ui);
   /* Until the fonts above have arrived, the fallback is drawn at their x-height: no jump. */
   font-size-adjust: from-font;
+  /* A weight the fonts do not have is not faked. */
+  font-synthesis: none;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
@@ -142,6 +157,7 @@ h4 {
   margin: 0;
   font-weight: 600;
   line-height: 1.25;
+  text-wrap: balance;
 }
 
 p {
@@ -169,10 +185,10 @@ button:disabled {
   outline: none;
 }
 
+/* The ring is the text colour, two pixels off the control, so it reads on every surface. */
 :focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
-  border-radius: var(--radius);
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 
 ::selection {
@@ -217,43 +233,51 @@ button:disabled {
   border: 0;
 }
 
-/* Shared controls */
+/* Shared controls. A plain button is a raised surface; one primary button to a view. */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 12px;
+  min-height: 36px;
+  padding: 0 14px;
+  /* A transparent border is drawn in forced colours, where the shadow is not. */
+  border: 1px solid transparent;
   border-radius: var(--radius);
-  border: 1px solid var(--border-strong);
-  background: transparent;
+  background: var(--bg);
+  box-shadow: var(--shadow-card);
   color: var(--text);
   font-size: 14px;
   font-weight: 500;
   line-height: 1.2;
   white-space: nowrap;
   user-select: none;
-  transition: background var(--transition);
+  transition:
+    background-color var(--transition),
+    scale 150ms ease-out;
 }
 
 .btn:hover:not(:disabled) {
-  background: var(--bg-hover);
+  background: color-mix(in oklab, var(--bg), var(--text) 5%);
 }
 
 .btn:active:not(:disabled) {
-  background: var(--bg-active);
+  background: color-mix(in oklab, var(--bg), var(--text) 9%);
+  scale: 0.97;
 }
 
 .btn-sm {
-  height: 28px;
-  padding: 0 8px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 13px;
 }
 
 .btn-primary {
   background: var(--accent);
-  border-color: transparent;
+  box-shadow: none;
   color: var(--accent-contrast);
+  font-weight: 600;
 }
 
 .btn-primary:hover:not(:disabled),
@@ -261,18 +285,24 @@ button:disabled {
   background: var(--accent-strong);
 }
 
+.btn-primary:disabled {
+  background: var(--bg-active);
+  color: var(--text-muted);
+  opacity: 1;
+}
+
 .btn-danger {
   color: var(--danger);
-  border-color: color-mix(in srgb, var(--danger) 50%, transparent);
 }
 
 .btn-danger:hover:not(:disabled),
 .btn-danger:active:not(:disabled) {
-  background: var(--danger-soft);
+  background: color-mix(in oklab, var(--bg), var(--danger) 10%);
 }
 
 .btn-ghost {
-  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
   color: var(--text-muted);
 }
 
@@ -280,19 +310,25 @@ button:disabled {
   background: var(--bg-hover);
 }
 
+.btn-ghost:active:not(:disabled) {
+  background: var(--bg-active);
+}
+
 .icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: 0;
-  border-radius: var(--radius);
+  border-radius: 8px;
   background: transparent;
   color: var(--text-muted);
   flex: none;
-  transition: background var(--transition);
+  transition:
+    background-color var(--transition),
+    scale 150ms ease-out;
 }
 
 .icon-btn:hover:not(:disabled) {
@@ -301,6 +337,7 @@ button:disabled {
 
 .icon-btn:active:not(:disabled) {
   background: var(--bg-active);
+  scale: 0.97;
 }
 
 .icon-btn[aria-pressed='true'],
@@ -309,10 +346,29 @@ button:disabled {
   color: var(--text);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .btn:active:not(:disabled),
+  .icon-btn:active:not(:disabled) {
+    scale: 1;
+  }
+}
+
+/* A card: a raised surface with the shadow and no border. */
+.card {
+  border-radius: var(--radius-xl);
+  background: var(--bg);
+  box-shadow: var(--shadow-card);
+}
+
+/* Numbers that change or stand in a column keep their width. */
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
 .input,
 .select {
-  height: 32px;
-  padding: 0 10px;
+  height: 36px;
+  padding: 0 12px;
   border-radius: var(--radius);
   border: 1px solid var(--border-strong);
   background: var(--bg-input);
@@ -325,10 +381,10 @@ button:disabled {
   color: var(--text-faint);
 }
 
+/* The ring sits on the field's own edge. */
 .input:focus-visible,
 .select:focus-visible {
-  border-color: transparent;
-  box-shadow: var(--focus-ring);
+  outline-offset: -1px;
 }
 
 .input:disabled,
@@ -445,4 +501,10 @@ dialog::backdrop {
 dialog[open] {
   display: flex;
   flex-direction: column;
+}
+
+/* A phone's keyboard leaves little room: while a note is being written, the command line and
+   the bar of places give their rows to the note (views/Shell.svelte). */
+.workspace.compact:has(.view.file :is(textarea, input, [contenteditable]):focus) :is(.foot, .places) {
+  display: none;
 }

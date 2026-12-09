@@ -123,7 +123,15 @@ export type Status = {
     similar: boolean;
   };
   index: { total: number; indexed: number; pending: number; failed: number; running: boolean };
-  media: { queued: number; processing: string | null; progress: number | null; failed: number };
+  /** The job on `processing`: `stages` in order (empty when nothing runs), `stage` the one running. */
+  media: {
+    queued: number;
+    processing: string | null;
+    progress: number | null;
+    failed: number;
+    stages: string[];
+    stage: number | null;
+  };
   ffmpeg: boolean;
   /** The sync state of the workspace in S3 storage; `kind` local when the files stay on this server. */
   storage: StorageStatus;
@@ -211,7 +219,9 @@ export type TagCount = { tag: string; count: number };
 export type TagNote = { path: string; title: string };
 export type GraphNode = { id: string; title: string; kind: Kind; exists: boolean };
 export type GraphEdge = { source: string; target: string; embed: boolean };
-export type GraphResponse = { nodes: GraphNode[]; edges: GraphEdge[] };
+/** Something the agent remembers about the workspace, and the files it rests on. */
+export type Memory = { id: string; fact: string; sources: string[]; related: string[]; time?: number };
+export type GraphResponse = { nodes: GraphNode[]; edges: GraphEdge[]; memories: Memory[] };
 export type LlmTest = { ok: boolean; model: string; message: string };
 export type DailyResponse = { path: string; created: boolean };
 
@@ -459,6 +469,23 @@ export const api = {
   tags: () => request<TagCount[]>(wsUrl('/tags')),
   tag: (name: string) => request<TagNote[]>(wsUrl(`/tag${qs({ name })}`)),
   graph: () => request<GraphResponse>(wsUrl('/graph')),
+
+  // Home, folder pages
+  briefing: () => request<Briefing>(wsUrl('/briefing')),
+  folder: (path: string) => request<FolderPage>(wsUrl(`/folder${qs({ path })}`)),
+  folders: () => request<FolderSummary[]>(wsUrl('/folders')),
+
+  // The agent of the workspace
+  agent: () => request<AgentState>(wsUrl('/agent')),
+  agentRun: (ask: string, scope: string) => request<Run>(wsUrl('/agent/runs'), { json: { ask, scope } }),
+  agentRunGet: (run: string) => request<Run>(wsUrl(`/agent/runs/${run}`)),
+  agentApply: (run: string, items: number[]) => request<Run>(wsUrl(`/agent/runs/${run}/apply`), { json: { items } }),
+  agentPin: (run: string, pinned: boolean) =>
+    request<Run>(wsUrl(`/agent/runs/${run}/pin`), { method: 'PUT', json: { pinned } }),
+  agentRemove: (run: string) => request<void>(wsUrl(`/agent/runs/${run}`), { method: 'DELETE' }),
+  memories: () => request<Memory[]>(wsUrl('/agent/memory')),
+  forgetMemory: (id: string) => request<void>(wsUrl(`/agent/memory/${id}`), { method: 'DELETE' }),
+
   /** A note as a Word or PDF file, or as a workbook of its tables. Nothing is written to the workspace. */
   exportNote: (path: string, format: ExportFormat) => download(wsUrl(`/export${qs({ path, format })}`)),
 
@@ -495,6 +522,61 @@ export type Revision = {
 export type FileEdit = { by: Actor | null; time: number };
 export type RevisionContent = { revision: Revision; content: string | null };
 export type RestoredRevision = { path: string; mtime: number };
+
+// The agent of a workspace: what it hands back is data, drawn the same way everywhere.
+
+export type Block =
+  | { type: 'text'; text: string }
+  | { type: 'stats'; items: { label: string; value: string; note?: string }[] }
+  | { type: 'bars'; title: string; rows: { label: string; value: number }[] }
+  | { type: 'table'; title: string; columns: string[]; rows: string[][] }
+  | { type: 'sources'; items: { title: string; path: string }[] };
+
+/** One change the agent proposes. Nothing happens before a person applies the plan. */
+export type PlanItem = {
+  verb: string;
+  what: string;
+  to?: string;
+  why: string;
+  state: 'proposed' | 'done' | 'skipped' | 'failed';
+  error?: string;
+};
+
+/** One request to the agent and what came of it. */
+export type Run = {
+  id: string;
+  ask: string;
+  /** "" for the whole workspace, else a folder path. */
+  scope: string;
+  by: Actor | null;
+  /** Unix ms. */
+  started: number;
+  state: 'running' | 'done' | 'failed';
+  steps: string[];
+  title: string;
+  blocks: Block[];
+  plan: PlanItem[];
+  applying: boolean;
+  error: string | null;
+  pinned: boolean;
+};
+
+/** `ready` is false when no chat model is set up. */
+export type AgentState = { runs: Run[]; busy: boolean; ready: boolean; suggestions: string[] };
+
+/** Home: the day's figures, what waits for a person, what changed. */
+export type Briefing = {
+  figures: { label: string; value: number }[];
+  waiting: { title: string; path: string; act: 'review' | 'transcribe' }[];
+  since: Revision[];
+  /** True when `since` is the last 24 hours, false when it is only the latest changes. */
+  recent: boolean;
+  views: Run[];
+};
+
+export type FolderCounts = { notes: number; recordings: number; minutes: number; files: number };
+export type FolderSummary = { path: string; name: string; status: string | null; counts: FolderCounts };
+export type FolderPage = FolderSummary & { note: string | null; summary: string; recent: Revision[] };
 
 /** The saved states of one file in the workspace on screen. */
 export const revisions = {

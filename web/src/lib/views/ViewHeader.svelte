@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { Ellipsis, Menu, PanelLeft, PanelRight } from '@lucide/svelte';
+  import { ArrowLeft, Ellipsis, PanelLeft, PanelRight } from '@lucide/svelte';
+  import { openPath, renameByAsking } from '../actions';
   import { docs } from '../stores/docs.svelte';
   import { menu } from '../stores/menu.svelte';
   import { tabs } from '../stores/tabs.svelte';
@@ -11,11 +12,11 @@
   import type { MenuEntry } from '../stores/menu.svelte';
   import { session } from '../stores/session.svelte';
 
-  // The top bar of the editor column. A file shows its path as breadcrumbs; the graph view passes its title.
-  // Views pass their own controls as `actions`. Without a file open it shows only the sidebar and right panel toggles.
+  // The top bar of the page column. A file or folder shows its path as breadcrumbs; the graph view passes its title.
+  // Views pass their own controls as `actions`. On home it shows only the sidebar and right panel toggles.
   let { title, actions }: { title?: Snippet; actions?: Snippet } = $props();
 
-  const active = $derived(tabs.active);
+  const active = $derived(ui.place === 'view' ? tabs.active : null);
   const path = $derived(active && active.kind !== 'graph' ? active.path : null);
 
   /** The folders above the open file, outermost first: "a/b/note.md" gives "a" and "a/b". */
@@ -32,9 +33,13 @@
   const note = $derived(active?.kind === 'note' ? docs.get(active.path) : undefined);
   const text = $derived(note?.text ?? '');
 
-  /** The More menu of the open file. A note being edited also offers its find bar, which only Ctrl+F opened. */
+  /**
+   * The More menu of what is open. A note being edited also offers its find bar, which only Ctrl+F opened.
+   * A name is changed in the sidebar's tree where there is one; a phone, and a folder's page, ask for it.
+   */
   function moreMenu(file: string): MenuEntry[] {
-    const items = fileMenu(file, () => ui.revealInTree(file, { rename: true }));
+    const inTree = !viewport.compact && active?.kind !== 'folder';
+    const items = fileMenu(file, () => (inTree ? ui.revealInTree(file, { rename: true }) : void renameByAsking(file)));
     if (!note || ui.mode !== 'edit' || !session.canWrite) return items;
     return [{ label: 'Find in note', run: () => ui.findSeq++ }, 'separator', ...items];
   }
@@ -42,15 +47,9 @@
 
 <header class="top">
   {#if viewport.compact}
-    <button
-      class="icon-btn open-side"
-      aria-label="Menu"
-      title="Menu"
-      aria-haspopup="dialog"
-      aria-expanded={ui.drawer === 'left'}
-      onclick={() => ui.toggleLeft()}
-    >
-      <Menu size={20} aria-hidden="true" />
+    <!-- A phone shows one thing at a time: this is the way back to where it was opened from. -->
+    <button class="icon-btn" aria-label="Back" title="Back" onclick={() => ui.back()}>
+      <ArrowLeft size={20} aria-hidden="true" />
     </button>
   {:else if !ui.leftOpen}
     <button class="icon-btn open-side" aria-label="Open sidebar" title="Open sidebar" onclick={() => ui.toggleLeft()}>
@@ -59,13 +58,16 @@
   {/if}
 
   <nav class="crumbs" aria-label="Location">
-    {#each folders as folder (folder.path)}
-      <button class="crumb" title={folder.path} onclick={() => ui.revealInTree(folder.path, { expand: true })}>
+    <!-- A folder's page carries its own name as its heading: the bar shows only what is above it. -->
+    {#each folders as folder, at (folder.path)}
+      <button class="crumb" title={folder.path} onclick={() => openPath(folder.path)}>
         {folder.name}
       </button>
-      <span class="sep" aria-hidden="true">/</span>
+      {#if active?.kind !== 'folder' || at < folders.length - 1}
+        <span class="sep" aria-hidden="true">/</span>
+      {/if}
     {/each}
-    {#if path !== null}
+    {#if path !== null && active?.kind !== 'folder'}
       <span class="current" title={path}>{current}</span>
     {:else if title}
       <span class="current">{@render title()}</span>
@@ -89,15 +91,18 @@
         <Ellipsis size={18} aria-hidden="true" />
       </button>
     {/if}
-    <button
-      class="icon-btn open-details"
-      aria-label={viewport.compact ? 'Details' : 'Toggle right sidebar'}
-      aria-pressed={ui.detailsShown}
-      title={viewport.compact ? 'Details' : 'Toggle right sidebar'}
-      onclick={() => ui.toggleRight()}
-    >
-      <PanelRight size={18} aria-hidden="true" />
-    </button>
+    <!-- A phone has the details of a file in a drawer; the agent has its own place in the bar. -->
+    {#if !viewport.compact || tabs.activeFile !== null}
+      <button
+        class="icon-btn open-details"
+        aria-label={viewport.compact ? 'Details' : 'Toggle right panel'}
+        aria-pressed={ui.detailsShown}
+        title={viewport.compact ? 'Details' : 'Toggle right panel'}
+        onclick={() => ui.toggleRight()}
+      >
+        <PanelRight size={18} aria-hidden="true" />
+      </button>
+    {/if}
   </div>
 </header>
 
@@ -110,7 +115,6 @@
     height: var(--topbar-h);
     min-width: 0;
     padding: 0 10px 0 12px;
-    background: var(--bg);
     flex: none;
   }
 
