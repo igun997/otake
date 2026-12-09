@@ -588,32 +588,18 @@ impl Render for Details {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.window = Some(window.window_handle());
         let palette = cx.palette().clone();
+        // The panel is the card of the right panel: this is its column. Over a narrow window the
+        // card lies over the page, and the close button of the panel sits in the card.
         let narrow = over_page(window);
-        let window_w = window.viewport_size().width;
         let frame = div()
             .id("details")
-            .w(theme::RIGHT_W)
+            .w_full()
             .h_full()
-            .flex_none()
             .flex()
             .flex_col()
             .pt_2()
-            .px(px(4.))
-            .pb(px(24.))
-            .border_l_1()
-            .border_color(palette.border)
-            .bg(palette.bg)
-            // Over a narrow window the panel keeps its width and lies over the page,
-            // with 48 px of the page left in view.
-            .when(narrow, |frame| {
-                frame
-                    .absolute()
-                    .top_0()
-                    .right_0()
-                    .bottom_0()
-                    .max_w(window_w - px(48.))
-                    .shadow(palette.shadow())
-            });
+            .px(px(8.))
+            .pb(px(24.));
         let mut frame = frame.overflow_y_scrollbar();
         // The top bar's toggle is under the panel there, so the panel closes itself.
         if narrow {

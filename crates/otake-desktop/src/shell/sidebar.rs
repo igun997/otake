@@ -8,12 +8,13 @@ use std::rc::Rc;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, uniform_list, ClickEvent, Context, Div, DragMoveEvent, Entity, ExternalPaths,
+    div, px, svg, uniform_list, ClickEvent, Context, Div, DragMoveEvent, Entity, ExternalPaths,
     FontWeight, Hsla, KeyDownEvent, Render, SharedString, Stateful, StyleRefinement, Window,
 };
 
 use crate::actions::*;
 use crate::api::Kind;
+use crate::assets;
 use crate::assets::IconName;
 use crate::paths::{self, TreeRow};
 use crate::theme::{self, ActivePalette as _, Palette};
@@ -81,13 +82,8 @@ fn dispatch(
     move |window, cx| window.dispatch_action(Box::new(action.clone()), cx)
 }
 
-/// The square with the workspace's initial.
-fn tile(name: &str, palette: &Palette) -> Div {
-    let initial: String = name
-        .chars()
-        .find(|c| c.is_alphanumeric())
-        .map(|c| c.to_uppercase().collect())
-        .unwrap_or_else(|| "?".into());
+/// The Otake mark on the accent: the sign of the workspace head.
+fn tile(palette: &Palette) -> Div {
     div()
         .size(px(22.))
         .flex_none()
@@ -95,11 +91,13 @@ fn tile(name: &str, palette: &Palette) -> Div {
         .items_center()
         .justify_center()
         .rounded(theme::RADIUS)
-        .bg(palette.text)
-        .text_color(palette.bg)
-        .text_size(theme::TEXT_SMALL)
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(initial)
+        .bg(palette.accent)
+        .child(
+            svg()
+                .data(assets::MARK)
+                .size(px(14.))
+                .text_color(palette.accent_contrast),
+        )
 }
 
 /// A square button of the sidebar at the web's measures, without a tooltip. The kit's icon
@@ -194,7 +192,7 @@ fn head(
                                 window.dispatch_action(Box::new(SwitchWorkspace), cx);
                             }
                         })
-                        .child(tile(name, palette))
+                        .child(tile(palette))
                         .child(
                             div()
                                 .min_w_0()
@@ -903,7 +901,7 @@ pub(super) fn render(
                     "nav-home",
                     IconName::House,
                     "Home",
-                    on(HOME_KEY),
+                    open.is_empty() || on(HOME_KEY),
                     &palette,
                     move |_, cx| home.update(cx, |workspace, cx| workspace.open_home(cx)),
                 ))

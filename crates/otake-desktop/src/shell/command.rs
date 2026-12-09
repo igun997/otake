@@ -109,11 +109,13 @@ impl Render for Command {
             input.set_placeholder(placeholder, window, cx);
         });
         let view = cx.entity().downgrade();
+        let disabled = !ready || busy || empty;
+        // The primary action is the accent only while it can be pressed: disabled, it is neutral.
         let run = Button::new("command-run")
             .label(if busy { "Running" } else { "Run" })
-            .primary()
             .busy(busy)
-            .disabled(!ready || busy || empty)
+            .disabled(disabled)
+            .when(!disabled, |run| run.primary())
             .on_click(move |window, cx| {
                 view.update(cx, |this, cx| this.run(window, cx)).ok();
             });
@@ -138,7 +140,8 @@ impl Render for Command {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .font_family(theme::FONT_MONO)
+                    // What is typed is mono; the placeholder is the sans of the interface.
+                    .when(!empty, |field| field.font_family(theme::FONT_MONO))
                     .text_size(theme::TEXT_UI)
                     .child(Input::new(&self.input).appearance(false).disabled(!ready)),
             )

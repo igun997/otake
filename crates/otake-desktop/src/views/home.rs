@@ -176,7 +176,9 @@ pub fn band(palette: &Palette) -> Div {
 }
 
 /// A rule over the band, and the figures of a band below it.
-pub fn figures(figures: &[(String, u64)], palette: &Palette) -> Div {
+///
+/// A figure that is not known yet (the briefing has not come in, or failed) shows a dash.
+pub fn figures(figures: &[(String, Option<u64>)], palette: &Palette) -> Div {
     let mut row = div()
         .flex()
         .gap(px(24.))
@@ -196,7 +198,9 @@ pub fn figures(figures: &[(String, u64)], palette: &Palette) -> Div {
                         .text_size(theme::TEXT_FIGURE)
                         .font_weight(FontWeight::SEMIBOLD)
                         .line_height(relative(1.05))
-                        .child(SharedString::from(value.to_string())),
+                        .child(SharedString::from(
+                            value.map_or_else(|| "–".to_owned(), |value| value.to_string()),
+                        )),
                 )
                 .child(
                     div()
@@ -317,32 +321,18 @@ impl Render for HomeView {
             .flex_col()
             .gap(px(24.));
 
-        let Some(briefing) = self.briefing.clone() else {
-            let status = match &self.error {
-                Some(error) => {
-                    ui::notice(error.clone(), ui::Tone::Danger, None, cx).into_any_element()
-                }
-                None => div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .text_color(palette.text_muted)
-                    .child(ui::spinner(px(12.), palette.accent))
-                    .child("Loading…")
-                    .into_any_element(),
-            };
-            return div()
-                .id("home")
-                .size_full()
-                .overflow_y_scroll()
-                .child(column.child(status));
+        // The band always shows; before the briefing comes in, its figures are dashes.
+        let figures_row: Vec<(String, Option<u64>)> = match &self.briefing {
+            Some(briefing) => briefing
+                .figures
+                .iter()
+                .map(|figure| (figure.label.clone(), Some(figure.value)))
+                .collect(),
+            None => FIGURES
+                .iter()
+                .map(|label| ((*label).to_owned(), None))
+                .collect(),
         };
-
-        let figures_row: Vec<(String, u64)> = briefing
-            .figures
-            .iter()
-            .map(|figure| (figure.label.clone(), figure.value))
-            .collect();
         column = column.child(
             band(&palette)
                 .child(
@@ -361,6 +351,28 @@ impl Render for HomeView {
                 )
                 .child(div().mt(px(20.)).child(figures(&figures_row, &palette))),
         );
+
+        if let Some(error) = &self.error {
+            column = column.child(ui::notice(error.clone(), ui::Tone::Danger, None, cx));
+        }
+        let Some(briefing) = self.briefing.clone() else {
+            if self.error.is_none() {
+                column = column.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_color(palette.text_muted)
+                        .child(ui::spinner(px(12.), palette.accent))
+                        .child("Loading…"),
+                );
+            }
+            return div()
+                .id("home")
+                .size_full()
+                .overflow_y_scroll()
+                .child(column);
+        };
 
         if can_write {
             column = column.child(self.quick_actions(&palette));
@@ -396,6 +408,9 @@ impl Render for HomeView {
             .child(column)
     }
 }
+
+/// The three figures of the band, in the order `GET /briefing` gives them.
+const FIGURES: [&str; 3] = ["Action items", "Spellings to check", "Not transcribed"];
 
 impl HomeView {
     /// Three cards: New note, Upload and Today.

@@ -1230,9 +1230,9 @@ fn agent_sections(cx: &App) -> Vec<AnyElement> {
         "applying": true, "error": null, "pinned": false
     }));
     let figures = [
-        ("Action items".to_owned(), 9),
-        ("Spellings to check".to_owned(), 7),
-        ("Not transcribed".to_owned(), 1),
+        ("Action items".to_owned(), Some(9)),
+        ("Spellings to check".to_owned(), Some(7)),
+        ("Not transcribed".to_owned(), Some(1)),
     ];
     let waiting: Vec<Waiting> = serde_json::from_value(serde_json::json!([
         {"title": "7 spellings to check", "path": "Meetings/iet-fwnu.mp4", "act": "review"},
