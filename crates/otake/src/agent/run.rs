@@ -116,32 +116,6 @@ fn plain(error: &str) -> String {
     cut(&format!("The model could not answer: {text}"), ERROR_MAX)
 }
 
-#[cfg(test)]
-mod plain_tests {
-    use super::plain;
-
-    #[test]
-    fn a_refusal_of_the_model_is_told_in_its_own_words() {
-        let error = r#"ProviderResponseError: status 400 Bad Request: {"error": {"message": "This model does not support tool calling."}}"#;
-        assert_eq!(
-            plain(error),
-            "The model refused the request: This model does not support tool calling."
-        );
-    }
-
-    #[test]
-    fn other_failures_lose_the_type_name_only() {
-        assert_eq!(
-            plain("HttpError: connection refused"),
-            "The model could not answer: connection refused"
-        );
-        assert_eq!(
-            plain("MaxTurnsError: (reached max turn limit: 30)"),
-            "The agent did not finish in 30 steps."
-        );
-    }
-}
-
 /// What applying a plan needs.
 pub(crate) struct Apply {
     pub(crate) state: Arc<AppState>,
@@ -200,4 +174,30 @@ async fn perform(job: &Apply, name: String, args: Value) -> Result<(), String> {
         .await
         .map(|_| ())
         .map_err(|e| e.message().to_owned())
+}
+
+#[cfg(test)]
+mod plain_tests {
+    use super::plain;
+
+    #[test]
+    fn a_refusal_of_the_model_is_told_in_its_own_words() {
+        let error = r#"ProviderResponseError: status 400 Bad Request: {"error": {"message": "This model does not support tool calling."}}"#;
+        assert_eq!(
+            plain(error),
+            "The model refused the request: This model does not support tool calling."
+        );
+    }
+
+    #[test]
+    fn other_failures_lose_the_type_name_only() {
+        assert_eq!(
+            plain("HttpError: connection refused"),
+            "The model could not answer: connection refused"
+        );
+        assert_eq!(
+            plain("MaxTurnsError: (reached max turn limit: 30)"),
+            "The agent did not finish in 30 steps."
+        );
+    }
 }

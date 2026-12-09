@@ -362,6 +362,8 @@ converting image formats.
 
 | | |
 |---|---|
+| ![Home](docs/screenshots/23-home.png) Home: the day's figures and a view the agent built, pinned | ![A plan](docs/screenshots/24-agent-plan.png) The agent proposes; nothing changes before Apply |
+| ![A job](docs/screenshots/25-job.png) A recording being worked on, stage by stage | ![Phone](docs/screenshots/26-phone.png) On a phone: home, the agent, files, a folder's page |
 | ![Workspace picker](docs/screenshots/01-workspace-picker.png) First start: create, open or clone a workspace | ![First-run setup](docs/screenshots/02-setup-requirements.png) First-run setup: what is installed, what is missing |
 | ![Editor](docs/screenshots/04-editor-autocomplete.png) Editing with `[[` completion | ![Diagrams](docs/screenshots/05-diagrams.png) Tables and Mermaid diagrams |
 | ![Graph](docs/screenshots/06-graph.png) Graph of notes | ![Search](docs/screenshots/07-search.png) Search by meaning |

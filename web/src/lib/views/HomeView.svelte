@@ -151,7 +151,7 @@
         <h2 id="home-since">{data.recent ? 'Since yesterday' : 'Latest changes'}</h2>
         <div class="card"><ActivityList items={data.since} /></div>
       </section>
-    {:else if data && workspace.entries.length === 0}
+    {:else if data && data.waiting.length === 0}
       <section class="card first">
         <p>Nothing here yet.</p>
         <p class="muted">Write a note or upload a file, and this page starts to fill.</p>
@@ -258,6 +258,7 @@
     align-items: flex-start;
     gap: 10px;
     width: 100%;
+    height: 100%;
     min-height: 76px;
     padding: 12px;
     border: 1px solid transparent;

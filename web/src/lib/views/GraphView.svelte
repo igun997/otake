@@ -28,7 +28,7 @@
   type GLink = SimulationLinkDatum<GNode> & { embed: boolean };
 
   /** How much of a remembered fact its label shows. */
-  const FACT_LABEL = 48;
+  const FACT_LABEL = 32;
 
   const MIN_ZOOM = 0.2;
   const MAX_ZOOM = 4;
