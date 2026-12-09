@@ -66,9 +66,10 @@ name, a company, a product, a system or a technical term, each with the spelling
 only when you are sure what was meant: it is spelled in the list above, it is a known product or company, or \
 the transcript itself spells it right elsewhere. Leave ordinary words, grammar and style alone, and do not \
 translate.\n\
-2. \"noise\": the sentences that are made up: they make no sense where they stand and have nothing to do \
-with what is being talked about. Copy each exactly as it is written, one sentence per entry. A sentence that \
-is clumsy, cut short or off the subject but could have been said stays. When in doubt, leave it out.\n\n\
+2. \"noise\": the sentences speech recognition made up from murmur: a string of words that does not make a \
+meaningful statement, or that says something absurd for this meeting. Nobody talks like that. Copy each \
+exactly as it is written, one sentence per entry. Keep sentences that are only clumsy, informal or cut \
+short.\n\n\
 Answer with one JSON object and nothing else, like \
 {{\"spellings\": [{{\"heard\": \"epicore\", \"meant\": \"Epicor\"}}], \"noise\": [\"Panak Yesus.\"]}}; \
 both lists may be empty.\n\nTranscript:\n{excerpt}"
