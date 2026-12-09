@@ -27,10 +27,13 @@ use crate::{Error, Result};
 
 /// Frames on one sheet: three rows of three.
 const PER_SHEET: usize = 9;
-/// Frames are at least this far apart, and further in a long recording, so
-/// that it is never read in more than about `MAX_FRAMES` frames.
+/// Frames are at least this far apart, and further in a recording of more
+/// than an hour and a half, so that it is never read in more than about
+/// `MAX_FRAMES` frames. Meeting apps write a key frame every four seconds:
+/// a wider spacing than that would skip every other one, and with it the
+/// speakers of short turns.
 const MIN_SPACING_SECS: f64 = 2.0;
-const MAX_FRAMES: f64 = 1200.0;
+const MAX_FRAMES: f64 = 2700.0;
 const PARALLEL_SHEETS: usize = 4;
 /// A tile changes about this long after its speaker started: the app waits to
 /// be sure, and a change shows at the next key frame only.
