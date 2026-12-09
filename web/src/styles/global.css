@@ -387,9 +387,17 @@ button:disabled {
     padding: 0 16px;
   }
 
+  /* Drawn at 36 px, hit at 44, like the icon buttons below. */
   .btn-sm {
+    position: relative;
     height: 36px;
     padding: 0 12px;
+  }
+
+  .btn-sm::after {
+    content: '';
+    position: absolute;
+    inset: -4px 0;
   }
 
   /* Drawn at 36 px, hit at 44: the area reaches past the edge. */
