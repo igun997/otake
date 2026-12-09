@@ -201,4 +201,27 @@
       transform: translateX(120%);
     }
   }
+
+  /* A phone: the action (install, model choice) drops under the text and takes the row's width, so
+     the model's name is not cut short. */
+  @media (max-width: 767px) {
+    .req {
+      flex-wrap: wrap;
+    }
+
+    .req-main {
+      flex-basis: 100%;
+    }
+
+    .req-action {
+      flex: 1 1 100%;
+      justify-content: flex-start;
+      max-width: none;
+    }
+
+    .req-action .select {
+      flex: 1 1 100%;
+      max-width: none;
+    }
+  }
 </style>

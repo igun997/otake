@@ -1,11 +1,37 @@
 <script lang="ts">
   import { X } from '@lucide/svelte';
   import { toasts } from '../stores/toasts.svelte';
+
+  // A manual popover in the top layer, so an open dialog's backdrop does not hide the toasts. Not while a
+  // modal dialog is open: it makes the page inert, so a toast there could not be read or dismissed. Such
+  // toasts show when the dialog closes; each change to the list or to a dialog moves the box to the top.
+  let box = $state<HTMLElement>();
+
+  function showFor(count: number): void {
+    const el = box;
+    if (!el) return;
+    if (el.matches(':popover-open')) el.hidePopover();
+    if (count > 0 && !document.querySelector('dialog:modal')) el.showPopover();
+  }
+
+  // The live region is always in the page: the box below is hidden while it is not shown.
+  const latest = $derived(toasts.items.at(-1));
+
+  $effect(() => {
+    showFor(toasts.items.length);
+  });
+
+  $effect(() => {
+    const observer = new MutationObserver(() => showFor(toasts.items.length));
+    observer.observe(document.body, { attributes: true, attributeFilter: ['open'], subtree: true });
+    return () => observer.disconnect();
+  });
 </script>
 
-<div class="toasts" aria-live="polite">
+<p class="sr-only" aria-live={latest?.kind === 'error' ? 'assertive' : 'polite'}>{latest?.message ?? ''}</p>
+<div class="toasts" popover="manual" bind:this={box}>
   {#each toasts.items as toast (toast.id)}
-    <div class="toast" role={toast.kind === 'error' ? 'alert' : 'status'}>
+    <div class="toast">
       <span class="dot dot-{toast.kind}" aria-hidden="true"></span>
       <span class="toast-text">{toast.message}</span>
       <button class="dismiss" aria-label="Dismiss" onclick={() => toasts.dismiss(toast.id)}>
@@ -18,8 +44,15 @@
 <style>
   .toasts {
     position: fixed;
+    inset: auto;
+    margin: 0;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    color: inherit;
+    overflow: visible;
     left: 50%;
-    bottom: 16px;
+    bottom: calc(16px + env(safe-area-inset-bottom));
     transform: translateX(-50%);
     z-index: 1000;
     display: flex;
@@ -29,6 +62,10 @@
     width: max-content;
     max-width: min(560px, calc(100vw - 32px));
     pointer-events: none;
+  }
+
+  .toasts:not(:popover-open) {
+    display: none;
   }
 
   .toast {
@@ -84,5 +121,29 @@
   .dismiss:hover {
     opacity: 1;
     background: var(--bg-hover);
+  }
+
+  /* A phone: the toasts stand over the upload tray when it is open, which the tray reports in
+     --upload-tray-h, and keep to the window's width. */
+  @media (max-width: 767px) {
+    .toasts {
+      bottom: calc(16px + env(safe-area-inset-bottom) + var(--upload-tray-h, 0px));
+      max-width: calc(100dvw - 32px);
+    }
+  }
+
+  /* A finger needs a 44 px target: the icon keeps its size and the area reaches past its edge. */
+  @media (pointer: coarse) {
+    .dismiss {
+      position: relative;
+      width: 36px;
+      height: 36px;
+    }
+
+    .dismiss::after {
+      content: '';
+      position: absolute;
+      inset: -4px;
+    }
   }
 </style>

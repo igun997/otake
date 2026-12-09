@@ -138,7 +138,7 @@
   .switcher {
     inset: auto;
     margin: 0;
-    max-height: calc(100vh - 56px);
+    max-height: calc(100dvh - 56px);
   }
 
   .switcher:popover-open {
@@ -308,5 +308,30 @@
 
   .action:hover {
     background: var(--bg-hover);
+  }
+
+  /* A screen without hover (a phone, a tablet): the row's actions are not hidden until a pointer
+     reaches them, and each target is a finger high. */
+  @media (hover: none) {
+    .row-actions {
+      opacity: 1;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .pick {
+      min-height: var(--target-size);
+    }
+
+    .row-actions .btn-sm,
+    .action {
+      height: var(--target-size);
+    }
+  }
+
+  @media (max-width: 767px) {
+    .switcher {
+      max-width: calc(100dvw - 16px);
+    }
   }
 </style>

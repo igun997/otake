@@ -356,3 +356,72 @@
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* A phone: a setting's control takes the row under its text, key and value pairs stack, and the
+   rows of a list wrap their parts. The dialogs and the setup view share these rules. */
+@media (max-width: 767px) {
+  .setting-control {
+    flex: 1 1 100%;
+  }
+
+  .kv {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .kv dt {
+    margin-top: 8px;
+    font-size: 12px;
+  }
+
+  .rows > * {
+    flex-wrap: wrap;
+  }
+}
+
+/* A touch screen: the switch and the segments are drawn small, but their hit areas are 44 px. The
+   switch's pill is painted by its own box, so the native checkbox can cover the whole 44 px square. */
+@media (pointer: coarse) {
+  .switch {
+    width: var(--target-size);
+    height: var(--target-size);
+  }
+
+  .switch input {
+    background: transparent;
+  }
+
+  .switch input::before {
+    top: 15px;
+    left: 9px;
+  }
+
+  .switch::before {
+    content: '';
+    position: absolute;
+    top: 13px;
+    left: 7px;
+    width: 30px;
+    height: 18px;
+    border-radius: 999px;
+    background: var(--switch-off);
+    pointer-events: none;
+    transition: background var(--transition);
+  }
+
+  .switch:has(input:checked)::before {
+    background: var(--accent);
+  }
+
+  .switch:has(input:focus-visible)::before {
+    box-shadow: var(--focus-ring);
+  }
+
+  .switch:has(input:disabled)::before {
+    opacity: 0.5;
+  }
+
+  .segment {
+    height: var(--target-size);
+  }
+}

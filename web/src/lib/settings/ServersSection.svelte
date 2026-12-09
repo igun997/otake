@@ -196,4 +196,13 @@
     box-shadow: var(--focus-ring);
     outline: none;
   }
+
+  /* A touch screen: the sign-in switches are 44 px tall, not a line of text. */
+  @media (pointer: coarse) {
+    .link-btn {
+      display: inline-flex;
+      align-items: center;
+      min-height: var(--target-size);
+    }
+  }
 </style>

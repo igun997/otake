@@ -277,7 +277,7 @@
     flex-direction: column;
     gap: 8px;
     min-height: 0;
-    max-height: 52vh;
+    max-height: 52dvh;
     overflow: auto;
     padding: 4px;
   }
@@ -379,5 +379,45 @@
     border-top: 1px solid var(--border);
     font-size: 12px;
     color: var(--text-muted);
+  }
+
+  /* A touch screen: the close button sits over the input's row, so the query stops short of it; the
+     hits and the mode select are a finger high; and the keys the hints name are not pressed there. */
+  @media (pointer: coarse) {
+    .input-row {
+      padding-right: 56px;
+    }
+
+    .hit {
+      min-height: var(--target-size);
+    }
+
+    .mode .select {
+      height: var(--target-size);
+    }
+
+    .hints {
+      display: none;
+    }
+  }
+
+  /* A phone: the mode choice drops under the query, so the query keeps its width. */
+  @media (max-width: 767px) {
+    .input-row {
+      flex-wrap: wrap;
+      height: auto;
+      min-height: 48px;
+      padding-bottom: 8px;
+    }
+
+    .query {
+      flex: 1 1 0;
+      height: 48px;
+    }
+
+    .mode {
+      order: 1;
+      flex: 1 0 100%;
+    }
   }
 </style>

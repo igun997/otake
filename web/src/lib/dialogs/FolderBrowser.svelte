@@ -234,4 +234,22 @@
     font-size: 12px;
     color: var(--text-muted);
   }
+
+  /* A touch screen: a folder row and a breadcrumb are a finger high. A phone: the footer's path and
+     buttons stack when they do not fit one line. */
+  @media (pointer: coarse) {
+    .dir {
+      height: var(--target-size);
+    }
+
+    .crumb {
+      min-height: var(--target-size);
+    }
+  }
+
+  @media (max-width: 767px) {
+    .foot {
+      flex-wrap: wrap;
+    }
+  }
 </style>
