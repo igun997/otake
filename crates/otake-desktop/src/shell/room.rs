@@ -15,6 +15,7 @@ use gpui_kit::{
 use crate::agent::{Agent, AgentChanged};
 use crate::api::Run;
 use crate::assets;
+use crate::assets::IconName;
 use crate::dialogs;
 use crate::theme::{self, ActivePalette as _};
 use crate::ui::agent::{self as parts, Arrivals, Handlers};
@@ -33,7 +34,8 @@ pub struct Room {
     /// Whether the first answer of the agent came in.
     opened: bool,
     scroll: ScrollHandle,
-    /// How many runs the thread last showed, so that it scrolls to a new one.
+    /// How far the thread has got when it was last drawn: its runs, steps and answers, so that
+    /// it follows what arrives.
     shown: usize,
     _following: Subscription,
 }
@@ -141,6 +143,20 @@ impl Room {
             })
             .collect();
         ui::Select::new("room-scope", label, options).into_any_element()
+    }
+
+    /// The button that opens what the agent remembers.
+    fn memory_button(&self, cx: &App) -> AnyElement {
+        let workspace = self.workspace.clone();
+        ui::icon_button(
+            "room-memory",
+            IconName::Brain,
+            "What the agent remembers",
+            px(32.),
+            cx,
+        )
+        .on_click(move |_, window, cx| dialogs::memory::open(&workspace, window, cx))
+        .into_any_element()
     }
 
     /// The thread: each run as its request, its steps and its card, then a failed run's retry.
@@ -256,9 +272,24 @@ impl Room {
 impl Render for Room {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette().clone();
-        let count = self.agent.read(cx).runs().len();
-        let grew = count != self.shown;
-        self.shown = count;
+        let progress: usize = self
+            .agent
+            .read(cx)
+            .runs()
+            .iter()
+            .map(|run| {
+                run.steps.len()
+                    + usize::from(run.state != "running")
+                    + run
+                        .plan
+                        .iter()
+                        .filter(|item| item.state != "proposed")
+                        .count()
+            })
+            .sum::<usize>()
+            + self.agent.read(cx).runs().len();
+        let grew = progress != self.shown;
+        self.shown = progress;
         let head = div()
             .h(theme::TOPBAR_H)
             .flex_none()
@@ -284,14 +315,15 @@ impl Render for Room {
             )
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_none()
+                    .whitespace_nowrap()
                     .text_size(theme::TEXT_UI)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.text)
                     .child("Agent"),
             )
-            .child(self.scope(cx));
+            .child(div().flex_1().min_w_0().child(self.scope(cx)))
+            .child(self.memory_button(cx));
         let thread = div()
             .id("room-thread")
             .flex_1()

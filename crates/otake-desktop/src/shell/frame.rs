@@ -9,8 +9,9 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::Focusable as _;
 use gpui_kit::{
-    div, px, AnyView, App, Bounds, Context, Div, Entity, FocusHandle, KeyDownEvent, Pixels, Point,
-    ScrollStrategy, Stateful, Subscription, UniformListScrollHandle, Window,
+    div, px, AnyElement, AnyView, App, Bounds, Context, Div, Entity, FocusHandle, KeyDownEvent,
+    Pixels, Point, ScrollStrategy, Stateful, Subscription, UniformListScrollHandle, WeakEntity,
+    Window,
 };
 
 use crate::actions::*;
@@ -563,7 +564,7 @@ impl Render for Frame {
             })
             .child(center)
             .when(details_open, |frame| {
-                frame.child(self.right_panel(narrow, &palette, cx))
+                frame.child(self.right_panel(narrow, window, &palette, cx))
             })
     }
 }
@@ -575,6 +576,7 @@ impl Frame {
     fn right_panel(
         &self,
         narrow: bool,
+        window: &Window,
         palette: &Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -598,43 +600,60 @@ impl Frame {
             PanelMode::Agent => self.room.clone().into_any_element(),
             PanelMode::Details => self.details.clone().into_any_element(),
         };
+        // The panel is a raised card on the page, with 8 px of page around it. Over a narrow
+        // window the details panel keeps 48 px of the page in view, as it did before.
+        let width = if narrow && mode == PanelMode::Details {
+            window.viewport_size().width - px(48.)
+        } else {
+            theme::RIGHT_W
+        };
         div()
             .id("right-panel")
-            .w(theme::RIGHT_W)
+            .w(width)
             .h_full()
             .flex_none()
-            .flex()
-            .flex_col()
-            .bg(palette.bg)
-            .border_l_1()
-            .border_color(palette.border)
+            .p(px(8.))
             .when(narrow, |panel| {
-                panel
-                    .absolute()
-                    .top_0()
-                    .right_0()
-                    .bottom_0()
+                panel.absolute().top_0().right_0().bottom_0()
+            })
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .rounded(theme::RADIUS_LG)
+                    .bg(palette.bg_elev)
                     .shadow(palette.shadow())
-            })
-            .when(file_open, |panel| {
-                panel.child(
-                    div().flex_none().px(px(16.)).pt(px(8.)).pb(px(4.)).child(
-                        Segmented::new("panel-mode", vec!["Agent".into(), "Details".into()], index)
-                            .on_change(move |index, _, cx| {
-                                let mode = if index == 0 {
-                                    PanelMode::Agent
-                                } else {
-                                    PanelMode::Details
-                                };
-                                view.update(cx, |this, cx| {
-                                    this.mode = mode;
-                                    cx.notify();
-                                })
-                                .ok();
-                            }),
-                    ),
-                )
-            })
-            .child(div().flex_1().min_h_0().child(body))
+                    .child(panel_column(file_open, index, view, body)),
+            )
     }
+}
+
+/// The column of the panel: the segmented control while a file is open, then the body.
+fn panel_column(file_open: bool, index: usize, view: WeakEntity<Frame>, body: AnyElement) -> Div {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .when(file_open, |panel| {
+            panel.child(
+                div().flex_none().px(px(16.)).pt(px(8.)).pb(px(4.)).child(
+                    Segmented::new("panel-mode", vec!["Agent".into(), "Details".into()], index)
+                        .on_change(move |index, _, cx| {
+                            let mode = if index == 0 {
+                                PanelMode::Agent
+                            } else {
+                                PanelMode::Details
+                            };
+                            view.update(cx, |this, cx| {
+                                this.mode = mode;
+                                cx.notify();
+                            })
+                            .ok();
+                        }),
+                ),
+            )
+        })
+        .child(div().flex_1().min_h_0().child(body))
 }

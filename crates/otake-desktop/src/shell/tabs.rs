@@ -153,6 +153,13 @@ pub(super) fn render(
                 .id(SharedString::from(group.clone()))
                 .group(group)
                 .h(theme::ROW_H)
+                // The open tab is told by a rule under it, as well as by its colour.
+                .border_b_2()
+                .border_color(if active {
+                    palette.accent
+                } else {
+                    palette.accent.opacity(0.)
+                })
                 .min_w(px(120.))
                 .max_w(px(200.))
                 .flex_basis(px(200.))
@@ -160,7 +167,7 @@ pub(super) fn render(
                 .items_center()
                 .rounded_t(px(8.))
                 .text_size(theme::TEXT_UI)
-                .when(active, |tab| tab.bg(palette.bg).text_color(palette.text))
+                .when(active, |tab| tab.text_color(palette.accent_text))
                 .when(!active, |tab| {
                     tab.text_color(palette.text_muted)
                         .hover(move |style| style.bg(hover))

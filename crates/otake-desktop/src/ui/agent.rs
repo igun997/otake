@@ -236,16 +236,34 @@ fn block_title(text: &str, palette: &Palette) -> Div {
 /// A table: a header in content-secondary, rows with a hairline between them, no cell boxes.
 fn table_block(title: &str, columns: &[String], rows: &[Vec<String>], palette: &Palette) -> Div {
     let width = columns.len().max(1);
+    // Each column takes the room its longest text asks for, so that a short column (a number, a
+    // date) keeps its line and a long one wraps at its words.
+    let hints: Vec<gpui_kit::Pixels> = (0..width)
+        .map(|index| {
+            let longest = rows
+                .iter()
+                .take(30)
+                .map(|row| row.get(index).map_or(0, |cell| cell.chars().count()))
+                .chain(std::iter::once(
+                    columns.get(index).map_or(0, |name| name.chars().count()),
+                ))
+                .max()
+                .unwrap_or(0);
+            px((longest.clamp(4, 40) as f32 * 7.5).max(44.))
+        })
+        .collect();
     let mut head = div()
         .flex()
         .gap(px(16.))
         .pb(px(6.))
         .border_b_1()
         .border_color(palette.border);
-    for column in columns {
+    for (index, column) in columns.iter().enumerate() {
         head = head.child(
             div()
-                .flex_1()
+                .flex_grow(1.)
+                .flex_shrink(1.)
+                .flex_basis(hints[index])
                 .min_w_0()
                 .text_size(theme::TEXT_SMALL)
                 .font_weight(FontWeight::MEDIUM)
@@ -264,9 +282,16 @@ fn table_block(title: &str, columns: &[String], rows: &[Vec<String>], palette: &
             .text_size(theme::TEXT_UI)
             .text_color(palette.text);
         for index in 0..width {
-            line = line.child(div().flex_1().min_w_0().child(SharedString::from(
-                row.get(index).cloned().unwrap_or_default(),
-            )));
+            line = line.child(
+                div()
+                    .flex_grow(1.)
+                    .flex_shrink(1.)
+                    .flex_basis(hints[index])
+                    .min_w_0()
+                    .child(SharedString::from(
+                        row.get(index).cloned().unwrap_or_default(),
+                    )),
+            );
         }
         body = body.child(line);
     }
@@ -463,6 +488,9 @@ fn plan_row(
         .child(
             div()
                 .min_w_0()
+                .flex()
+                .flex_wrap()
+                .gap(px(4.))
                 .text_size(theme::TEXT_UI)
                 .text_color(palette.text)
                 .child(
@@ -470,7 +498,7 @@ fn plan_row(
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(SharedString::from(item.verb.clone())),
                 )
-                .child(SharedString::from(format!(" {}", item.what))),
+                .child(SharedString::from(item.what.clone())),
         );
     if let Some(to) = item.to.as_ref().filter(|to| !to.is_empty()) {
         text = text.child(
@@ -555,7 +583,12 @@ pub fn steps(run: &Run, arrivals: &Arrivals, palette: &Palette) -> Div {
                     .justify_center()
                     .child(mark),
             )
-            .child(SharedString::from(step.clone()));
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(SharedString::from(step.clone())),
+            );
         column = column.child(arriving(
             line,
             format!("step:{}:{index}", run.id),

@@ -52,7 +52,8 @@ impl RenderOnce for Switch {
         let p = cx.palette().clone();
         let (checked, disabled) = (self.checked, self.disabled);
         let focus = focus_handle_for(self.id.clone(), window, cx).tab_stop(!disabled);
-        let halo = (focus.is_focused(window) && !disabled).then(|| super::focus_halo(px(20.), &p));
+        let halo = (super::focus_visible(&focus, window) && !disabled)
+            .then(|| super::focus_halo(px(20.), &p));
         let track = if checked { p.accent } else { p.switch_off };
         let edge = focus_border(&p);
         let thumb_left = if checked { px(14.) } else { px(2.) };
@@ -147,7 +148,8 @@ impl RenderOnce for Checkbox {
             focus_handle_for(ElementId::from(name.clone()), window, cx).tab_stop(!self.disabled);
         let (checked, disabled) = (self.checked, self.disabled);
         let edge = focus_border(&p);
-        let halo = (focus.is_focused(window) && !disabled).then(|| super::focus_halo(px(5.), &p));
+        let halo = (super::focus_visible(&focus, window) && !disabled)
+            .then(|| super::focus_halo(px(5.), &p));
         let box_el = div()
             .flex()
             .flex_none()
@@ -244,7 +246,7 @@ impl RenderOnce for Segmented {
         let focus: FocusHandle =
             focus_handle_for(ElementId::from(name.clone()), window, cx).tab_stop(!self.disabled);
         let edge = focus_border(&p);
-        let halo = (focus.is_focused(window) && !self.disabled)
+        let halo = (super::focus_visible(&focus, window) && !self.disabled)
             .then(|| super::focus_halo(theme::RADIUS, &p));
         let count = self.options.len();
         let selected = self.selected;

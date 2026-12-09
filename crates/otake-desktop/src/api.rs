@@ -540,6 +540,18 @@ pub struct GraphMemory {
     pub related: Vec<String>,
 }
 
+/// A fact the agent keeps about the workspace, with the notes it rests on.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Memory {
+    pub id: String,
+    pub fact: String,
+    pub sources: Vec<String>,
+    /// The ids of the memories this one is linked to, either way.
+    #[serde(default)]
+    pub related: Vec<String>,
+    pub time: i64,
+}
+
 // ----- the agent, the briefing and a folder's page -----------------------------
 
 /// One part of what the agent hands back. The same parts everywhere: text, figures, bars,
@@ -1787,6 +1799,21 @@ impl Api {
         self.put(
             Self::of(ws, &format!("/agent/runs/{run}/pin")),
             json!({"pinned": pinned}),
+        )
+    }
+
+    /// The agent's memories of the workspace, newest first.
+    pub fn memories(&self, ws: &str) -> Call<Vec<Memory>> {
+        self.get(Self::of(ws, "/agent/memory"))
+    }
+
+    /// Forgets one memory of the agent.
+    pub fn forget_memory(&self, ws: &str, memory: &str) -> Call<()> {
+        self.call(
+            Method::DELETE,
+            Self::of(ws, &format!("/agent/memory/{memory}")),
+            Vec::new(),
+            Body::None,
         )
     }
 

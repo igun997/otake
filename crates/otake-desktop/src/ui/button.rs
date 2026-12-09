@@ -27,7 +27,7 @@ pub enum ButtonVariant {
     Ghost,
 }
 
-/// `Medium` is 32 px high, `Small` 28 px.
+/// `Medium` and `Small` are both 36 px high, for a mouse; `Small` has less padding.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonSize {
     #[default]
@@ -187,7 +187,19 @@ impl RenderOnce for Button {
         let palette = cx.palette().clone();
         let small = self.size == ButtonSize::Small;
         let disabled = self.disabled;
-        let c = colors(self.variant, &palette);
+        // A disabled primary button is neutral, not a faded accent: nothing is pressed here.
+        let neutral = disabled && self.variant == ButtonVariant::Primary;
+        let c = if neutral {
+            Colors {
+                text: palette.text_faint,
+                bg: palette.bg_input,
+                border: palette.border,
+                hover: palette.bg_input,
+                pressed: palette.bg_input,
+            }
+        } else {
+            colors(self.variant, &palette)
+        };
         // `track_focus` takes the handle as it is, so the stop is set on the handle itself.
         let focus = match self.focus {
             Some(handle) => handle,
@@ -213,7 +225,7 @@ impl RenderOnce for Button {
             .items_center()
             .justify_center()
             .gap(px(6.))
-            .h(if small { px(28.) } else { px(32.) })
+            .h(px(36.))
             .px(if small { px(8.) } else { px(12.) })
             .rounded(theme::RADIUS)
             .border_1()
@@ -226,7 +238,9 @@ impl RenderOnce for Button {
             .focus_visible(move |style| style.border_color(focus_edge));
 
         if disabled {
-            button = button.opacity(0.5);
+            if !neutral {
+                button = button.opacity(0.5);
+            }
         } else {
             button = button
                 .cursor_pointer()
