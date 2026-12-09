@@ -163,6 +163,19 @@
     flex: 1;
   }
 
+  /* A phone held sideways: too short to give the file list a scroller of its own under the
+     rows above it, so the whole panel scrolls as one. */
+  @media (max-height: 540px) {
+    :global(.drawer-sheet) .sidebar {
+      overflow-y: auto;
+    }
+
+    :global(.drawer-sheet) .foot {
+      margin-top: auto;
+      padding-top: 4px;
+    }
+  }
+
   .nav {
     display: flex;
     flex-direction: column;

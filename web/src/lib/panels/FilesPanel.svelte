@@ -506,4 +506,16 @@
       font-size: 16px;
     }
   }
+
+  /* A phone held sideways (see LeftSidebar): the list takes its full height and the panel scrolls. */
+  @media (max-height: 540px) {
+    :global(.drawer-sheet) .files {
+      flex: none;
+    }
+
+    :global(.drawer-sheet) .tree {
+      flex: none;
+      overflow: visible;
+    }
+  }
 </style>
