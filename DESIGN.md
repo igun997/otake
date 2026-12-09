@@ -1,0 +1,171 @@
+---
+name: Otake
+description: One look for the web UI (web/) and the native app (crates/otake-desktop).
+colors:
+  # Primitives. One hue (185, the teal of the mark) for the accent and for the neutrals.
+  teal:
+    50: oklch(0.975 0.012 185)
+    100: oklch(0.94 0.03 185)
+    200: oklch(0.885 0.055 185)
+    300: oklch(0.8 0.085 185)
+    400: oklch(0.715 0.1 185)
+    500: oklch(0.63 0.098 185) # the mark, #3a9c92
+    600: oklch(0.535 0.088 185)
+    700: oklch(0.455 0.075 185)
+    800: oklch(0.37 0.06 185)
+    900: oklch(0.29 0.045 185)
+    950: oklch(0.215 0.03 185)
+  neutral:
+    0: oklch(0.995 0.002 185)
+    50: oklch(0.975 0.004 185)
+    100: oklch(0.955 0.005 185)
+    200: oklch(0.915 0.006 185)
+    300: oklch(0.86 0.008 185)
+    400: oklch(0.7 0.01 185)
+    500: oklch(0.53 0.012 185)
+    600: oklch(0.46 0.013 185)
+    800: oklch(0.28 0.012 185)
+    900: oklch(0.215 0.011 185)
+    950: oklch(0.165 0.01 185)
+  mark-ink: oklch(0.205 0.02 190) # the ink of the mark, #0c1a19
+roles:
+  light:
+    surface-page: neutral.50
+    surface-raised: neutral.0
+    surface-sunken: neutral.100
+    content-primary: neutral.900
+    content-secondary: neutral.600
+    content-tertiary: neutral.500
+    border: rgb(0 0 0 / 0.08)
+    border-strong: rgb(0 0 0 / 0.16)
+    accent: teal.500
+    on-accent: mark-ink
+    accent-hover: teal.400
+    accent-text: teal.700
+    accent-tint: teal.50
+    accent-tint-strong: teal.100
+    band: teal.900
+    on-band: oklch(0.97 0.012 185)
+    on-band-muted: oklch(0.82 0.045 185)
+    danger: oklch(0.52 0.19 27)
+    warn: oklch(0.47 0.09 75)
+    warn-tint: oklch(0.955 0.035 85)
+  dark:
+    surface-page: neutral.950
+    surface-raised: neutral.900
+    surface-sunken: oklch(0.135 0.009 185)
+    content-primary: neutral.100
+    content-secondary: oklch(0.74 0.01 185)
+    content-tertiary: oklch(0.64 0.011 185)
+    border: rgb(255 255 255 / 0.09)
+    border-strong: rgb(255 255 255 / 0.16)
+    accent: teal.500
+    on-accent: mark-ink
+    accent-hover: teal.400
+    accent-text: oklch(0.7 0.1 185)
+    accent-tint: oklch(0.26 0.04 185)
+    accent-tint-strong: oklch(0.31 0.05 185)
+    band: teal.900
+    on-band: oklch(0.97 0.012 185)
+    on-band-muted: oklch(0.82 0.045 185)
+    danger: oklch(0.72 0.15 27)
+    warn: oklch(0.78 0.12 80)
+    warn-tint: oklch(0.3 0.05 80)
+typography:
+  sans: Inter (400, 500, 600)
+  mono: JetBrains Mono (400)
+  sizes: { caption: 12px, small: 13px, body: 15px, title: 22px, figure: 40px }
+rounded: { control: 10px, card: 16px, pill: 999px }
+elevation:
+  raised-light: 0 0 0 1px rgb(0 0 0 / 0.05), 0 1px 2px rgb(0 0 0 / 0.04), 0 4px 10px -4px rgb(0 0 0 / 0.06)
+  raised-dark: 0 0 0 1px rgb(255 255 255 / 0.09)
+motion:
+  ease: cubic-bezier(0.32, 0.72, 0, 1)
+  press: scale 0.97, 150ms ease-out
+  arrive: opacity 0 and 8px up, 220ms, 40ms apart, at most 400ms in all
+  sheet: 250ms in, 180ms out
+---
+
+# Otake design
+
+One system for both apps. The web UI writes these roles as CSS custom properties in
+`web/src/styles/theme.css`; the native app as `Palette` fields in
+`crates/otake-desktop/src/theme.rs`. Components use roles, never primitives, and dark mode is
+the same roles with other values, never a per-component override.
+
+## The direction
+
+Rooms+ — decided from `web/proto/revamp` (branch `proto-revamp`), mixed from Console and Briefing
+
+- Base: Rooms. Files come first; the agent is a room of its own (the middle button of the bar on
+  a phone, a panel beside the page on a wide window). Soft cards on tinted paper.
+- Adopted from Briefing: home. A band on the deepest teal with the day's figures in large
+  numerals, then what waits for a person, the views the agent built, and what changed since
+  yesterday.
+- Adopted from Console: the command line. One field at the foot of the page on every screen
+  (above the bar of places on a phone): a prompt, mono text, a Run button. What it starts shows
+  in the agent's room, which opens.
+- Left behind from Rooms: the greeting with an "ask" card on home (the command line is that),
+  the folder list on home (Files has it), the agent's button raised out of the bar (it would sit
+  on the command line).
+- Left behind from Console: flat lists without cards, mono capitals for labels, runs as a sheet
+  over the page.
+- Left behind from Briefing: the conversation as the home page, the dark bar of places.
+- Left behind from the reference picture: a Tasks tab (Otake has no tasks), sparkle and emoji,
+  a picture behind the greeting, a microphone in the field.
+
+## Color
+
+- **accent** is the mark's teal and **on-accent** its ink: a primary button is ink on teal, as
+  the mark is. White on this teal is 3.3:1 and is never used.
+- **accent-text**: links, the open tab, a status in words. Not for paragraphs.
+- **accent-tint**: behind an icon that stands for a folder or the agent; **accent-tint-strong**
+  behind a short status such as "In progress".
+- **band**: only the band of home and of a folder's page. Text on it is **on-band**, labels
+  **on-band-muted**.
+- **content-secondary** for lines under a title and for labels; **content-tertiary** only for
+  placeholders and one-line metadata.
+- Success is said with a check mark in ink, not with green: the accent is already a green.
+- The focus ring is 2px of content-primary, 2px off the control. Never the accent.
+
+## Surfaces
+
+- A page is **surface-page**; what is raised off it (a card, a panel, a menu) is
+  **surface-raised** with the raised elevation. One depth cue per surface: a card has the
+  shadow, not also a border.
+- Separators inside a card are a 1px **border**. A nested radius is the outer radius less the
+  padding.
+- Dark mode drops the shadow stack to one ring.
+
+## Type
+
+- One sans and one mono. Mono is for what is typed to the agent, for paths and for ids.
+- **figure** (40px, 600, tracking -0.03em, tabular) is only for the numbers on a band and the
+  count of a card. Titles are 22px/600 with -0.01em; body is 15px/1.5.
+- Headings balance their lines; paragraphs are at most 65 characters wide.
+- Numbers that change or stand in a column are tabular.
+
+## Controls
+
+- One primary button in a view. Others are plain (surface-raised with the raised elevation)
+  or text in accent-text.
+- A control is at least 44px high for a finger; a mouse may get 36px. An icon button has a name.
+- A text field is 16px on a touch screen, so the page does not zoom.
+- The selected tab or place is told by colour and a rule, never by a heavier weight.
+
+## Motion
+
+- Movement is `transform` and `opacity` only, on the curve and times above; under reduced
+  motion things fade in place.
+- What was on the screen when it opened does not move. A result that comes in arrives in parts,
+  one after the other.
+- A job on a file (video, audio, image, PDF) shows one bar for the whole job and its stages
+  under it: done stages get a check, the running one a spinner.
+- Pressing a button scales it to 0.97. Keyboard actions and switching places do not animate.
+
+## The agent
+
+- What the agent hands back is drawn from data, with the same parts everywhere: text, figures,
+  bars, a table, sources. A view can be pinned to home.
+- The agent changes a workspace only through a plan: every change is a line a person can
+  untick, nothing happens before Apply, and what is removed goes to the trash.
