@@ -805,6 +805,28 @@ impl Server {
         Ok(())
     }
 
+    /// `POST spelling?path=` on the server: corrects a transcript there.
+    pub async fn correct_transcript(
+        &self,
+        workspace: &str,
+        path: &str,
+        replace: &[crate::spelling::Correction],
+        dismiss: &[String],
+        remember: bool,
+    ) -> Result<()> {
+        let http = Http::new(self)?;
+        let request = http
+            .call(Method::POST, &["api", "w", workspace, "spelling"])?
+            .query(&[("path", path)])
+            .json(&serde_json::json!({
+                "replace": replace,
+                "dismiss": dismiss,
+                "remember": remember,
+            }));
+        http.send(request).await?;
+        Ok(())
+    }
+
     /// `POST minutes {path}` on the server.
     pub async fn request_minutes(&self, workspace: &str, path: &str) -> Result<()> {
         let http = Http::new(self)?;
@@ -861,6 +883,9 @@ pub struct RemoteDerived {
     pub speakers: Vec<crate::diarize::SpeakerInfo>,
     #[serde(default)]
     pub names: BTreeMap<String, String>,
+    /// Spellings of the transcript left for a person to check.
+    #[serde(default)]
+    pub suggestions: Vec<crate::spelling::Suggestion>,
 }
 
 impl Failed {

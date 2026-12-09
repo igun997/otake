@@ -29,6 +29,7 @@ pub mod session;
 pub mod settings;
 pub mod spelling;
 mod sync;
+pub mod terms;
 pub mod whisper;
 pub mod workspace;
 

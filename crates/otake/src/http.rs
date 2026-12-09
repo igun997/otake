@@ -931,6 +931,41 @@ async fn speakers_put(
     )))
 }
 
+#[derive(Deserialize)]
+struct Spelling {
+    #[serde(default)]
+    replace: Vec<otake_core::spelling::Correction>,
+    #[serde(default)]
+    dismiss: Vec<String>,
+    #[serde(default)]
+    remember: bool,
+}
+
+async fn spelling_post(
+    Ws(session): Ws,
+    Query(query): Query<PathQuery>,
+    Json(body): Json<Spelling>,
+) -> Api {
+    Ok(Json(json!(
+        session
+            .correct_transcript(&query.path, body.replace, &body.dismiss, body.remember)
+            .await?
+    )))
+}
+
+#[derive(Deserialize)]
+struct Terms {
+    terms: Vec<otake_core::terms::Term>,
+}
+
+async fn terms_get(Ws(session): Ws) -> Json<Value> {
+    Json(json!({ "terms": session.terms() }))
+}
+
+async fn terms_put(Ws(session): Ws, Json(body): Json<Terms>) -> Api {
+    Ok(Json(json!({ "terms": session.set_terms(body.terms)? })))
+}
+
 async fn minutes_post(Ws(session): Ws, Json(body): Json<PathBody>) -> Api<StatusCode> {
     session.start_minutes(&body.path)?;
     Ok(StatusCode::ACCEPTED)
@@ -1466,6 +1501,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/resolve", post(resolve))
         .route("/media/process", post(media_process))
         .route("/speakers", put(speakers_put))
+        .route("/spelling", post(spelling_post))
+        .route("/terms", get(terms_get).put(terms_put))
         .route("/minutes", post(minutes_post))
         .route("/daily", post(daily))
         .route("/search", get(search))

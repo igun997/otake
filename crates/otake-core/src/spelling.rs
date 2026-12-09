@@ -10,7 +10,7 @@
 //! nothing else of the transcript changes and every change can be listed
 //! for the reader.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 const HEARD_MIN_CHARS: usize = 3;
 const HEARD_MAX_CHARS: usize = 40;
@@ -18,6 +18,12 @@ const MEANT_MAX_CHARS: usize = 60;
 const MAX_CORRECTIONS: usize = 80;
 /// How many corrections the note for the reader spells out.
 const NOTED: usize = 30;
+/// How much of the transcript around a word the second reading is shown,
+/// on each side, and in how many places.
+const PASSAGE_CHARS: usize = 70;
+const PASSAGES: usize = 3;
+/// The most spellings left for a person to check.
+const MAX_SUGGESTIONS: usize = 60;
 /// A sentence shorter than this is not judged: "Oke." is said all the time.
 const NOISE_MIN_CHARS: usize = 12;
 const NOISE_MAX_CHARS: usize = 240;
@@ -28,7 +34,7 @@ pub const SYSTEM: &str =
     "You proofread transcripts made by speech recognition. You answer with JSON only.";
 
 /// A misspelling and the spelling that was meant.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Correction {
     #[serde(default)]
     pub heard: String,
@@ -36,27 +42,63 @@ pub struct Correction {
     pub meant: String,
 }
 
-/// What the model is asked. `people` and `shown` are spellings read off the
-/// recording itself (names on screen, what was shared); `excerpt` is the
-/// transcript, or stretches of it when `cut_note` says so.
-pub fn prompt(
-    name: &str,
-    people: &[String],
-    shown: &[String],
-    cut_note: &str,
-    excerpt: &str,
-) -> String {
-    let mut known = String::new();
-    if !people.is_empty() || !shown.is_empty() {
-        known.push_str("Spellings to go by, read off the recording's own screen:\n");
-        if !people.is_empty() {
-            known.push_str(&format!("- People: {}\n", people.join(", ")));
+/// A spelling the model proposed but was not sure of, for a person to
+/// accept, change or dismiss.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub heard: String,
+    pub meant: String,
+    /// How often the word as heard is in the transcript.
+    pub count: usize,
+    /// A passage it is in.
+    pub context: String,
+}
+
+/// The spellings a transcript can be checked against.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Known<'a> {
+    /// Names the recording showed on screen.
+    pub people: &'a [String],
+    /// What the recording shared on screen.
+    pub shown: &'a [String],
+    /// The terms of the workspace, as a person spelled them.
+    pub terms: &'a [String],
+}
+
+impl Known<'_> {
+    fn listed(&self) -> String {
+        let mut known = String::new();
+        if self.people.is_empty() && self.shown.is_empty() && self.terms.is_empty() {
+            return known;
         }
-        if !shown.is_empty() {
-            known.push_str(&format!("- Shared on screen: {}\n", shown.join("; ")));
+        known.push_str("Spellings to go by:\n");
+        if !self.terms.is_empty() {
+            known.push_str(&format!(
+                "- Terms a person confirmed for this workspace: {}\n",
+                self.terms.join(", ")
+            ));
+        }
+        if !self.people.is_empty() {
+            known.push_str(&format!(
+                "- People, as the recording names them on screen: {}\n",
+                self.people.join(", ")
+            ));
+        }
+        if !self.shown.is_empty() {
+            known.push_str(&format!(
+                "- Shared on screen in the recording: {}\n",
+                self.shown.join("; ")
+            ));
         }
         known.push('\n');
+        known
     }
+}
+
+/// What the model is asked on the first reading. `excerpt` is the
+/// transcript, or stretches of it when `cut_note` says so.
+pub fn prompt(name: &str, known: Known<'_>, cut_note: &str, excerpt: &str) -> String {
+    let known = known.listed();
     format!(
         "This is the transcript of a recording (file name: {name}), made by speech recognition.{cut_note} \
 Speech recognition spells names and terms it does not know by ear, and often the same one in several ways. \
@@ -184,16 +226,26 @@ pub fn noise_note(taken: usize, by: &str) -> String {
     }
 }
 
-/// The corrections in the model's answer that can be made safely: a word of
-/// some length for a spelling of one line, none twice.
+/// The corrections in the model's answer that can be made safely.
 pub fn parse(answer: &str) -> Vec<Correction> {
-    let listed = read(answer).spellings;
+    checked(read(answer).spellings, HEARD_MIN_CHARS)
+}
+
+/// The corrections a person asks for that can be made: as [`parse`], but
+/// a person may correct a word of two letters.
+pub fn by_hand(listed: Vec<Correction>) -> Vec<Correction> {
+    checked(listed, 2)
+}
+
+/// Of `listed`, the corrections that can be made safely: a word of
+/// `min_chars` or more for a spelling of one line, none twice.
+fn checked(listed: Vec<Correction>, min_chars: usize) -> Vec<Correction> {
     let plain = |text: &str| !text.contains(['{', '}', '[', ']', '\n', '\r']);
     let mut kept: Vec<Correction> = Vec::new();
     for correction in listed {
         let (heard, meant) = (correction.heard.trim(), correction.meant.trim());
         let heard_chars = heard.chars().count();
-        if !(HEARD_MIN_CHARS..=HEARD_MAX_CHARS).contains(&heard_chars)
+        if !(min_chars..=HEARD_MAX_CHARS).contains(&heard_chars)
             || meant.is_empty()
             || meant.chars().count() > MEANT_MAX_CHARS
             || heard == meant
@@ -217,6 +269,194 @@ pub fn parse(answer: &str) -> Vec<Correction> {
     kept
 }
 
+fn boundary(c: Option<char>) -> bool {
+    c.is_none_or(|c| !c.is_alphanumeric())
+}
+
+/// Where `word` stands in `text` as a whole word, whatever its case, and
+/// not inside a `{{S1}}` speaker placeholder.
+fn places(text: &str, word: &str) -> Vec<usize> {
+    let mut places = Vec::new();
+    let mut previous: Option<char> = None;
+    for (at, next) in text.char_indices() {
+        if boundary(previous)
+            && !text[..at].ends_with("{{")
+            && text.get(at..at + word.len()).is_some_and(|found| {
+                found.eq_ignore_ascii_case(word) && boundary(text[at + word.len()..].chars().next())
+            })
+        {
+            places.push(at);
+        }
+        previous = Some(next);
+    }
+    places
+}
+
+/// A proposed correction with what the transcript says about it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Candidate {
+    pub correction: Correction,
+    /// How often the word as heard is in the transcript.
+    pub heard: usize,
+    /// How often the transcript already has the spelling proposed.
+    pub meant: usize,
+    /// Passages the word as heard is in.
+    pub passages: Vec<String>,
+}
+
+impl Candidate {
+    pub fn suggestion(&self) -> Suggestion {
+        Suggestion {
+            heard: self.correction.heard.clone(),
+            meant: self.correction.meant.clone(),
+            count: self.heard,
+            context: self.passages.first().cloned().unwrap_or_default(),
+        }
+    }
+}
+
+/// The corrections that would change `text`, each with how the word is used
+/// in it.
+pub fn candidates(text: &str, corrections: &[Correction]) -> Vec<Candidate> {
+    corrections
+        .iter()
+        .filter_map(|correction| {
+            let Correction { heard, meant } = correction;
+            let wrong: Vec<usize> = places(text, heard)
+                .into_iter()
+                .filter(|&at| text[at..at + heard.len()] != **meant)
+                .collect();
+            if wrong.is_empty() {
+                return None;
+            }
+            let already = places(text, meant)
+                .into_iter()
+                .filter(|&at| text[at..at + meant.len()] == **meant)
+                .count();
+            let passages = wrong
+                .iter()
+                .take(PASSAGES)
+                .map(|&at| {
+                    let mut from = at.saturating_sub(PASSAGE_CHARS);
+                    while !text.is_char_boundary(from) {
+                        from += 1;
+                    }
+                    let mut to = (at + heard.len() + PASSAGE_CHARS).min(text.len());
+                    while !text.is_char_boundary(to) {
+                        to -= 1;
+                    }
+                    let words: Vec<&str> = text[from..to].split_whitespace().collect();
+                    format!("…{}…", words.join(" "))
+                })
+                .collect();
+            Some(Candidate {
+                correction: correction.clone(),
+                heard: wrong.len(),
+                meant: already,
+                passages,
+            })
+        })
+        .take(MAX_SUGGESTIONS)
+        .collect()
+}
+
+/// What a second reading decided about a proposed correction.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Verdict {
+    /// Certainly a misspelling of what was proposed: corrected.
+    Typo,
+    /// A real word or term, used as meant: left alone.
+    Term,
+    /// Neither is certain: left for a person.
+    Unsure,
+}
+
+/// What the model is asked on the second reading: each correction of the
+/// first, with the passages it would change.
+pub fn check_prompt(name: &str, known: Known<'_>, candidates: &[Candidate]) -> String {
+    let mut listed = String::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        listed.push_str(&format!(
+            "{}. heard \"{}\" ({} times), proposed \"{}\" (the transcript has it {} times)\n",
+            index + 1,
+            candidate.correction.heard,
+            candidate.heard,
+            candidate.correction.meant,
+            candidate.meant
+        ));
+        for passage in &candidate.passages {
+            listed.push_str(&format!("   - {passage}\n"));
+        }
+    }
+    format!(
+        "A first reading of a speech-recognition transcript (file name: {name}) proposed the corrections \
+below. Check each against how the word is used in the passages given. A wrong correction is worse than \
+none: abbreviations and names of a company's own things are easy to take for misspellings.\n\n\
+Give each a verdict:\n\
+- \"typo\": the word as heard is certainly a misspelling, and the spelling proposed is certainly what was \
+said. This takes evidence: the proposed spelling is among the spellings to go by, or the transcript itself \
+uses it for the same thing, or it is a known product, company or term and the passages are about it.\n\
+- \"term\": the word as heard is a real word, name or term used as meant; the correction would be wrong.\n\
+- \"unsure\": anything else. A person will look at these.\n\n\
+{}Corrections proposed:\n{listed}\n\
+Answer with a JSON array of {} objects in the order above and nothing else, like \
+[{{\"heard\": \"MUM\", \"verdict\": \"typo\"}}].",
+        known.listed(),
+        candidates.len()
+    )
+}
+
+#[derive(Deserialize)]
+struct Judged {
+    #[serde(default)]
+    heard: String,
+    #[serde(default)]
+    verdict: String,
+}
+
+/// The verdicts in the model's answer, one per candidate. A candidate the
+/// answer does not judge, or judges in other words, is unsure.
+pub fn parse_verdicts(answer: &str, candidates: &[Candidate]) -> Vec<Verdict> {
+    let judged: Vec<Judged> = answer
+        .find('[')
+        .zip(answer.rfind(']'))
+        .and_then(|(from, to)| answer.get(from..=to))
+        .and_then(|json| serde_json::from_str(json).ok())
+        .unwrap_or_default();
+    let in_order = judged.len() == candidates.len();
+    candidates
+        .iter()
+        .enumerate()
+        .map(|(index, candidate)| {
+            let heard = &candidate.correction.heard;
+            let found = match judged.get(index) {
+                Some(at_index) if in_order && at_index.heard.trim().eq_ignore_ascii_case(heard) => {
+                    Some(at_index)
+                }
+                _ => judged
+                    .iter()
+                    .find(|judged| judged.heard.trim().eq_ignore_ascii_case(heard)),
+            };
+            match found.map(|judged| judged.verdict.trim().to_ascii_lowercase()) {
+                Some(verdict) if verdict == "typo" => Verdict::Typo,
+                Some(verdict) if verdict == "term" => Verdict::Term,
+                _ => Verdict::Unsure,
+            }
+        })
+        .collect()
+}
+
+/// What the reader is told is left to check; empty when nothing is.
+pub fn review_note(left: usize) -> String {
+    match left {
+        0 => String::new(),
+        1 => "\n\n> To be checked by a person: 1 spelling the model was not sure of.".to_owned(),
+        many => {
+            format!("\n\n> To be checked by a person: {many} spellings the model was not sure of.")
+        }
+    }
+}
+
 /// `text` with every correction made, and how often each was: whole words
 /// only, whatever their case, the longest misspelling first, and never
 /// inside a `{{S1}}` speaker placeholder. What a correction put in is not
@@ -224,7 +464,6 @@ pub fn parse(answer: &str) -> Vec<Correction> {
 pub fn apply(text: &str, corrections: &[Correction]) -> (String, Vec<usize>) {
     let mut longest_first: Vec<usize> = (0..corrections.len()).collect();
     longest_first.sort_by_key(|&index| std::cmp::Reverse(corrections[index].heard.len()));
-    let boundary = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
 
     let mut out = String::with_capacity(text.len());
     let mut made = vec![0; corrections.len()];

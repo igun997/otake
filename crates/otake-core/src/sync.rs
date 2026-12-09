@@ -460,6 +460,7 @@ impl Session {
             processed_at: crate::now_ms(),
             speakers: Vec::new(),
             names: std::collections::BTreeMap::new(),
+            suggestions: Vec::new(),
         };
         if let Err(e) = self.derived.put(&derived) {
             tracing::warn!("could not store extracted text of {}: {e}", entry.path);
@@ -653,6 +654,7 @@ impl Session {
                     model: remote.model.unwrap_or_default(),
                     speakers: remote.speakers,
                     names: Names::new(),
+                    suggestions: remote.suggestions,
                 },
                 remote.names,
             )),
@@ -695,7 +697,8 @@ impl Session {
                         .keeping_transcripts(
                             &self.workspace.data_dir().join("transcripts"),
                             &hashed.hash,
-                        );
+                        )
+                        .knowing(self.terms());
                 let report = |percent: u8| {
                     if self.sync.progress.swap(percent, Ordering::Relaxed) != percent {
                         self.emit(Event::Status);
@@ -722,6 +725,7 @@ impl Session {
                 processed_at: crate::now_ms(),
                 speakers: described.speakers,
                 names,
+                suggestions: described.suggestions,
             },
             (Err(e), Some(previous)) => Derived {
                 error: Some(e.to_string()),
@@ -737,6 +741,7 @@ impl Session {
                 processed_at: crate::now_ms(),
                 speakers: Vec::new(),
                 names: std::collections::BTreeMap::new(),
+                suggestions: Vec::new(),
             },
         };
         self.derived.put(&derived)?;

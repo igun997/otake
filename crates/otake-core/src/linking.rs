@@ -252,6 +252,7 @@ impl Session {
                 "template": derived.text,
                 "speakers": derived.speakers,
                 "names": derived.names,
+                "suggestions": derived.suggestions,
             });
         }
         // Not processed yet. A file that just arrived may not be hashed

@@ -16,6 +16,8 @@ use crate::media::Derived;
 use crate::minutes;
 use crate::remote::Server;
 use crate::session::{lock, Event, FileMeta, Session};
+use crate::spelling::{self, Correction};
+use crate::terms::{self, Term};
 use crate::workspace::Entry;
 use crate::{diarize, paths, whisper, Error, Result};
 
@@ -158,6 +160,82 @@ impl Session {
         }
         self.derived.put(&derived)?;
         // The names are part of what is searched.
+        self.sync.forget_doc(&entry.path);
+        self.sync.request();
+        self.emit(Event::Meta {
+            path: entry.path.clone(),
+        });
+        self.meta(&entry.path)
+    }
+
+    // ----- spelling ---------------------------------------------------
+
+    fn terms_file(&self) -> std::path::PathBuf {
+        self.workspace.data_dir().join("terms.json")
+    }
+
+    /// The terms of this workspace: names, products and abbreviations as
+    /// they are spelled, with the ways speech recognition misheard them.
+    pub fn terms(&self) -> Vec<Term> {
+        terms::load(&self.terms_file())
+    }
+
+    /// Replace the terms of this workspace; returns them as stored.
+    pub fn set_terms(&self, given: Vec<Term>) -> Result<Vec<Term>> {
+        let tidy = terms::tidy(given)?;
+        terms::save(&self.terms_file(), &tidy)?;
+        Ok(tidy)
+    }
+
+    /// Correct the spelling of a recording's transcript. Every correction
+    /// of `replace` is made through the whole text (whole words, whatever
+    /// their case) and listed under it. The suggestions it answers, and
+    /// those named in `dismiss`, are no longer suggested. With `remember`
+    /// the corrections become terms of the workspace, and are made in every
+    /// later transcript without asking. In a linked workspace the server,
+    /// which made the transcript, is told first.
+    pub async fn correct_transcript(
+        &self,
+        path: &str,
+        replace: Vec<Correction>,
+        dismiss: &[String],
+        remember: bool,
+    ) -> Result<FileMeta> {
+        let entry = self.recording(path)?;
+        let mut derived = self
+            .derived_of(&entry)
+            .filter(|derived| derived.text.is_some())
+            .ok_or_else(|| Error::invalid("this recording has no transcript yet"))?;
+        let asked = replace.len();
+        let replace = spelling::by_hand(replace);
+        if replace.len() != asked {
+            return Err(Error::invalid(
+                "a correction replaces a word of 2 to 40 characters, once, by a different spelling of one line",
+            ));
+        }
+        if let Some((server, workspace)) = self.remote_target() {
+            server
+                .correct_transcript(&workspace, &entry.path, &replace, dismiss, remember)
+                .await?;
+        }
+        let text = derived.text.take().unwrap_or_default();
+        let (mut text, made) = spelling::apply(&text, &replace);
+        text.push_str(&spelling::note(&replace, &made, "a reviewer"));
+        derived.text = Some(text);
+        derived.suggestions.retain(|suggestion| {
+            let named = |word: &str| word.trim().eq_ignore_ascii_case(&suggestion.heard);
+            !replace.iter().any(|correction| named(&correction.heard))
+                && !dismiss.iter().any(|word| named(word))
+        });
+        if remember && !replace.is_empty() {
+            let mut known = self.terms();
+            for correction in &replace {
+                terms::remember(&mut known, &correction.heard, &correction.meant);
+            }
+            self.set_terms(known)?;
+        }
+        self.derived.put(&derived)?;
+        // The spelling is part of what is searched.
         self.sync.forget_doc(&entry.path);
         self.sync.request();
         self.emit(Event::Meta {

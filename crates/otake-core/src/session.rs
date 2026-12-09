@@ -77,6 +77,8 @@ pub struct MediaState {
     pub model: Option<String>,
     pub processed_at: Option<i64>,
     pub speakers: Option<Vec<SpeakerView>>,
+    /// Spellings of a transcript the chat model was not sure of.
+    pub suggestions: Vec<crate::spelling::Suggestion>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -834,6 +836,7 @@ impl Session {
             model: None,
             processed_at: None,
             speakers: None,
+            suggestions: Vec::new(),
         };
         if let Some(job) = self.sync.job_status(&entry.path) {
             state.status = job;
@@ -853,6 +856,7 @@ impl Session {
                 state.text = derived.rendered().map(|text| truncate(text, META_TEXT_MAX));
                 state.speakers = Some(crate::diarize::views(&derived.speakers, &derived.names))
                     .filter(|speakers| !speakers.is_empty());
+                state.suggestions = derived.suggestions;
                 state.error = derived.error;
                 state.model = derived.model;
                 state.processed_at = Some(derived.processed_at);

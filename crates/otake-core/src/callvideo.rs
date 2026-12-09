@@ -23,6 +23,7 @@ use tokio::task::JoinSet;
 
 use crate::diarize::Turn;
 use crate::llm::{LlmClient, Part};
+use crate::whisper::Segment;
 use crate::{Error, Result};
 
 /// Frames on one sheet: three rows of three.
@@ -41,6 +42,16 @@ const TILE_LAG_MS: u64 = 1500;
 /// The video names its speakers when a name is on screen for at least this
 /// share of it.
 const NAMED_PERCENT: u64 = 60;
+/// A voice says who speaks once it was heard for this long, this much of
+/// it under one name.
+const VOICE_MIN_MS: u64 = 5_000;
+const VOICE_NAMED_PERCENT: u64 = 75;
+/// The name a voice points to must be on screen at some moment from this
+/// long before a sentence to this long after it: a tile comes up to five
+/// seconds late, and somebody who never gets the tile was not heard long.
+const TILE_BEFORE_MS: u64 = 2_500;
+const TILE_AFTER_MS: u64 = 3_500;
+const TILE_SEEN_MS: u64 = 300;
 const NAME_MAX_CHARS: usize = 60;
 /// Spellings of a name this close are one name misread.
 const SAME_NAME_EDITS: usize = 2;
@@ -362,6 +373,80 @@ pub fn speakers(shots: &[Shot], length_ms: u64) -> Option<Named> {
     (named_ms * 100 >= length_ms.max(1) * NAMED_PERCENT).then_some(Named { turns, names })
 }
 
+/// How long each speaker of `turns` (sorted by start) is on between `from`
+/// and `to`.
+fn shares(turns: &[Turn], from: u64, to: u64) -> BTreeMap<u32, u64> {
+    let mut shares = BTreeMap::new();
+    let upto = turns.partition_point(|turn| turn.start_ms < to);
+    for turn in &turns[..upto] {
+        let shared = turn.end_ms.min(to).saturating_sub(turn.start_ms.max(from));
+        if shared > 0 {
+            *shares.entry(turn.speaker).or_default() += shared;
+        }
+    }
+    shares
+}
+
+fn most(shares: &BTreeMap<u32, u64>) -> Option<(u32, u64)> {
+    shares
+        .iter()
+        .max_by_key(|(_, shared)| **shared)
+        .map(|(speaker, shared)| (*speaker, *shared))
+}
+
+/// Who says each sentence of a transcript, from the names on screen and the
+/// voices heard together: one turn per segment, `speaker` an index into
+/// the names of `named`.
+///
+/// A tile shows who has been speaking, up to five seconds late, so by the
+/// tiles alone the first sentence of a turn goes to whoever spoke before
+/// it, and a short answer to whoever asked. A voice has no such delay but
+/// no name. So every voice (see [`crate::diarize::fine_turns_of`]) is given
+/// the name that is on screen while it is heard, and a sentence in a voice
+/// that has a name goes to that name when its tile shows up around the
+/// sentence. Any other sentence goes by the tiles.
+pub fn by_sentence(named: &Named, segments: &[Segment], voices: &[Turn]) -> Vec<Turn> {
+    let mut heard_as: BTreeMap<u32, BTreeMap<u32, u64>> = BTreeMap::new();
+    for voice in voices {
+        let under = heard_as.entry(voice.speaker).or_default();
+        for (name, shared) in shares(&named.turns, voice.start_ms, voice.end_ms) {
+            *under.entry(name).or_default() += shared;
+        }
+    }
+    let name_of_voice = |voice: u32| {
+        let under = heard_as.get(&voice)?;
+        let total: u64 = under.values().sum();
+        let (name, shared) = most(under)?;
+        (total >= VOICE_MIN_MS && shared * 100 >= total * VOICE_NAMED_PERCENT).then_some(name)
+    };
+    segments
+        .iter()
+        .filter(|segment| !segment.text.trim().is_empty())
+        .filter_map(|segment| {
+            let (start_ms, end_ms) = (segment.start_ms, segment.end_ms.max(segment.start_ms + 1));
+            let by_voice = most(&shares(voices, start_ms, end_ms))
+                .and_then(|(voice, _)| name_of_voice(voice))
+                .filter(|name| {
+                    let around = shares(
+                        &named.turns,
+                        start_ms.saturating_sub(TILE_BEFORE_MS),
+                        end_ms + TILE_AFTER_MS,
+                    );
+                    around.get(name).copied().unwrap_or(0) >= TILE_SEEN_MS
+                });
+            let speaker = match by_voice {
+                Some(name) => name,
+                None => most(&shares(&named.turns, start_ms, end_ms))?.0,
+            };
+            Some(Turn {
+                start_ms,
+                end_ms,
+                speaker,
+            })
+        })
+        .collect()
+}
+
 /// What was shared on screen, in order: frames in a row that show the same
 /// thing are one screen. At most [`MAX_SCREENS`], the ones shown longest.
 pub fn screens(shots: &[Shot], length_ms: u64) -> Vec<Screen> {
@@ -528,6 +613,57 @@ mod tests {
         let shots = [shot(0, "", ""), shot(30, "Panji", ""), shot(40, "", "")];
         assert!(speakers(&shots, 100_000).is_none());
         assert!(speakers(&[], 100_000).is_none());
+    }
+
+    #[test]
+    fn a_voice_with_a_name_takes_its_sentences_from_whoever_holds_the_tile() {
+        let turn = |start_s: u64, end_s: u64, speaker: u32| Turn {
+            start_ms: start_s * 1000,
+            end_ms: end_s * 1000,
+            speaker,
+        };
+        let said = |start_s: u64, end_s: u64, text: &str| Segment {
+            start_ms: start_s * 1000,
+            end_ms: end_s * 1000,
+            text: text.into(),
+            confidence: None,
+        };
+        // Indra asks at 0:12, and his tile comes six seconds late.
+        let named = Named {
+            turns: vec![turn(0, 18, 0), turn(18, 60, 1)],
+            names: vec!["Panji".into(), "Indra".into()],
+        };
+        let voices = [
+            turn(0, 12, 7),
+            turn(12, 16, 8),
+            turn(16, 18, 7),
+            turn(18, 40, 8),
+            turn(40, 43, 7),
+            turn(43, 50, 8),
+            turn(50, 52, 9),
+            turn(55, 60, 8),
+        ];
+        let segments = [
+            said(0, 12, "Kita mulai dari jadwal."),
+            said(12, 16, "Boleh saya tanya dulu?"),
+            said(16, 18, "Silakan."),
+            // Panji is heard, but his tile does not come back: it stays Indra's.
+            said(40, 43, "Iya, betul."),
+            // A voice heard for two seconds names nobody.
+            said(50, 52, "Oke."),
+            said(53, 54, "   "),
+        ];
+        let speakers: Vec<u32> = by_sentence(&named, &segments, &voices)
+            .iter()
+            .map(|turn| turn.speaker)
+            .collect();
+        assert_eq!(speakers, [0, 1, 0, 1, 1]);
+        // Without voices every sentence goes by the tiles.
+        let by_tiles: Vec<u32> = by_sentence(&named, &segments, &[])
+            .iter()
+            .map(|turn| turn.speaker)
+            .collect();
+        assert_eq!(by_tiles, [0, 0, 0, 1, 1]);
     }
 
     #[test]

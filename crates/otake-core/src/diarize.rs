@@ -37,6 +37,13 @@ const EMBEDDING_FILE: &str = "nemo_en_titanet_small.onnx";
 /// Voice prints closer than this are one speaker. Lower splits one person
 /// into several speakers, higher merges different people.
 const CLUSTER_THRESHOLD: &str = "0.9";
+/// The threshold when something else names the voices (the tiles of a
+/// recorded call): a person comes out as several voices, but two people
+/// seldom as one. Measured on a meeting of six: at 0.9 two men who spoke
+/// most were one voice, at 0.5 nine in ten voices were one person's.
+const FINE_THRESHOLD: &str = "0.5";
+/// Room for the voices of one window in the numbering of [`fine_turns_of`].
+const VOICES_PER_WINDOW: u32 = 1000;
 /// Diarization runs at several times realtime; this leaves room for a slow
 /// machine before a hung process is given up on.
 const DEADLINE_FACTOR: u64 = 2;
@@ -283,6 +290,40 @@ pub async fn turns_of(input: &Path, progress: &(dyn Fn(u8) + Send + Sync)) -> Re
     turns(&wav, seconds, progress).await
 }
 
+/// Voices told apart finely, for a recording whose speakers something else
+/// names. Every window of about ten minutes numbers its voices on its own:
+/// `speaker` is unique across the windows, and nothing says which voices
+/// of two windows are one person. `progress` receives 0 to 100.
+pub async fn fine_turns_of(
+    input: &Path,
+    progress: &(dyn Fn(u8) + Send + Sync),
+) -> Result<Vec<Turn>> {
+    let scratch = tempfile::Builder::new().prefix("otake-voices-").tempdir()?;
+    let wav = scratch.path().join("audio.wav");
+    whisper::to_wav(input, &wav).await?;
+    let audio = Pcm::open(&wav).await?;
+    let piece = scratch.path().join("piece.wav");
+    let windows = windows(audio.ms());
+    let mut turns = Vec::new();
+    for (index, (start, end)) in windows.iter().enumerate() {
+        write_wav(&piece, &[audio.read(*start, *end).await?]).await?;
+        let within = |percent: u8| {
+            let done = index as u64 * 100 + u64::from(percent);
+            progress((done / windows.len() as u64) as u8);
+        };
+        let seconds = (end - start).div_ceil(1000);
+        for turn in run_tool(&piece, seconds, FINE_THRESHOLD, &within).await? {
+            turns.push(Turn {
+                start_ms: start + turn.start_ms,
+                end_ms: start + turn.end_ms,
+                speaker: index as u32 * VOICES_PER_WINDOW + turn.speaker,
+            });
+        }
+    }
+    turns.sort_by_key(|turn| turn.start_ms);
+    Ok(turns)
+}
+
 /// The percentage on one of the tool's progress lines, `progress 42.10%`.
 fn parse_progress(line: &str) -> Option<u8> {
     let percent = line.trim().strip_prefix("progress ")?.strip_suffix('%')?;
@@ -296,7 +337,7 @@ pub async fn turns(
     progress: &(dyn Fn(u8) + Send + Sync),
 ) -> Result<Vec<Turn>> {
     if audio_seconds * 1000 <= SINGLE_RUN_MS {
-        return run_tool(wav, audio_seconds, progress).await;
+        return run_tool(wav, audio_seconds, CLUSTER_THRESHOLD, progress).await;
     }
     let audio = Pcm::open(wav).await?;
     let scratch = tempfile::Builder::new()
@@ -314,7 +355,15 @@ pub async fn turns(
             let done = index as u64 * 100 + u64::from(percent);
             progress((done * WINDOWS_PERCENT / (windows.len() as u64 * 100)) as u8);
         };
-        heard.push(run_tool(&piece, (end - start).div_ceil(1000), &within).await?);
+        heard.push(
+            run_tool(
+                &piece,
+                (end - start).div_ceil(1000),
+                CLUSTER_THRESHOLD,
+                &within,
+            )
+            .await?,
+        );
     }
 
     // One recording of samples of every voice, and where each sample is in it.
@@ -347,7 +396,7 @@ pub async fn turns(
         let linking = |percent: u8| {
             progress((WINDOWS_PERCENT + u64::from(percent) * (100 - WINDOWS_PERCENT) / 100) as u8);
         };
-        run_tool(&piece, at.div_ceil(1000), &linking).await?
+        run_tool(&piece, at.div_ceil(1000), CLUSTER_THRESHOLD, &linking).await?
     };
     Ok(joined(&windows, &heard, &link(&placed, &linked)))
 }
@@ -550,10 +599,12 @@ async fn write_wav(path: &Path, parts: &[Vec<u8>]) -> Result<()> {
     Ok(())
 }
 
-/// One run of the tool over `wav`.
+/// One run of the tool over `wav`; voice prints closer than `threshold`
+/// are one speaker.
 async fn run_tool(
     wav: &Path,
     audio_seconds: u64,
+    threshold: &str,
     progress: &(dyn Fn(u8) + Send + Sync),
 ) -> Result<Vec<Turn>> {
     let files = files()?;
@@ -570,9 +621,7 @@ async fn run_tool(
             files.segmentation.display()
         ))
         .arg(format!("--embedding.model={}", files.embedding.display()))
-        .arg(format!(
-            "--clustering.cluster-threshold={CLUSTER_THRESHOLD}"
-        ))
+        .arg(format!("--clustering.cluster-threshold={threshold}"))
         .arg(format!("--segmentation.num-threads={threads}"))
         .arg(format!("--embedding.num-threads={threads}"))
         .arg(wav)

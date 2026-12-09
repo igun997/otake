@@ -102,7 +102,12 @@ pub const MODELS: &[ModelInfo] = &[
     ModelInfo {
         name: "large-v3-turbo",
         size_mb: 1600,
-        note: "Most accurate here; slowest on a CPU without a GPU",
+        note: "Close to the most accurate at half its time; slow on a CPU without a GPU",
+    },
+    ModelInfo {
+        name: "large-v3",
+        size_mb: 3100,
+        note: "Most accurate, above all for names and terms; twice as slow as large-v3-turbo, for a GPU",
     },
 ];
 
@@ -422,17 +427,20 @@ impl Transcript {
 /// Transcribe any audio or video file ffmpeg can read. `language` is an
 /// ISO 639-1 code, or `""` to detect it. `vad` runs Silero voice activity
 /// detection first, so only speech reaches the model: faster on recordings
-/// with pauses, and silence is where whisper invents words. `progress`
-/// receives 0 to 100.
+/// with pauses, and silence is where whisper invents words. `terms` are
+/// spellings whisper should know (names, products, abbreviations), as one
+/// line of text; Otake's own build reads them before every stretch it
+/// listens to. `progress` receives 0 to 100.
 pub async fn transcribe(
     input: &Path,
     model: &str,
     language: &str,
     vad: bool,
+    terms: &str,
     progress: &(dyn Fn(u8) + Send + Sync),
 ) -> Result<Transcript> {
     let model = model_info(model)?;
-    let (binary, _) = find_binary().ok_or_else(|| {
+    let (binary, source) = find_binary().ok_or_else(|| {
         Error::unavailable(
             "whisper is not installed: install it from Requirements or run `otake whisper install`",
         )
@@ -495,6 +503,13 @@ pub async fn transcribe(
         .arg("-pp");
     if vad {
         command.arg("--vad").arg("-vm").arg(&vad_file);
+    }
+    // A whisper-cli found on PATH may be too old to know the second switch.
+    if !terms.trim().is_empty() && source == "otake" {
+        command
+            .arg("--prompt")
+            .arg(terms.trim())
+            .arg("--carry-initial-prompt");
     }
     run_whisper(command, deadline(audio_seconds), progress).await?;
 

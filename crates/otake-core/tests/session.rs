@@ -186,6 +186,7 @@ async fn failed_reprocessing_keeps_the_earlier_text() {
         processed_at: 1,
         speakers: Vec::new(),
         names: Default::default(),
+        suggestions: Vec::new(),
     };
     DerivedStore::new(&dir.path().join(".otake"))
         .put(&derived)
