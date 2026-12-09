@@ -83,7 +83,7 @@ pub(super) fn render(
     let hover = palette.bg_hover;
     let pressed = palette.bg_active;
     // The focus ring of the web UI, as the buttons draw it.
-    let focus = palette.accent.opacity(0.57);
+    let focus = palette.text;
     let tabs: Vec<Stateful<gpui_kit::Div>> = rows
         .into_iter()
         .map(|row| {

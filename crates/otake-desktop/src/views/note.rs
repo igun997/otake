@@ -599,6 +599,8 @@ impl Render for NoteView {
         };
         let viewport = window.viewport_size();
         let title_row = self.title_row(&title, viewing, &palette, cx);
+        // With one tab, the header shows the title: the page does not repeat it.
+        let single_tab = self.workspace.read(cx).tabs.len() == 1;
 
         let banner = if missing {
             Some((
@@ -708,7 +710,7 @@ impl Render for NoteView {
                     .flex_col()
                     .text_size(theme::TEXT_PAGE)
                     .line_height(gpui_kit::relative(1.5))
-                    .child(title_row)
+                    .when(!single_tab, |page| page.child(title_row))
                     .child(body),
             );
 

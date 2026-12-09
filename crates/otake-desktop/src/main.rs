@@ -5,6 +5,7 @@
 //! line, so that one executable is all a desktop needs.
 
 mod actions;
+mod agent;
 mod api;
 mod app;
 mod assets;

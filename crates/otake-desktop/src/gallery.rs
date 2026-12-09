@@ -10,6 +10,7 @@ use gpui_kit::{
     FontWeight, SharedString, Window,
 };
 
+use crate::api::Waiting;
 use crate::assets::IconName;
 use crate::theme::{self, ActivePalette as _};
 use crate::ui::{
@@ -802,7 +803,8 @@ impl Render for Gallery {
                     .child(forms)
                     .child(status)
                     .child(menus)
-                    .child(overlays),
+                    .child(overlays)
+                    .children(agent_sections(cx)),
             )
             .child(
                 div()
@@ -1174,4 +1176,177 @@ impl Render for DemoBody {
             }
         }
     }
+}
+
+/// A run of the agent as the server answers it, for the sample parts below.
+fn sample_run(value: serde_json::Value) -> crate::api::Run {
+    serde_json::from_value(value).expect("a sample run is a run")
+}
+
+/// The home screen's parts, the agent's room and a job on a file, from sample data: a
+/// band with its figures, a pinned view, what waits, what changed; a running run with steps, a
+/// done run with every block and a plan, a plan mid-apply with one failed row, and the
+/// states of the room and of a job.
+fn agent_sections(cx: &App) -> Vec<AnyElement> {
+    use crate::ui::agent::{self as parts, Arrivals, Handlers};
+    use crate::views::home::{self, WaitingAct};
+
+    let palette = cx.palette().clone();
+    let handlers = Handlers::inert();
+    let view = sample_run(serde_json::json!({
+        "id": "view", "ask": "Open action items", "scope": "", "by": null, "started": 0,
+        "state": "done", "steps": ["Listing 14 items"], "title": "Open action items",
+        "blocks": [
+            {"type": "stats", "items": [
+                {"label": "Open", "value": "9", "note": "of 14"},
+                {"label": "No owner", "value": "4"},
+                {"label": "No due date", "value": "7"}]},
+            {"type": "bars", "title": "Open, by owner", "rows": [
+                {"label": "Deni Akbar", "value": 4}, {"label": "Not stated", "value": 4},
+                {"label": "Adinda Ariesanti", "value": 1}]},
+            {"type": "table", "title": "Next up", "columns": ["No", "Action", "Owner"],
+                "rows": [["A-04", "Discuss the Epicor documentation needs", "Deni Akbar"],
+                         ["A-07", "Complete the custom grouping", "Adinda Ariesanti"]]},
+            {"type": "sources", "items": [{"title": "Kickoff minutes", "path": "Meetings/kickoff.md"}]}
+        ],
+        "plan": [{"verb": "Move", "what": "Meetings/kickoff.md", "to": "Projects/", "why": "Its recording lives there", "state": "proposed"}],
+        "applying": false, "error": null, "pinned": true
+    }));
+    let running = sample_run(serde_json::json!({
+        "id": "running", "ask": "Tidy this workspace", "scope": "Projects", "by": null, "started": 0,
+        "state": "running",
+        "steps": ["Listing 148 files in 4 folders", "Looking for strays and empty folders"],
+        "title": "", "blocks": [], "plan": [], "applying": false, "error": null, "pinned": false
+    }));
+    let applying = sample_run(serde_json::json!({
+        "id": "applying", "ask": "Clean up the minutes", "scope": "", "by": null, "started": 0,
+        "state": "done", "steps": ["Looking for strays"], "title": "Four changes proposed",
+        "blocks": [{"type": "text", "text": "Three moves and one rename would tidy the folder."}],
+        "plan": [
+            {"verb": "Move", "what": "Meetings/iet-fwnu.md", "to": "Prismatech/Meetings/", "why": "Its recording lives there", "state": "done"},
+            {"verb": "Remove", "what": "Prismatech/MoM/", "why": "Empty folder", "state": "failed", "error": "The folder is not empty any more."},
+            {"verb": "Rename", "what": "Untitled 3.md", "to": "Catatan wawancara.md", "why": "Named after its first heading", "state": "proposed"}
+        ],
+        "applying": true, "error": null, "pinned": false
+    }));
+    let figures = [
+        ("Action items".to_owned(), 9),
+        ("Spellings to check".to_owned(), 7),
+        ("Not transcribed".to_owned(), 1),
+    ];
+    let waiting: Vec<Waiting> = serde_json::from_value(serde_json::json!([
+        {"title": "7 spellings to check", "path": "Meetings/iet-fwnu.mp4", "act": "review"},
+        {"title": "Not transcribed", "path": "Meetings/wawancara.m4a", "act": "transcribe"}
+    ]))
+    .expect("sample waiting rows");
+    let revisions: Vec<crate::api::Revision> = serde_json::from_value(serde_json::json!([
+        {"id": "1", "time": 0, "action": "edited", "by": {"name": "Indra Gunanda"}, "text": true, "path": "Functional spec.md"},
+        {"id": "2", "time": 0, "action": "created", "by": null, "text": false, "path": "Meetings/minutes.md"}
+    ]))
+    .expect("sample revisions");
+    let act: WaitingAct = std::rc::Rc::new(|_, _, _| {});
+
+    let mut band = home::band(&palette).child(
+        div()
+            .text_size(theme::TEXT_SMALL)
+            .text_color(palette.on_band_muted)
+            .child("Wednesday, December 9 · Talenta"),
+    );
+    band = band.child(
+        div()
+            .mt(px(6.))
+            .text_size(theme::TEXT_TITLE)
+            .font_weight(FontWeight::SEMIBOLD)
+            .child("Good evening"),
+    );
+    band = band.child(div().mt(px(20.)).child(home::figures(&figures, &palette)));
+
+    let home_part = section(
+        "Home",
+        cx,
+        vec![
+            band.into_any_element(),
+            parts::card(&view, &[], &handlers, &Arrivals::default(), cx).into_any_element(),
+            home::waiting_card(&waiting, &palette, act).into_any_element(),
+            home::card(&palette)
+                .child(home::heading("Since yesterday", &palette))
+                .child(
+                    div()
+                        .mt(px(8.))
+                        .flex()
+                        .flex_col()
+                        .child(home::revision_row(0, &revisions[0], &palette))
+                        .child(home::revision_row(1, &revisions[1], &palette)),
+                )
+                .into_any_element(),
+        ],
+    );
+
+    let room = section(
+        "The agent's room",
+        cx,
+        vec![
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child(parts::ask_bubble(&running.ask, &running.scope, &palette))
+                .child(parts::steps(&running, &Arrivals::default(), &palette))
+                .into_any_element(),
+            parts::card(&view, &[true], &handlers, &Arrivals::default(), cx).into_any_element(),
+            parts::card(
+                &applying,
+                &[true, true, true],
+                &handlers,
+                &Arrivals::default(),
+                cx,
+            )
+            .into_any_element(),
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child("No chat model is set up.")
+                .child(
+                    Button::new("sample-model")
+                        .label("Open chat model settings")
+                        .ghost(),
+                )
+                .into_any_element(),
+        ],
+    );
+
+    let job = section(
+        "A job on a file",
+        cx,
+        vec![
+            parts::job(
+                "iet-fwnu.mp4",
+                Some(40),
+                &[
+                    "Watching the video".to_owned(),
+                    "Listening".to_owned(),
+                    "Telling the speakers apart".to_owned(),
+                    "Checking the spelling".to_owned(),
+                ],
+                Some(1),
+                &palette,
+            )
+            .into_any_element(),
+            parts::job(
+                "scan.pdf",
+                None,
+                &["Reading the text".to_owned()],
+                Some(0),
+                &palette,
+            )
+            .into_any_element(),
+        ],
+    );
+
+    vec![
+        home_part.into_any_element(),
+        room.into_any_element(),
+        job.into_any_element(),
+    ]
 }

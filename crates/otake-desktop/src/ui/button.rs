@@ -179,7 +179,7 @@ fn colors(variant: ButtonVariant, p: &Palette) -> Colors {
 /// It is the focus ring: GPUI paints a box shadow over a transparent box, so the
 /// outer halo of the web UI cannot be drawn without filling the control.
 pub fn focus_border(p: &Palette) -> Hsla {
-    p.accent.opacity(0.57)
+    p.text
 }
 
 impl RenderOnce for Button {

@@ -9,24 +9,25 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::Focusable as _;
 use gpui_kit::{
-    div, px, svg, AnyView, App, Bounds, Context, Entity, FocusHandle, FontWeight, KeyDownEvent,
-    Pixels, Point, ScrollStrategy, Subscription, UniformListScrollHandle, Window,
+    div, px, AnyView, App, Bounds, Context, Div, Entity, FocusHandle, KeyDownEvent, Pixels, Point,
+    ScrollStrategy, Stateful, Subscription, UniformListScrollHandle, Window,
 };
 
 use crate::actions::*;
+use crate::agent::Agent;
 use crate::api::Kind;
 use crate::app::{AppModel, Otake};
-use crate::assets;
 use crate::dialogs;
 use crate::ops;
 use crate::paths::{self, TreeRow};
 use crate::theme::{self, ActivePalette as _, Palette};
-use crate::ui::{self, show_toast, ToastKind};
+use crate::ui::{show_toast, Segmented, ToastKind};
 use crate::views;
-use crate::workspace::{Changed, Target, Workspace};
+use crate::workspace::{Changed, Target, Workspace, HOME_KEY};
 
-use super::header::Header;
-use super::right::Details;
+use super::command::{Asked, Command};
+use super::right::{self, Details};
+use super::room::Room;
 use super::{sidebar, tabs};
 
 /// A file or folder renamed in place: its path, and the field that holds its new name.
@@ -41,7 +42,14 @@ pub(super) struct Rename {
 pub struct Frame {
     pub(super) app: Entity<AppModel>,
     pub(super) workspace: Entity<Workspace>,
-    /// The views of the open tabs, by tab key.
+    /// The agent of the workspace, and the room that shows its runs.
+    pub(super) agent: Entity<Agent>,
+    room: Entity<Room>,
+    /// The command line at the foot of the page.
+    command: Entity<Command>,
+    /// Which mode the right panel shows, while a file is open.
+    mode: PanelMode,
+    /// The views of the open tabs, by tab key. The home screen is kept while no tab is open.
     views: HashMap<String, AnyView>,
     pub(super) tree_scroll: UniformListScrollHandle,
     /// Holds the keys while the file tree has them.
@@ -60,7 +68,14 @@ pub struct Frame {
     followed: Option<String>,
     details: Entity<Details>,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: Vec<Subscription>,
+}
+
+/// The modes of the right panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelMode {
+    Agent,
+    Details,
 }
 
 impl Frame {
@@ -76,6 +91,32 @@ impl Frame {
                 show_toast(window, cx, ToastKind::Error, message.clone());
             }
         });
+        // A file that comes on screen shows its details; a run that starts opens the agent.
+        let tabs = cx.subscribe(&workspace, |this: &mut Self, _, change: &Changed, cx| {
+            if *change == Changed::Tabs
+                && this
+                    .workspace
+                    .read(cx)
+                    .active()
+                    .and_then(Target::path)
+                    .is_some()
+            {
+                this.mode = PanelMode::Details;
+                cx.notify();
+            }
+        });
+        let agent = cx.new(|cx| Agent::new(workspace.clone(), cx));
+        let room = cx.new(|cx| Room::new(agent.clone(), workspace.clone(), cx));
+        let command = cx.new(|cx| Command::new(agent.clone(), workspace.clone(), window, cx));
+        let asked = cx.subscribe(&command, |this: &mut Self, _, _: &Asked, cx| {
+            let otake = cx.global_mut::<Otake>();
+            if !otake.prefs.right_open {
+                otake.prefs.right_open = true;
+                otake.prefs.save();
+            }
+            this.mode = PanelMode::Agent;
+            cx.notify();
+        });
         let details = cx.new(|cx| Details::new(workspace.clone(), cx));
         let focus = cx.focus_handle();
         // Keys reach the frame from the start, before anything was clicked.
@@ -83,6 +124,10 @@ impl Frame {
         Frame {
             app,
             workspace,
+            agent,
+            room,
+            command,
+            mode: PanelMode::Agent,
             views: HashMap::new(),
             tree_scroll: UniformListScrollHandle::new(),
             tree_focus: cx.focus_handle(),
@@ -94,29 +139,33 @@ impl Frame {
             followed: None,
             details,
             focus,
-            _subscriptions: [observing, failures],
+            _subscriptions: vec![observing, failures, tabs, asked],
         }
     }
 
-    /// The view of the active tab. Views of closed tabs are let go.
+    /// The view of the active tab, or of the home screen when no tab is open. Views of closed
+    /// tabs are let go.
     fn active_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyView> {
         let workspace = self.workspace.read(cx);
-        let open: Vec<String> = workspace
+        let mut open: Vec<String> = workspace
             .tabs
             .iter()
             .map(|tab| tab.key().to_owned())
             .collect();
         let active = workspace.active().cloned();
+        // With no tab open, the home screen is what shows.
+        let target = active.unwrap_or(Target::Home);
+        if target == Target::Home {
+            open.push(HOME_KEY.to_owned());
+        }
         self.views.retain(|key, _| open.contains(key));
-        let target = active?;
         if let Some(view) = self.views.get(target.key()) {
             return Some(view.clone());
         }
-        let view = views::build(&target, &self.workspace, window, cx);
+        let view = views::build(&target, &self.workspace, &self.agent, window, cx);
         self.views.insert(target.key().to_owned(), view.clone());
         Some(view)
     }
-
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         let otake = cx.global_mut::<Otake>();
         otake.prefs.sidebar_open = !otake.prefs.sidebar_open;
@@ -232,7 +281,7 @@ impl Frame {
         let folder = self.workspace.read(cx).kind_of(path) == Some(Kind::Folder);
         self.workspace.update(cx, |workspace, cx| {
             if folder {
-                workspace.toggle_folder(path, cx);
+                workspace.open_folder(path, cx);
             } else {
                 workspace.open_entry(path, window, cx);
             }
@@ -394,58 +443,6 @@ impl Frame {
     }
 }
 
-/// What the window shows with no file open: the mark, a line, and the two ways in.
-fn empty_view(workspace: Entity<Workspace>, palette: &Palette) -> impl IntoElement {
-    let note = workspace.clone();
-    div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(10.))
-        .p(px(24.))
-        .text_center()
-        .child(
-            svg()
-                .data(assets::MARK)
-                .size(px(40.))
-                .text_color(palette.icon),
-        )
-        .child(
-            div()
-                .mt(px(8.))
-                .text_size(px(22.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(palette.text)
-                .child("No file open."),
-        )
-        .child(
-            div()
-                .text_color(palette.text_muted)
-                .child("Pick a file in the sidebar, or press Ctrl+O to open one."),
-        )
-        .child(
-            div()
-                .flex()
-                .gap(px(8.))
-                .mt(px(12.))
-                .child(
-                    ui::Button::new("empty-new-note")
-                        .label("New note")
-                        .on_click(move |window, cx| {
-                            note.update(cx, |workspace, cx| workspace.create_note("", window, cx));
-                        }),
-                )
-                .child(ui::Button::new("empty-graph").label("Graph view").on_click(
-                    move |_, cx| {
-                        workspace.update(cx, |workspace, cx| workspace.open_graph(cx));
-                    },
-                )),
-        )
-}
-
 impl Render for Frame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.take_request(window, cx);
@@ -464,17 +461,11 @@ impl Render for Frame {
         let (sidebar_open, details_open) = (prefs.sidebar_open, prefs.right_open);
         let palette = cx.palette().clone();
         let tab_count = self.workspace.read(cx).tabs.len();
+        let narrow = right::over_page(window);
 
         let body = match view {
             Some(view) => div().flex_1().min_h_0().child(view).into_any_element(),
-            None => div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(Header::titled(""))
-                .child(empty_view(self.workspace.clone(), &palette))
-                .into_any_element(),
+            None => div().flex_1().min_h_0().into_any_element(),
         };
         let center = div()
             .flex_1()
@@ -487,7 +478,8 @@ impl Render for Frame {
             .when(tab_count > 1, |center| {
                 center.child(tabs::render(self, window, cx))
             })
-            .child(body);
+            .child(body)
+            .child(self.command.clone());
 
         div()
             .id("frame")
@@ -537,6 +529,14 @@ impl Render for Frame {
                 this.workspace
                     .update(cx, |workspace, cx| workspace.open_daily(window, cx));
             }))
+            .on_action(cx.listener(|this, _: &OpenHome, _, cx| {
+                this.workspace
+                    .update(cx, |workspace, cx| workspace.open_home(cx));
+            }))
+            .on_action(cx.listener(|this, _: &FocusCommand, window, cx| {
+                let handle = this.command.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
+            }))
             .on_action(cx.listener(|this, _: &Reindex, window, cx| {
                 this.workspace
                     .update(cx, |workspace, cx| workspace.reindex(false, window, cx));
@@ -562,6 +562,79 @@ impl Render for Frame {
                 frame.child(sidebar::render(self, window, cx))
             })
             .child(center)
-            .when(details_open, |frame| frame.child(self.details.clone()))
+            .when(details_open, |frame| {
+                frame.child(self.right_panel(narrow, &palette, cx))
+            })
+    }
+}
+
+impl Frame {
+    /// The right panel: one column with the Agent and, while a file is open, the Details
+    /// modes, chosen by a segmented control at its top. Over a narrow window it lies over the
+    /// page instead of taking a column of its own.
+    fn right_panel(
+        &self,
+        narrow: bool,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let file_open = self
+            .workspace
+            .read(cx)
+            .active()
+            .and_then(Target::path)
+            .is_some();
+        let mode = if file_open {
+            self.mode
+        } else {
+            PanelMode::Agent
+        };
+        let index = match mode {
+            PanelMode::Agent => 0,
+            PanelMode::Details => 1,
+        };
+        let view = cx.entity().downgrade();
+        let body = match mode {
+            PanelMode::Agent => self.room.clone().into_any_element(),
+            PanelMode::Details => self.details.clone().into_any_element(),
+        };
+        div()
+            .id("right-panel")
+            .w(theme::RIGHT_W)
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(palette.bg)
+            .border_l_1()
+            .border_color(palette.border)
+            .when(narrow, |panel| {
+                panel
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .bottom_0()
+                    .shadow(palette.shadow())
+            })
+            .when(file_open, |panel| {
+                panel.child(
+                    div().flex_none().px(px(16.)).pt(px(8.)).pb(px(4.)).child(
+                        Segmented::new("panel-mode", vec!["Agent".into(), "Details".into()], index)
+                            .on_change(move |index, _, cx| {
+                                let mode = if index == 0 {
+                                    PanelMode::Agent
+                                } else {
+                                    PanelMode::Details
+                                };
+                                view.update(cx, |this, cx| {
+                                    this.mode = mode;
+                                    cx.notify();
+                                })
+                                .ok();
+                            }),
+                    ),
+                )
+            })
+            .child(div().flex_1().min_h_0().child(body))
     }
 }
