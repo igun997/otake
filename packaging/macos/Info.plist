@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>Otake</string>
+  <key>CFBundleDisplayName</key>
+  <string>Otake</string>
+  <key>CFBundleIdentifier</key>
+  <string>id.otake.desktop</string>
+  <key>CFBundleExecutable</key>
+  <string>otake</string>
+  <key>CFBundleIconFile</key>
+  <string>Otake</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@BUILD@</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>11.0</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.productivity</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+  <!-- An app opened from Finder gets the system's short PATH. ffmpeg and ffprobe come from
+       Homebrew, so its two folders are put in front. -->
+  <key>LSEnvironment</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Otake reads and writes the notes of a workspace kept in your Documents folder.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Otake reads and writes the notes of a workspace kept on your Desktop.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Otake reads and writes the notes of a workspace kept in your Downloads folder.</string>
+</dict>
+</plist>

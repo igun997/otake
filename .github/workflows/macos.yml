@@ -1,0 +1,66 @@
+name: macOS app
+
+# Builds the native app for Apple silicon and packs it as a disk image. Runs for pushes to
+# main that touch the code or the packaging, and by hand; the image is an artifact of the
+# run, kept for 14 days. The Release workflow calls it and attaches the image to the release.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "crates/**"
+      - "web/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/build-web.sh"
+      - "scripts/package-macos.sh"
+      - "packaging/macos/**"
+      - ".github/workflows/macos.yml"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: Disk image for Apple silicon
+    runs-on: macos-15
+    env:
+      # The oldest macOS an Apple silicon Mac runs; Info.plist says the same.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Web UI (embedded in the otake crate)
+        run: sh scripts/build-web.sh
+      - name: Release build of the native app
+        run: cargo build --release --locked -p otake-desktop
+      - name: Disk image
+        run: sh scripts/package-macos.sh
+      - name: Check the image and the app in it
+        run: |
+          image=$(ls dist/Otake-*.dmg)
+          hdiutil verify -quiet "$image"
+          mount=$(mktemp -d)
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" "$image"
+          codesign --verify --strict "$mount/Otake.app"
+          plutil -p "$mount/Otake.app/Contents/Info.plist"
+          "$mount/Otake.app/Contents/MacOS/otake" --version
+          hdiutil detach -quiet "$mount"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: otake-macos-arm64
+          path: dist/Otake-*.dmg
+          if-no-files-found: error
+          retention-days: 14
