@@ -640,6 +640,50 @@ pub fn steps(run: &Run, arrivals: &Arrivals, palette: &Palette) -> Div {
     column
 }
 
+/// The round send button at the end of a composer, 36 px. It is the accent with the ink arrow when
+/// it can send; neutral with a faint arrow when there is nothing to send or no model; a spinner
+/// while the agent works.
+pub fn send_button(
+    id: impl Into<ElementId>,
+    busy: bool,
+    sendable: bool,
+    palette: &Palette,
+    on_send: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let button = div()
+        .id(id)
+        .size(px(36.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full();
+    if busy {
+        return button
+            .bg(palette.bg_active)
+            .child(ui::spinner(px(14.), palette.text_muted))
+            .into_any_element();
+    }
+    if !sendable {
+        return button
+            .bg(palette.bg_active)
+            .child(ui::icon(IconName::ArrowUp, px(18.), palette.text_faint))
+            .into_any_element();
+    }
+    let hover = palette.accent_strong;
+    button
+        .bg(palette.accent)
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover))
+        .on_click(move |_, window, cx| on_send(window, cx))
+        .child(ui::icon(
+            IconName::ArrowUp,
+            px(18.),
+            palette.accent_contrast,
+        ))
+        .into_any_element()
+}
+
 /// A run's request as the person wrote it: a bubble on accent-tint, to the right.
 pub fn ask_bubble(ask: &str, scope: &str, palette: &Palette) -> Div {
     let mut bubble = div()

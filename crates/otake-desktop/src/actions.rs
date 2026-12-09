@@ -26,8 +26,8 @@ actions!(
         OpenGraph,
         /// Show the home screen: the briefing of the workspace.
         OpenHome,
-        /// Put the keys in the command line at the foot of the page.
-        FocusCommand,
+        /// Put the keys in the dock at the foot of the page.
+        FocusDock,
         ToggleSidebar,
         ToggleDetails,
         /// Switch the note on screen between reading and editing.
@@ -62,7 +62,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(main_key!("o"), OpenQuickSwitcher, None),
         KeyBinding::new(main_key!("p"), OpenCommandPalette, None),
         KeyBinding::new(main_key!("e"), ToggleMode, None),
-        KeyBinding::new(main_key!("j"), FocusCommand, None),
+        KeyBinding::new(main_key!("j"), FocusDock, None),
         KeyBinding::new(main_key!("w"), CloseTab, None),
         KeyBinding::new(main_key!("q"), Quit, None),
         KeyBinding::new(main_key!("a"), SelectAll, None),

@@ -1,7 +1,7 @@
 //! A folder's page, a tab of its own: the band with the folder's name and its
 //! status, a tab row of Overview, Files and Graph. Overview is the folder's
 //! summary, three counts, what changed lately, and "Ask about this folder",
-//! which scopes the agent to the folder and focuses the command line. Files
+//! which scopes the agent to the folder and focuses the dock. Files
 //! lists what is in the folder. Graph is the graph limited to its notes.
 
 use gpui_kit::prelude::*;
@@ -10,7 +10,7 @@ use gpui_kit::{
     Subscription, WeakEntity, Window,
 };
 
-use crate::actions::FocusCommand;
+use crate::actions::FocusDock;
 use crate::agent::Agent;
 use crate::api::{FolderPage, Kind};
 use crate::assets::IconName;
@@ -120,14 +120,14 @@ impl FolderView {
         rows
     }
 
-    /// Scopes the agent to this folder and puts the keys in the command line.
+    /// Scopes the agent to this folder and puts the keys in the dock.
     fn ask_about(&self, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.path.clone();
         self.agent.update(cx, |agent, cx| {
             agent.scope = path;
             cx.notify();
         });
-        window.dispatch_action(Box::new(FocusCommand), cx);
+        window.dispatch_action(Box::new(FocusDock), cx);
     }
 
     fn overview(&self, page: &FolderPage, palette: &Palette, cx: &mut Context<Self>) -> Div {

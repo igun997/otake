@@ -41,6 +41,7 @@ pub use forms::{
 };
 pub use input::{TextField, Textarea};
 pub use menu::{Menu, MenuEntry, MenuItem, Opens};
+pub(crate) use modal::dialog_open;
 pub use modal::{
     close as close_modal, dialog_actions, open as open_modal, stack, Modal, ModalSize,
 };

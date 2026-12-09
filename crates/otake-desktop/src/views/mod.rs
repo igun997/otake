@@ -18,6 +18,7 @@ use gpui_kit::{AnyView, App, Entity, Window};
 
 use crate::agent::Agent;
 use crate::api::Kind;
+use crate::shell::room;
 use crate::workspace::{Target, Workspace};
 
 /// The view of a tab. It lives as long as the tab is open.
@@ -32,6 +33,9 @@ pub fn build(
     match target {
         Target::Home => cx
             .new(|cx| home::HomeView::new(workspace, agent.clone(), cx))
+            .into(),
+        Target::Agent => cx
+            .new(|cx| room::Room::new(agent.clone(), workspace, room::Place::Page, window, cx))
             .into(),
         Target::Folder { path, .. } => cx
             .new(|cx| folder::FolderView::new(path.clone(), workspace, agent.clone(), cx))

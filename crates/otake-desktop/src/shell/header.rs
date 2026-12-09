@@ -168,6 +168,8 @@ impl RenderOnce for Header {
             status,
             actions,
         } = self;
+        // The panel shows the details of a file: its toggle is there only with a file open.
+        let file_open = file.is_some();
 
         // Counts are for writing: a note being read shows none.
         let count = file
@@ -332,17 +334,19 @@ impl RenderOnce for Header {
             );
         }
 
-        bar.child(
-            ui::icon_button(
-                "toggle-details",
-                IconName::PanelRight,
-                "Toggle right sidebar",
-                px(28.),
-                cx,
+        bar.when(file_open, |bar| {
+            bar.child(
+                ui::icon_button(
+                    "toggle-details",
+                    IconName::PanelRight,
+                    "Toggle right sidebar",
+                    px(28.),
+                    cx,
+                )
+                .when(details_open, |button| button.bg(palette.bg_active))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleDetails), cx)),
             )
-            .when(details_open, |button| button.bg(palette.bg_active))
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleDetails), cx)),
-        )
+        })
     }
 }
 

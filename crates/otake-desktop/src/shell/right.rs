@@ -12,7 +12,6 @@ use gpui_kit::{
     Entity, FontWeight, SharedString, Stateful, Subscription, WeakEntity, Window,
 };
 
-use crate::actions::ToggleDetails;
 use crate::api::{Backlink, FileMeta, Hit, Kind, Link, Revision};
 use crate::assets::IconName;
 use crate::paths;
@@ -588,9 +587,6 @@ impl Render for Details {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.window = Some(window.window_handle());
         let palette = cx.palette().clone();
-        // The panel is the card of the right panel: this is its column. Over a narrow window the
-        // card lies over the page, and the close button of the panel sits in the card.
-        let narrow = over_page(window);
         let frame = div()
             .id("details")
             .w_full()
@@ -601,16 +597,6 @@ impl Render for Details {
             .px(px(8.))
             .pb(px(24.));
         let mut frame = frame.overflow_y_scrollbar();
-        // The top bar's toggle is under the panel there, so the panel closes itself.
-        if narrow {
-            frame = frame.child(
-                ui::icon_button("close-details", IconName::X, "Close details", px(28.), cx)
-                    .self_end()
-                    .mr(px(4.))
-                    .mb(px(4.))
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleDetails), cx)),
-            );
-        }
 
         let Some(path) = self.path.clone() else {
             return frame.child(quiet("No file open.", &palette).p(px(12.)));

@@ -38,8 +38,6 @@ pub const SIDEBAR_W: Pixels = px(248.);
 /// The right panel on a wide window.
 pub const RIGHT_W: Pixels = px(400.);
 pub const TOPBAR_H: Pixels = px(44.);
-/// The command line at the foot of a page: 48px.
-pub const COMMAND_H: Pixels = px(48.);
 /// The width of the text column of a page, without its padding.
 pub const PAGE_W: Pixels = px(708.);
 /// The width of a page of cards (home, a folder): at most 760px, centred.

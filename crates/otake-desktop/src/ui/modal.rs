@@ -133,6 +133,11 @@ pub fn close(window: &mut Window, cx: &mut App) {
     });
 }
 
+/// Whether a dialog is on the window: a sheet under it does not close on a click that is in it.
+pub(crate) fn dialog_open(window: &Window, cx: &App) -> bool {
+    overlay::layer(window, cx).read(cx).dialog_open()
+}
+
 /// The row of buttons that ends a dialog: right aligned, the cancel first and
 /// the primary action last, with 8 px between them.
 pub fn dialog_actions() -> Div {

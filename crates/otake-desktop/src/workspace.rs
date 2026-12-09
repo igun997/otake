@@ -19,6 +19,8 @@ pub const GRAPH_KEY: &str = "\u{0}graph";
 
 /// The key of the home tab. No file and no folder has this path.
 pub const HOME_KEY: &str = "\u{0}home";
+/// The key of the agent's page. No file and no folder has this path.
+pub const AGENT_KEY: &str = "\u{0}agent";
 /// The prefix of a folder page's key, before the folder's path.
 pub const FOLDER_KEY: &str = "\u{0}folder:";
 
@@ -38,6 +40,8 @@ pub enum Target {
     },
     Graph,
     Home,
+    /// The agent's own page: the conversation in the page column.
+    Agent,
     /// A folder's page. `key` is what tells the tab apart, see [`Target::folder`].
     Folder {
         path: String,
@@ -60,6 +64,7 @@ impl Target {
             Target::File { path, .. } => path,
             Target::Graph => GRAPH_KEY,
             Target::Home => HOME_KEY,
+            Target::Agent => AGENT_KEY,
             Target::Folder { key, .. } => key,
         }
     }
@@ -68,7 +73,7 @@ impl Target {
     pub fn path(&self) -> Option<&str> {
         match self {
             Target::File { path, .. } => Some(path),
-            Target::Graph | Target::Home | Target::Folder { .. } => None,
+            Target::Graph | Target::Home | Target::Agent | Target::Folder { .. } => None,
         }
     }
 
@@ -87,6 +92,7 @@ impl Target {
                 .into(),
             Target::Graph => "Graph view".into(),
             Target::Home => "Home".into(),
+            Target::Agent => "Agent".into(),
             Target::Folder { path, .. } => paths::basename(path).to_owned().into(),
         }
     }
@@ -400,6 +406,10 @@ impl Workspace {
         self.open(Target::Home, cx);
     }
 
+    pub fn open_agent(&mut self, cx: &mut Context<Self>) {
+        self.open(Target::Agent, cx);
+    }
+
     /// Opens a folder's page in a tab, or goes to its tab.
     pub fn open_folder(&mut self, path: &str, cx: &mut Context<Self>) {
         self.open(Target::folder(path), cx);
@@ -461,13 +471,13 @@ impl Workspace {
                     *path = paths::remap(path, from, to);
                     *key = format!("{FOLDER_KEY}{path}");
                 }
-                Target::Graph | Target::Home => {}
+                Target::Graph | Target::Home | Target::Agent => {}
             }
         }
         if let Some(active) = &mut self.active {
             if let Some(folder) = active.strip_prefix(FOLDER_KEY) {
                 *active = format!("{FOLDER_KEY}{}", paths::remap(folder, from, to));
-            } else if active != GRAPH_KEY && active != HOME_KEY {
+            } else if active != GRAPH_KEY && active != HOME_KEY && active != AGENT_KEY {
                 *active = paths::remap(active, from, to);
             }
         }
@@ -542,6 +552,8 @@ impl Workspace {
                     Target::Graph
                 } else if tab.home {
                     Target::Home
+                } else if tab.agent {
+                    Target::Agent
                 } else if tab.folder {
                     match self.kind_of(&tab.path) {
                         Some(Kind::Folder) => Target::folder(&tab.path),
@@ -574,7 +586,7 @@ impl Workspace {
                     self.entry(path).is_none() && !self.docs.dirty(path, cx)
                 }
                 Target::Folder { path, .. } => self.kind_of(path) != Some(Kind::Folder),
-                Target::Graph | Target::Home => false,
+                Target::Graph | Target::Home | Target::Agent => false,
             })
             .map(|tab| tab.key().to_owned())
             .collect();
@@ -596,6 +608,7 @@ impl Workspace {
                     .to_owned(),
                 graph: matches!(tab, Target::Graph),
                 home: matches!(tab, Target::Home),
+                agent: matches!(tab, Target::Agent),
                 folder: tab.folder_path().is_some(),
             })
             .collect();

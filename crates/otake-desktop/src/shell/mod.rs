@@ -3,12 +3,12 @@
 //! Which one follows `web/src/App.svelte` and the phases of
 //! `web/src/lib/stores/session.svelte.ts`.
 
-mod command;
+mod dock;
 pub mod file_menu;
 mod frame;
 pub mod header;
 mod right;
-mod room;
+pub(crate) mod room;
 mod sidebar;
 mod tabs;
 

@@ -1,15 +1,16 @@
-//! The agent's room: the right panel's Agent mode. A head with the mark, the
-//! word "Agent" and the scope a request goes to; the thread of runs, oldest
-//! first, scrolled to the newest. With no runs, a line and the suggestions the
-//! server offers; without a chat model, what to do about it.
+//! The agent's conversation: the head, the runs oldest first in one centred column scrolled to
+//! the newest, and the composer at the foot. It shows in the sheet over the window and on the
+//! agent's own page. With no runs yet, the greeting, the composer and the suggestions stand in
+//! the middle of the view.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, svg, AnyElement, App, Context, Entity, FontWeight, ScrollHandle, SharedString,
-    Subscription, Window,
+    div, px, svg, AnyElement, App, Context, Div, Entity, EventEmitter, Focusable as _, FontWeight,
+    ScrollHandle, SharedString, Subscription, Window,
 };
 
 use crate::agent::{Agent, AgentChanged};
@@ -17,14 +18,35 @@ use crate::api::Run;
 use crate::assets;
 use crate::assets::IconName;
 use crate::dialogs;
-use crate::theme::{self, ActivePalette as _};
+use crate::theme::{self, ActivePalette as _, Palette};
 use crate::ui::agent::{self as parts, Arrivals, Handlers};
-use crate::ui::{self, Button, SelectOption};
+use crate::ui::{self, SelectOption};
 use crate::workspace::Workspace;
 
+/// Where the conversation shows: the sheet over the window, or the agent's own page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Sheet,
+    Page,
+}
+
+/// What the sheet's head asks of the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoomEvent {
+    /// The close button.
+    Close,
+    /// "Open as a page".
+    OpenPage,
+}
+
+/// The widest column of the conversation: the thread, the composer and the greeting.
+const COLUMN_W: f32 = 760.;
+
 pub struct Room {
+    place: Place,
     agent: Entity<Agent>,
     workspace: Entity<Workspace>,
+    input: Entity<TextareaState>,
     /// The plan ticks of each run: which items the person keeps.
     ticks: HashMap<String, Vec<bool>>,
     /// What arrived while the person watches: the runs and steps that animate.
@@ -34,14 +56,40 @@ pub struct Room {
     /// Whether the first answer of the agent came in.
     opened: bool,
     scroll: ScrollHandle,
+    /// Whether the thread goes to its newest run at the next draw: when the room opens, and
+    /// when the person sends a request.
+    pin_bottom: bool,
     /// How far the thread has got when it was last drawn: its runs, steps and answers, so that
     /// it follows what arrives.
     shown: usize,
-    _following: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
+impl EventEmitter<RoomEvent> for Room {}
+
 impl Room {
-    pub fn new(agent: Entity<Agent>, workspace: Entity<Workspace>, cx: &mut Context<Self>) -> Room {
+    pub fn new(
+        agent: Entity<Agent>,
+        workspace: Entity<Workspace>,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Room {
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Ask, or tell Otake what to do")
+                .auto_grow(1, 8)
+                .submit_on_enter(true)
+        });
+        let submitted = cx.subscribe_in(
+            &input,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.run(window, cx);
+                }
+            },
+        );
         let following = cx.subscribe(&agent, |this: &mut Self, _, _: &AgentChanged, cx| {
             // The first answer is what the room opened with: it does not animate.
             let initial = !this.opened;
@@ -51,18 +99,35 @@ impl Room {
         });
         let agent_loaded = agent.read(cx).state.is_some();
         let mut room = Room {
+            place,
             agent,
             workspace,
+            input,
             ticks: HashMap::new(),
             arrivals: Arrivals::default(),
             seen: HashMap::new(),
-            scroll: ScrollHandle::new(),
-            shown: 0,
             opened: agent_loaded,
-            _following: following,
+            scroll: ScrollHandle::new(),
+            pin_bottom: true,
+            shown: 0,
+            _subscriptions: vec![submitted, following],
         };
         room.note_arrivals(true, cx);
         room
+    }
+
+    /// Shows the conversation as the sheet shows it when it opens: at its newest run, with the
+    /// cursor in the composer.
+    pub fn reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pin_bottom = true;
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    /// Puts the cursor in the composer.
+    pub fn focus_composer(&self, window: &mut Window, cx: &mut App) {
+        let handle = self.input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
     }
 
     /// Finds the runs and steps that are new since the room last looked. What is there
@@ -89,6 +154,24 @@ impl Room {
             }
             self.seen.insert(id, steps);
         }
+    }
+
+    /// Starts a run with what is written, when there is something and the agent is free.
+    fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().to_string();
+        let text = text.trim().to_owned();
+        let agent = self.agent.read(cx);
+        if text.is_empty() || agent.busy() || !agent.ready() {
+            return;
+        }
+        self.agent.update(cx, |agent, cx| {
+            let scope = agent.scope.clone();
+            agent.ask(&text, &scope, cx);
+        });
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.pin_bottom = true;
+        cx.notify();
     }
 
     /// Ticks or unticks one plan item of a run.
@@ -145,18 +228,230 @@ impl Room {
         ui::Select::new("room-scope", label, options).into_any_element()
     }
 
-    /// The button that opens what the agent remembers.
-    fn memory_button(&self, cx: &App) -> AnyElement {
+    /// The head: the mark, "Agent", and at the end the buttons. The sheet's head has the
+    /// buttons to open the page and to close; the page's head has none of them.
+    fn head(&self, cx: &mut Context<Self>) -> Div {
+        let palette = cx.palette().clone();
         let workspace = self.workspace.clone();
-        ui::icon_button(
-            "room-memory",
-            IconName::Brain,
-            "What the agent remembers",
-            px(32.),
-            cx,
-        )
-        .on_click(move |_, window, cx| dialogs::memory::open(&workspace, window, cx))
-        .into_any_element()
+        let mut head = div()
+            .flex_none()
+            .px(px(16.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(mark_tile(px(32.), px(10.), &palette))
+            .child(
+                div()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_size(theme::TEXT_UI)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.text)
+                    .child("Agent"),
+            )
+            .child(div().flex_1().min_w_0())
+            .child(
+                ui::icon_button(
+                    "room-memory",
+                    IconName::Brain,
+                    "What the agent remembers",
+                    px(32.),
+                    cx,
+                )
+                .on_click(move |_, window, cx| dialogs::memory::open(&workspace, window, cx)),
+            );
+        match self.place {
+            Place::Page => head = head.h(theme::TOPBAR_H),
+            Place::Sheet => {
+                head = head
+                    .h(px(56.))
+                    .child(
+                        ui::icon_button(
+                            "room-page",
+                            IconName::Maximize2,
+                            "Open as a page",
+                            px(32.),
+                            cx,
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(RoomEvent::OpenPage))),
+                    )
+                    .child(
+                        ui::icon_button("room-close", IconName::X, "Close", px(32.), cx)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(RoomEvent::Close))),
+                    );
+            }
+        }
+        head
+    }
+
+    /// The composer: a card with the text field on top; under it the scope the agent looks at,
+    /// "Working…" while it works, and the round send button.
+    fn composer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = cx.palette().clone();
+        let (ready, busy) = {
+            let agent = self.agent.read(cx);
+            (agent.ready(), agent.busy())
+        };
+        let empty = self.input.read(cx).value().is_empty();
+        let sendable = ready && !busy && !empty;
+        let view = cx.entity().downgrade();
+        let send = parts::send_button("room-send", busy, sendable, &palette, move |window, cx| {
+            view.update(cx, |this, cx| this.run(window, cx)).ok();
+        });
+        let field = div().w_full().min_w_0().text_size(theme::TEXT_UI).child(
+            gpui_kit::component::input::Textarea::new(&self.input)
+                .appearance(false)
+                .disabled(!ready)
+                .w_full()
+                .min_w_0(),
+        );
+        let tools = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .min_w_0()
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(theme::TEXT_SMALL)
+                    .text_color(palette.text_muted)
+                    .child(ui::icon(IconName::Folder, px(14.), palette.text_muted))
+                    .child(self.scope(cx)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(theme::TEXT_SMALL)
+                    .text_color(palette.text_muted)
+                    .child(if busy { "Working…" } else { "" }),
+            )
+            .child(send);
+        div()
+            .w_full()
+            .px(px(16.))
+            .pt(px(12.))
+            .pb(px(10.))
+            .rounded(px(22.))
+            .bg(palette.bg)
+            .border_1()
+            .border_color(palette.border)
+            .shadow(palette.shadow())
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(field)
+            .child(tools)
+            .into_any_element()
+    }
+
+    /// The suggestions the server offers, as pills in a row that wraps.
+    fn suggestions(&self, handlers: &Handlers, cx: &mut Context<Self>) -> Option<Div> {
+        let palette = cx.palette().clone();
+        let suggestions: Vec<String> = self
+            .agent
+            .read(cx)
+            .state
+            .as_ref()
+            .map(|state| state.suggestions.clone())
+            .unwrap_or_default();
+        if suggestions.is_empty() {
+            return None;
+        }
+        let busy = self.agent.read(cx).busy();
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .gap(px(8.))
+            .mt(px(14.));
+        for (index, text) in suggestions.iter().take(4).enumerate() {
+            let (ask, scope) = (text.clone(), self.agent.read(cx).scope.clone());
+            let run = handlers.ask.clone();
+            let hover = palette.bg_hover;
+            row = row.child(
+                div()
+                    .id(("suggest", index))
+                    .min_h(px(36.))
+                    .px(px(14.))
+                    .py(px(6.))
+                    .flex()
+                    .items_center()
+                    .rounded(theme::RADIUS_PILL)
+                    .border_1()
+                    .border_color(palette.border)
+                    .bg(palette.bg)
+                    .text_size(theme::TEXT_UI)
+                    .text_color(palette.text)
+                    .when(!busy, |pill| {
+                        pill.cursor_pointer()
+                            .hover(move |style| style.bg(hover))
+                            .on_click(move |_, window, cx| run(&ask, &scope, window, cx))
+                    })
+                    .child(SharedString::from(text.clone())),
+            );
+        }
+        Some(row)
+    }
+
+    /// With no runs yet: the mark, the greeting, the composer and the suggestions, in the middle.
+    fn greeting(&self, handlers: &Handlers, cx: &mut Context<Self>) -> AnyElement {
+        let palette = cx.palette().clone();
+        let name = self.workspace.read(cx).info.name.clone();
+        let name = if name.is_empty() {
+            "this workspace".to_owned()
+        } else {
+            name
+        };
+        let hello = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(10.))
+            .text_center()
+            .child(mark_tile(px(56.), px(18.), &palette))
+            .child(
+                div()
+                    .mt(px(6.))
+                    .text_size(theme::TEXT_TITLE)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.text)
+                    .child(SharedString::from(format!(
+                        "What should we look at in {name}?"
+                    ))),
+            )
+            .child(
+                div()
+                    .text_size(theme::TEXT_UI)
+                    .text_color(palette.text_muted)
+                    .child("Ask about the files, or hand over a job. Every change comes as a plan you apply."),
+            );
+        let mut column = div()
+            .w_full()
+            .max_w(px(COLUMN_W))
+            .flex()
+            .flex_col()
+            .gap(px(20.))
+            .child(hello)
+            .child(self.composer(cx));
+        if let Some(row) = self.suggestions(handlers, cx) {
+            column = column.child(row);
+        }
+        div()
+            .flex_1()
+            .min_h_0()
+            .px(px(24.))
+            .pb(px(8.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .child(column)
+            .into_any_element()
     }
 
     /// The thread: each run as its request, its steps and its card, then a failed run's retry.
@@ -166,14 +461,9 @@ impl Room {
         let agent = self.agent.read(cx);
         let runs: Vec<Run> = agent.runs().to_vec();
         let ready = agent.ready();
-        let suggestions: Vec<String> = agent
-            .state
-            .as_ref()
-            .map(|state| state.suggestions.clone())
-            .unwrap_or_default();
         let error = agent.error.clone();
 
-        let mut column = div().flex().flex_col().gap(px(20.)).p(px(16.));
+        let mut column = div().w_full().flex().flex_col().gap(px(20.));
         if !ready {
             column = column.child(
                 div()
@@ -187,7 +477,7 @@ impl Room {
                             .child("No chat model is set up."),
                     )
                     .child(
-                        Button::new("room-model")
+                        ui::Button::new("room-model")
                             .label("Open chat model settings")
                             .on_click({
                                 let workspace = self.workspace.clone();
@@ -211,26 +501,6 @@ impl Room {
                     .text_color(palette.danger)
                     .child(error),
             );
-        }
-        if runs.is_empty() {
-            column = column.child(
-                div()
-                    .text_size(theme::TEXT_UI)
-                    .text_color(palette.text_muted)
-                    .child("Ask about this workspace, or hand it a job."),
-            );
-            let mut plain = div().flex().flex_col().items_start().gap(px(4.));
-            for (index, text) in suggestions.iter().take(4).enumerate() {
-                let (ask, scope) = (text.clone(), self.agent.read(cx).scope.clone());
-                let run = handlers.ask.clone();
-                plain = plain.child(
-                    Button::new(("suggest", index))
-                        .label(text.clone())
-                        .ghost()
-                        .on_click(move |window, cx| run(&ask, &scope, window, cx)),
-                );
-            }
-            return column.child(plain).into_any_element();
         }
 
         for run in &runs {
@@ -283,14 +553,14 @@ impl Room {
                                 .flex()
                                 .gap(px(8.))
                                 .child(
-                                    Button::new(SharedString::from(format!("retry:{id}")))
+                                    ui::Button::new(SharedString::from(format!("retry:{id}")))
                                         .label("Try again")
                                         .on_click(move |window, cx| {
                                             retry(&ask, &scope, window, cx)
                                         }),
                                 )
                                 .child(
-                                    Button::new(SharedString::from(format!("forget:{id}")))
+                                    ui::Button::new(SharedString::from(format!("forget:{id}")))
                                         .label("Remove")
                                         .ghost()
                                         .on_click(move |window, cx| remove(&id, window, cx)),
@@ -313,9 +583,27 @@ impl Room {
     }
 }
 
+/// The Otake mark on the accent, in a tile of `size` with corners of `radius`.
+fn mark_tile(size: gpui_kit::Pixels, radius: gpui_kit::Pixels, palette: &Palette) -> Div {
+    let mark = size * 0.56;
+    div()
+        .size(size)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(radius)
+        .bg(palette.accent)
+        .child(
+            svg()
+                .data(assets::MARK)
+                .size(mark)
+                .text_color(palette.accent_contrast),
+        )
+}
+
 impl Render for Room {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = cx.palette().clone();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let progress: usize = self
             .agent
             .read(cx)
@@ -334,55 +622,65 @@ impl Render for Room {
             + self.agent.read(cx).runs().len();
         let grew = progress != self.shown;
         self.shown = progress;
-        let head = div()
-            .h(theme::TOPBAR_H)
-            .flex_none()
-            .px(px(16.))
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(
-                div()
-                    .size(px(32.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(palette.accent)
-                    .child(
-                        svg()
-                            .data(assets::MARK)
-                            .size(px(18.))
-                            .text_color(palette.accent_contrast),
-                    ),
+        let placeholder = self.agent.read(cx).hint();
+        self.input.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, window, cx)
+        });
+        let head = self.head(cx);
+        let (ready, error, empty) = {
+            let agent = self.agent.read(cx);
+            (
+                agent.ready(),
+                agent.error.is_some(),
+                agent.runs().is_empty(),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .text_size(theme::TEXT_UI)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(palette.text)
-                    .child("Agent"),
-            )
-            .child(div().flex_1().min_w_0().child(self.scope(cx)))
-            .child(self.memory_button(cx));
-        let thread = div()
-            .id("room-thread")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .child(self.thread(cx));
-        if grew {
+        };
+        let body = if ready && !error && empty {
+            let handlers = self.handlers(cx);
+            self.greeting(&handlers, cx)
+        } else {
+            let thread = div()
+                .id("room-thread")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .px(px(24.))
+                .pt(px(8.))
+                .pb(px(28.))
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(COLUMN_W))
+                        .mx_auto()
+                        .child(self.thread(cx)),
+                );
+            let foot = div()
+                .flex_none()
+                .px(px(24.))
+                .pb(px(20.))
+                .when(ready, |foot| {
+                    foot.child(
+                        div()
+                            .w_full()
+                            .max_w(px(COLUMN_W))
+                            .mx_auto()
+                            .child(self.composer(cx)),
+                    )
+                });
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(thread)
+                .child(foot)
+                .into_any_element()
+        };
+        if grew || self.pin_bottom {
             self.scroll.scroll_to_bottom();
+            self.pin_bottom = false;
         }
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(head)
-            .child(thread)
+        div().size_full().flex().flex_col().child(head).child(body)
     }
 }

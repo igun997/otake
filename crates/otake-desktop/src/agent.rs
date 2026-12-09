@@ -64,6 +64,23 @@ impl Agent {
         self.state.as_ref().is_none_or(|state| state.ready)
     }
 
+    /// What the request field says while it is empty: the folder it asks about, or that no chat
+    /// model is set up.
+    pub fn hint(&self) -> String {
+        if !self.ready() {
+            return "No chat model is set up".to_owned();
+        }
+        match self
+            .scope
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+        {
+            Some(folder) if !self.scope.is_empty() => format!("Ask about {folder}"),
+            _ => "Ask, or tell Otake what to do".to_owned(),
+        }
+    }
+
     /// Reads the runs again.
     pub fn load(&mut self, cx: &mut Context<Self>) {
         let call = {

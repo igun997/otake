@@ -16,6 +16,7 @@ pub struct SavedTab {
     pub path: String,
     pub graph: bool,
     pub home: bool,
+    pub agent: bool,
     pub folder: bool,
 }
 

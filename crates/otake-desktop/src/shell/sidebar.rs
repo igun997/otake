@@ -19,7 +19,7 @@ use crate::assets::IconName;
 use crate::paths::{self, TreeRow};
 use crate::theme::{self, ActivePalette as _, Palette};
 use crate::ui::{self, Menu, Opens};
-use crate::workspace::{Workspace, GRAPH_KEY, HOME_KEY};
+use crate::workspace::{Workspace, AGENT_KEY, GRAPH_KEY, HOME_KEY};
 
 use super::file_menu;
 use super::Frame;
@@ -44,19 +44,52 @@ fn row(id: impl Into<gpui_kit::ElementId>, palette: &Palette) -> Stateful<Div> {
 
 /// The 22 px box an icon of a navigation row sits in.
 fn icon_box(icon: IconName, palette: &Palette) -> Div {
+    glyph_box(ui::icon(icon, px(16.), palette.icon))
+}
+
+/// The Otake mark as the icon of a navigation row, in the same 22 px box.
+fn mark_box(palette: &Palette) -> Div {
+    glyph_box(
+        gpui_kit::svg()
+            .data(assets::MARK)
+            .size(px(16.))
+            .text_color(palette.icon),
+    )
+}
+
+fn glyph_box(glyph: impl IntoElement) -> Div {
     div()
         .size(px(22.))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .child(ui::icon(icon, px(16.), palette.icon))
+        .child(glyph)
 }
 
 /// A place of the sidebar. The open one is a raised row: surface-raised with the raised elevation.
 fn nav(
     id: &'static str,
     icon: IconName,
+    label: &'static str,
+    selected: bool,
+    palette: &Palette,
+    action: impl Fn(&mut Window, &mut gpui_kit::App) + 'static,
+) -> Stateful<Div> {
+    nav_row(
+        id,
+        icon_box(icon, palette),
+        label,
+        selected,
+        palette,
+        action,
+    )
+}
+
+/// A row of the sidebar with the glyph given.
+fn nav_row(
+    id: &'static str,
+    glyph: Div,
     label: &'static str,
     selected: bool,
     palette: &Palette,
@@ -71,7 +104,7 @@ fn nav(
                 .shadow(palette.shadow())
                 .text_color(palette.text)
         })
-        .child(icon_box(icon, palette))
+        .child(glyph)
         .child(div().flex_1().min_w_0().truncate().child(label))
         .on_click(move |_: &ClickEvent, window, cx| action(window, cx))
 }
@@ -875,7 +908,11 @@ pub(super) fn render(
     let workspace = workspace_entity.read(cx);
     let open = workspace.active_key().unwrap_or_default().to_owned();
     let on = |key: &str| open == key;
-    let (home, graph) = (workspace_entity.clone(), workspace_entity.clone());
+    let (home, agent_page, graph) = (
+        workspace_entity.clone(),
+        workspace_entity.clone(),
+        workspace_entity.clone(),
+    );
 
     div()
         .id("sidebar")
@@ -904,6 +941,14 @@ pub(super) fn render(
                     open.is_empty() || on(HOME_KEY),
                     &palette,
                     move |_, cx| home.update(cx, |workspace, cx| workspace.open_home(cx)),
+                ))
+                .child(nav_row(
+                    "nav-agent",
+                    mark_box(&palette),
+                    "Agent",
+                    on(AGENT_KEY),
+                    &palette,
+                    move |_, cx| agent_page.update(cx, |workspace, cx| workspace.open_agent(cx)),
                 ))
                 .child(nav(
                     "nav-search",

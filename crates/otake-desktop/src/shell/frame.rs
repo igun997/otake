@@ -10,25 +10,26 @@ use gpui_kit::prelude::*;
 use gpui_kit::Focusable as _;
 use gpui_kit::{
     div, px, AnyElement, AnyView, App, Bounds, Context, Div, Entity, FocusHandle, KeyDownEvent,
-    Pixels, Point, ScrollStrategy, Stateful, Subscription, UniformListScrollHandle, WeakEntity,
-    Window,
+    MouseDownEvent, Pixels, Point, ScrollStrategy, Size, Stateful, Subscription,
+    UniformListScrollHandle, Window,
 };
 
 use crate::actions::*;
 use crate::agent::Agent;
 use crate::api::Kind;
 use crate::app::{AppModel, Otake};
+use crate::assets::IconName;
 use crate::dialogs;
 use crate::ops;
 use crate::paths::{self, TreeRow};
 use crate::theme::{self, ActivePalette as _, Palette};
-use crate::ui::{show_toast, Segmented, ToastKind};
+use crate::ui::{self, show_toast, ToastKind};
 use crate::views;
 use crate::workspace::{Changed, Target, Workspace, HOME_KEY};
 
-use super::command::{Asked, Command};
+use super::dock::{Dock, Open};
 use super::right::{self, Details};
-use super::room::Room;
+use super::room::{Place, Room, RoomEvent};
 use super::{sidebar, tabs};
 
 /// A file or folder renamed in place: its path, and the field that holds its new name.
@@ -45,11 +46,11 @@ pub struct Frame {
     pub(super) workspace: Entity<Workspace>,
     /// The agent of the workspace, and the room that shows its runs.
     pub(super) agent: Entity<Agent>,
-    room: Entity<Room>,
-    /// The command line at the foot of the page.
-    command: Entity<Command>,
-    /// Which mode the right panel shows, while a file is open.
-    mode: PanelMode,
+    /// The dock at the foot of the page.
+    dock: Entity<Dock>,
+    /// The agent's sheet over the window: its conversation, and whether it is open.
+    sheet: Entity<Room>,
+    sheet_open: bool,
     /// The views of the open tabs, by tab key. The home screen is kept while no tab is open.
     views: HashMap<String, AnyView>,
     pub(super) tree_scroll: UniformListScrollHandle,
@@ -72,13 +73,6 @@ pub struct Frame {
     _subscriptions: Vec<Subscription>,
 }
 
-/// The modes of the right panel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PanelMode {
-    Agent,
-    Details,
-}
-
 impl Frame {
     pub fn new(
         app: Entity<AppModel>,
@@ -92,32 +86,25 @@ impl Frame {
                 show_toast(window, cx, ToastKind::Error, message.clone());
             }
         });
-        // A file that comes on screen shows its details; a run that starts opens the agent.
-        let tabs = cx.subscribe(&workspace, |this: &mut Self, _, change: &Changed, cx| {
-            if *change == Changed::Tabs
-                && this
-                    .workspace
-                    .read(cx)
-                    .active()
-                    .and_then(Target::path)
-                    .is_some()
-            {
-                this.mode = PanelMode::Details;
-                cx.notify();
-            }
-        });
         let agent = cx.new(|cx| Agent::new(workspace.clone(), cx));
-        let room = cx.new(|cx| Room::new(agent.clone(), workspace.clone(), cx));
-        let command = cx.new(|cx| Command::new(agent.clone(), workspace.clone(), window, cx));
-        let asked = cx.subscribe(&command, |this: &mut Self, _, _: &Asked, cx| {
-            let otake = cx.global_mut::<Otake>();
-            if !otake.prefs.right_open {
-                otake.prefs.right_open = true;
-                otake.prefs.save();
-            }
-            this.mode = PanelMode::Agent;
-            cx.notify();
+        let dock = cx.new(|cx| Dock::new(agent.clone(), workspace.clone(), window, cx));
+        let asked = cx.subscribe_in(&dock, window, |this: &mut Self, _, _: &Open, window, cx| {
+            this.open_sheet(window, cx);
         });
+        let sheet =
+            cx.new(|cx| Room::new(agent.clone(), workspace.clone(), Place::Sheet, window, cx));
+        let sheet_events = cx.subscribe_in(
+            &sheet,
+            window,
+            |this: &mut Self, _, event: &RoomEvent, window, cx| match event {
+                RoomEvent::Close => this.close_sheet(window, cx),
+                RoomEvent::OpenPage => {
+                    this.close_sheet(window, cx);
+                    this.workspace
+                        .update(cx, |workspace, cx| workspace.open_agent(cx));
+                }
+            },
+        );
         let details = cx.new(|cx| Details::new(workspace.clone(), cx));
         let focus = cx.focus_handle();
         // Keys reach the frame from the start, before anything was clicked.
@@ -126,9 +113,9 @@ impl Frame {
             app,
             workspace,
             agent,
-            room,
-            command,
-            mode: PanelMode::Agent,
+            dock,
+            sheet,
+            sheet_open: false,
             views: HashMap::new(),
             tree_scroll: UniformListScrollHandle::new(),
             tree_focus: cx.focus_handle(),
@@ -140,7 +127,7 @@ impl Frame {
             followed: None,
             details,
             focus,
-            _subscriptions: vec![observing, failures, tabs, asked],
+            _subscriptions: vec![observing, failures, asked, sheet_events],
         }
     }
 
@@ -171,6 +158,27 @@ impl Frame {
         let otake = cx.global_mut::<Otake>();
         otake.prefs.sidebar_open = !otake.prefs.sidebar_open;
         otake.prefs.save();
+        cx.notify();
+    }
+
+    /// Opens the agent's sheet over the window, with the cursor in its composer.
+    fn open_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sheet_open = true;
+        self.dock
+            .update(cx, |dock, cx| dock.set_sheet_open(true, cx));
+        self.sheet.update(cx, |room, cx| room.reveal(window, cx));
+        cx.notify();
+    }
+
+    /// Closes the sheet; the keys go back to the frame.
+    fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.sheet_open {
+            return;
+        }
+        self.sheet_open = false;
+        self.dock
+            .update(cx, |dock, cx| dock.set_sheet_open(false, cx));
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -460,6 +468,13 @@ impl Render for Frame {
         let view = self.active_view(window, cx);
         let prefs = &cx.global::<Otake>().prefs;
         let (sidebar_open, details_open) = (prefs.sidebar_open, prefs.right_open);
+        let (file_open, on_agent_page) = {
+            let workspace = self.workspace.read(cx);
+            (
+                workspace.active().and_then(Target::path).is_some(),
+                matches!(workspace.active(), Some(Target::Agent)),
+            )
+        };
         let palette = cx.palette().clone();
         let tab_count = self.workspace.read(cx).tabs.len();
         let narrow = right::over_page(window);
@@ -480,7 +495,7 @@ impl Render for Frame {
                 center.child(tabs::render(self, window, cx))
             })
             .child(body)
-            .child(self.command.clone());
+            .when(!on_agent_page, |center| center.child(self.dock.clone()));
 
         div()
             .id("frame")
@@ -534,9 +549,14 @@ impl Render for Frame {
                 this.workspace
                     .update(cx, |workspace, cx| workspace.open_home(cx));
             }))
-            .on_action(cx.listener(|this, _: &FocusCommand, window, cx| {
-                let handle = this.command.read(cx).focus_handle(cx);
-                window.focus(&handle, cx);
+            .on_action(cx.listener(|this, _: &FocusDock, window, cx| {
+                if this.sheet_open {
+                    this.sheet
+                        .update(cx, |room, cx| room.focus_composer(window, cx));
+                } else {
+                    let handle = this.dock.read(cx).focus_handle(cx);
+                    window.focus(&handle, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &Reindex, window, cx| {
                 this.workspace
@@ -563,15 +583,58 @@ impl Render for Frame {
                 frame.child(sidebar::render(self, window, cx))
             })
             .child(center)
-            .when(details_open, |frame| {
+            .when(details_open && file_open, |frame| {
                 frame.child(self.right_panel(narrow, window, &palette, cx))
+            })
+            .when(self.sheet_open, |frame| {
+                frame.child(self.sheet_layer(window, cx))
             })
     }
 }
 
 impl Frame {
-    /// The right panel: one column with the Agent and, while a file is open, the Details
-    /// modes, chosen by a segmented control at its top. Over a narrow window it lies over the
+    /// The sheet: the agent over the window, most of it, with the dim behind. Escape and a click
+    /// outside close it; a click in a dialog the sheet opened (the memories) does not.
+    fn sheet_layer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let palette = cx.palette().clone();
+        let (width, height) = sheet_size(window.viewport_size());
+        let card = div()
+            .id("sheet")
+            .occlude()
+            .flex()
+            .flex_col()
+            .w(width)
+            .h(height)
+            .rounded(px(24.))
+            .bg(palette.bg_modal)
+            .shadow(palette.shadow_modal())
+            .overflow_hidden()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.close_sheet(window, cx);
+                }
+            }))
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                if !ui::dialog_open(window, cx) {
+                    this.close_sheet(window, cx);
+                }
+            }))
+            .child(self.sheet.clone());
+        div()
+            .id("sheet-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(palette.bg_overlay)
+            .child(card)
+            .into_any_element()
+    }
+
+    /// The right panel: the details of the open file. Over a narrow window it lies over the
     /// page instead of taking a column of its own.
     fn right_panel(
         &self,
@@ -580,29 +643,9 @@ impl Frame {
         palette: &Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let file_open = self
-            .workspace
-            .read(cx)
-            .active()
-            .and_then(Target::path)
-            .is_some();
-        let mode = if file_open {
-            self.mode
-        } else {
-            PanelMode::Agent
-        };
-        let index = match mode {
-            PanelMode::Agent => 0,
-            PanelMode::Details => 1,
-        };
-        let view = cx.entity().downgrade();
-        let body = match mode {
-            PanelMode::Agent => self.room.clone().into_any_element(),
-            PanelMode::Details => self.details.clone().into_any_element(),
-        };
         // The panel is a raised card on the page, with 8 px of page around it. Over a narrow
-        // window the details panel keeps 48 px of the page in view, as it did before.
-        let width = if narrow && mode == PanelMode::Details {
+        // window it keeps 48 px of the page in view.
+        let width = if narrow {
             window.viewport_size().width - px(48.)
         } else {
             theme::RIGHT_W
@@ -625,35 +668,41 @@ impl Frame {
                     .rounded(theme::RADIUS_LG)
                     .bg(palette.bg_elev)
                     .shadow(palette.shadow())
-                    .child(panel_column(file_open, index, view, body)),
+                    .child(panel_head(cx))
+                    .child(div().flex_1().min_h_0().child(self.details.clone())),
             )
     }
 }
 
-/// The column of the panel: the segmented control while a file is open, then the body.
-fn panel_column(file_open: bool, index: usize, view: WeakEntity<Frame>, body: AnyElement) -> Div {
+/// The sheet's size in a window: at most 980 px wide and 880 px high, with 24 px of the window
+/// kept at each side and 32 px above and below.
+fn sheet_size(viewport: Size<Pixels>) -> (Pixels, Pixels) {
+    (
+        px(980.).min(viewport.width - px(48.)),
+        px(880.).min(viewport.height - px(64.)),
+    )
+}
+
+/// The head of the details panel: its name and the button that closes it.
+fn panel_head(cx: &App) -> Div {
     div()
-        .size_full()
+        .flex_none()
+        .h(theme::TOPBAR_H)
+        .px(px(16.))
         .flex()
-        .flex_col()
-        .when(file_open, |panel| {
-            panel.child(
-                div().flex_none().px(px(16.)).pt(px(8.)).pb(px(4.)).child(
-                    Segmented::new("panel-mode", vec!["Agent".into(), "Details".into()], index)
-                        .on_change(move |index, _, cx| {
-                            let mode = if index == 0 {
-                                PanelMode::Agent
-                            } else {
-                                PanelMode::Details
-                            };
-                            view.update(cx, |this, cx| {
-                                this.mode = mode;
-                                cx.notify();
-                            })
-                            .ok();
-                        }),
-                ),
-            )
-        })
-        .child(div().flex_1().min_h_0().child(body))
+        .items_center()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(theme::TEXT_UI)
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(cx.palette().text)
+                .child("Details"),
+        )
+        .child(
+            ui::icon_button("close-details", IconName::X, "Close details", px(28.), cx)
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleDetails), cx)),
+        )
 }

@@ -84,6 +84,11 @@ pub(crate) struct Overlays {
 }
 
 impl Overlays {
+    /// Whether a dialog is on screen: a sheet under it takes no click outside as a dismissal.
+    pub(crate) fn dialog_open(&self) -> bool {
+        self.dialog.is_some()
+    }
+
     fn new(_: &mut Window, _: &mut Context<Self>) -> Self {
         Self {
             dialog: None,
