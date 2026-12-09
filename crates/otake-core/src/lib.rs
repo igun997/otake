@@ -8,6 +8,7 @@
 
 pub mod adapter;
 pub mod app;
+pub mod callvideo;
 pub mod diagram;
 pub mod diarize;
 pub mod error;
@@ -26,6 +27,7 @@ pub mod remote;
 pub mod search;
 pub mod session;
 pub mod settings;
+pub mod spelling;
 mod sync;
 pub mod whisper;
 pub mod workspace;

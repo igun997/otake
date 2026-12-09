@@ -16,9 +16,11 @@ notes) to a pluggable knowledge engine. The default engine is
 - **Every file is indexed**: notes, PDF text, and images, audio and video either by reference
   (name and the notes that embed them) or, per kind, through a multimodal model
   (OpenAI-compatible API) whose description or transcript becomes searchable.
-- **Meetings**: recordings are transcribed on your own machine (whisper.cpp, Silero VAD), the
-  voices are told apart (sherpa-onnx), and one click writes structured minutes with decisions,
-  action items and process diagrams, in the language of the meeting.
+- **Meetings**: recordings are transcribed on your own machine (whisper.cpp, Silero VAD), noise
+  is left out, the speakers are named from the recorded call's own screen or told apart by
+  voice (sherpa-onnx), and one click writes structured minutes with decisions, action items,
+  process diagrams and, for a video, pictures of the screens that were discussed, in the
+  language of the meeting.
 - **Documents**: a note becomes a Word or PDF file with its diagrams drawn, its tables an
   Excel workbook with working formulas; agents write documents and workbooks too.
 - **Server and sync**: `otake serve` is the same app headless, behind access tokens; a desktop
@@ -240,13 +242,28 @@ otake speakers install                         # sherpa-onnx and its models (abo
 ```
 
 Speech to text is local (whisper.cpp), a remote OpenAI-compatible `/audio/transcriptions`
-endpoint of its own, or the multimodal chat model. Local speech to text is slow without a
-GPU: budget one to two times the length of the recording for `large-v3-turbo` on a server CPU,
-and less for `small`. `OTAKE_WHISPER_THREADS` overrides the number of threads.
+endpoint of its own, or the multimodal chat model. Local speech to text computes on the GPU
+where whisper.cpp can be built for it: Metal on Apple silicon, CUDA on a machine with an
+NVIDIA card and the CUDA toolkit (`nvcc`). Requirements says which it is. Without a GPU it is
+slow: budget one to two times the length of the recording for `large-v3-turbo` on a server
+CPU, and less for `small`. `OTAKE_WHISPER_THREADS` overrides the number of threads.
 
-Speakers are told apart by voice and numbered (`Speaker 1`, …); name them in the file's side
-panel and the transcript, search and later minutes use the names. A voice is recognized within
-one recording, not across recordings.
+Before whisper listens, a recording is cut to the band of speech (100 Hz to 7.5 kHz), and
+what whisper was not sure of afterwards (words made up from murmur, a cough, a door) is left
+out; a line under the transcript says how much. With a chat model, names and terms that
+speech recognition spelled by ear are put right, and the same line lists every correction.
+
+A video of a call (Google Meet and the like) shows the name of whoever speaks. With a chat
+model that reads pictures, Otake reads those names off the key frames and the speakers come
+out named; a name is an account, so a meeting room's account may be several people. A video
+that names nobody, and audio, fall back to telling the speakers apart by voice: they are
+numbered (`Speaker 1`, …) until you name them in the file's side panel. Either way the
+transcript, search and later minutes use the names. A voice is recognized within one
+recording, not across recordings.
+
+Minutes of a video also get pictures: Otake notes what was shared on screen and when, the
+writer of the minutes picks the screens a topic was about, and their frames are saved next
+to the attachments (`attachments/<name of the minutes>/`) and shown in the minutes.
 
 ### Agents (MCP)
 

@@ -690,8 +690,38 @@ fn speaker_of(segment: &Segment, turns: &[Turn]) -> Option<u32> {
 /// [`render`], so renaming a speaker never rewrites the stored text.
 /// Without turns the plain transcript is returned and no speakers.
 pub fn label(transcript: &Transcript, turns: &[Turn]) -> (String, Vec<SpeakerInfo>) {
+    let (text, speakers, _) = labelled(transcript, turns, true);
+    (text, speakers)
+}
+
+/// [`label`] for turns that come with names (`Turn::speaker` is an index
+/// into `names`): also returns the name of every speaker, by id. A name on
+/// screen for a moment is a person, not clustering noise, and stays.
+pub fn label_named(
+    transcript: &Transcript,
+    turns: &[Turn],
+    names: &[String],
+) -> (String, Vec<SpeakerInfo>, BTreeMap<String, String>) {
+    let (text, speakers, order) = labelled(transcript, turns, false);
+    let named = speakers
+        .iter()
+        .zip(&order)
+        .filter_map(|(speaker, raw)| {
+            let name = names.get(*raw as usize)?;
+            Some((speaker.id.clone(), name.clone()))
+        })
+        .collect();
+    (text, speakers, named)
+}
+
+/// The dialogue, its speakers, and the raw speaker behind each of them.
+fn labelled(
+    transcript: &Transcript,
+    turns: &[Turn],
+    fold_minor: bool,
+) -> (String, Vec<SpeakerInfo>, Vec<u32>) {
     if turns.is_empty() {
-        return (transcript.to_text(), Vec::new());
+        return (transcript.to_text(), Vec::new(), Vec::new());
     }
     // (segment, raw speaker), without empty and looped segments.
     let mut spoken: Vec<(&Segment, u32)> = Vec::new();
@@ -719,7 +749,7 @@ pub fn label(transcript: &Transcript, turns: &[Turn]) -> (String, Vec<SpeakerInf
         let ms = talk.get(&speaker).copied().unwrap_or(0);
         ms < MINOR_MS && ms * MINOR_SHARE < total
     };
-    if talk.keys().any(|speaker| !minor(*speaker)) {
+    if fold_minor && talk.keys().any(|speaker| !minor(*speaker)) {
         let mut last_major = spoken.iter().map(|(_, s)| *s).find(|s| !minor(*s));
         for (_, speaker) in &mut spoken {
             if minor(*speaker) {
@@ -774,7 +804,7 @@ pub fn label(transcript: &Transcript, turns: &[Turn]) -> (String, Vec<SpeakerInf
             seconds: ms / 1000,
         })
         .collect();
-    (out, speakers)
+    (out, speakers, order)
 }
 
 fn default_name(id: &str) -> String {
@@ -856,6 +886,7 @@ mod tests {
             start_ms: start_s * 1000,
             end_ms: end_s * 1000,
             text: text.into(),
+            confidence: None,
         }
     }
 
@@ -1141,5 +1172,27 @@ mod tests {
         assert!(set("S1", " ").unwrap().is_empty());
         assert!(set("S2", "x").is_err());
         assert!(set("S1", "{{S1}}").is_err());
+    }
+
+    #[test]
+    fn named_turns_give_every_speaker_a_name_however_briefly_they_speak() {
+        let heard = transcript(vec![
+            segment(0, 60, "Selamat sore semuanya, kita mulai."),
+            segment(60, 63, "Dinda dari Prismatech."),
+            segment(63, 400, "Baik, kita lanjut ke agenda."),
+        ]);
+        // Speaker 1 of the video is never heard: names follow who speaks.
+        let turns = [turn(0, 60, 2), turn(60, 63, 0), turn(63, 400, 2)];
+        let names = ["Adinda".to_owned(), "Deni".to_owned(), "Panji".to_owned()];
+        let (text, speakers, named) = label_named(&heard, &turns, &names);
+        assert_eq!(speakers.len(), 2);
+        assert_eq!(named["S1"], "Panji");
+        assert_eq!(named["S2"], "Adinda");
+        assert!(
+            render(&text, &speakers, &named).contains("[00:01:00] Adinda: Dinda dari Prismatech."),
+            "{text}"
+        );
+        // The same turns as voices: three seconds of a voice are noise.
+        assert_eq!(label(&heard, &turns).1.len(), 1);
     }
 }

@@ -11,11 +11,12 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
+use crate::callvideo::{self, Shot};
 use crate::diarize::{self, SpeakerInfo};
 use crate::kind::Kind;
 use crate::llm::{LlmClient, Part};
 use crate::settings::{LlmSettings, SttMode, SttSettings, VideoStrategy};
-use crate::{paths, whisper, Error, Result};
+use crate::{paths, spelling, whisper, Error, Result};
 
 const MAX_TEXT_CHARS: usize = 1_500_000;
 const PDF_TIMEOUT: Duration = Duration::from_secs(180);
@@ -29,6 +30,9 @@ const SUMMARY_INPUT_CHARS: usize = 60_000;
 /// A transcript longer than that is read in this many stretches, spread from
 /// its beginning to its end.
 const SUMMARY_STRETCHES: usize = 6;
+/// In the `model` of a recording whose speakers carry the names its video
+/// showed.
+pub(crate) const NAMES_FROM_VIDEO: &str = "names from the video";
 
 /// Text derived from one file's content.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -176,7 +180,7 @@ fn need_ffmpeg(why: &str) -> Result<()> {
     }
 }
 
-async fn run(command: &mut Command) -> Result<Vec<u8>> {
+pub(crate) async fn run(command: &mut Command) -> Result<Vec<u8>> {
     command
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
@@ -240,6 +244,8 @@ pub struct Described {
     /// What produced it, for display: a chat model, `whisper small`, or both.
     pub model: String,
     pub speakers: Vec<SpeakerInfo>,
+    /// Names the recording itself gave its speakers, by speaker id.
+    pub names: BTreeMap<String, String>,
 }
 
 /// Describes or transcribes one image, audio or video file.
@@ -250,6 +256,8 @@ pub struct MediaProcessor {
     chat: Option<LlmClient>,
     /// Where the words whisper heard in this file are kept.
     heard: Option<PathBuf>,
+    /// Where what was read off a video (who speaks, what is shared) is kept.
+    watched: Option<PathBuf>,
 }
 
 /// Audio ready to be sent: the bytes, their container, and how much of the
@@ -267,6 +275,8 @@ struct Spoken {
     text: String,
     model: String,
     speakers: Vec<SpeakerInfo>,
+    /// Names read off the recording, by speaker id.
+    names: BTreeMap<String, String>,
     /// A Markdown remark for the reader about what could not be done.
     note: String,
 }
@@ -360,6 +370,7 @@ impl MediaProcessor {
             stt,
             chat,
             heard: None,
+            watched: None,
         }
     }
 
@@ -368,9 +379,12 @@ impl MediaProcessor {
     /// of the words changes: the speakers, the summary.
     pub fn keeping_transcripts(mut self, dir: &Path, content_hash: &str) -> MediaProcessor {
         let stt = &self.stt;
-        let how = format!("{}|{}|{}", stt.local.model, stt.language, stt.vad);
+        // The trailing number is the way a recording is prepared for whisper:
+        // 2 keeps the band of speech only and how sure whisper is of each segment.
+        let how = format!("{}|{}|{}|2", stt.local.model, stt.language, stt.vad);
         let how = &crate::sha256_hex(how.as_bytes())[..8];
         self.heard = Some(dir.join(format!("{content_hash}-{how}.json")));
+        self.watched = Some(watched_file(dir, content_hash));
         self
     }
 
@@ -442,6 +456,7 @@ impl MediaProcessor {
                 text: self.image(path, &name).await?,
                 model: self.llm.model.clone(),
                 speakers: Vec::new(),
+                names: BTreeMap::new(),
             },
             Kind::Audio => self.audio(path, &name, progress).await?,
             Kind::Video => self.video(path, &name, progress).await?,
@@ -576,11 +591,36 @@ impl MediaProcessor {
         Ok(paragraphs.join("\n\n"))
     }
 
+    /// Who speaks and what is shared in the video at `path`, from an earlier
+    /// look when there was one.
+    async fn watched(
+        &self,
+        path: &Path,
+        length_secs: f64,
+        chat: &LlmClient,
+        progress: &(dyn Fn(u8) + Send + Sync),
+    ) -> Result<Vec<Shot>> {
+        if let Some(kept) = &self.watched {
+            if let Some(shots) = callvideo::kept(kept).await {
+                return Ok(shots);
+            }
+        }
+        let shots = callvideo::watch(path, length_secs, chat, &self.llm.model, progress).await?;
+        if let Some(kept) = &self.watched {
+            if let Err(e) = callvideo::keep(kept, &shots).await {
+                tracing::warn!("could not keep what {} shows: {e}", path.display());
+            }
+        }
+        Ok(shots)
+    }
+
     /// The speech of `path` by the configured speech-to-text; `None` in chat
-    /// mode, where the audio itself goes to the chat model.
+    /// mode, where the audio itself goes to the chat model. `video_secs` is
+    /// the length of a video: its picture may name who speaks.
     async fn spoken(
         &self,
         path: &Path,
+        video_secs: Option<f64>,
         progress: &(dyn Fn(u8) + Send + Sync),
     ) -> Result<Option<Spoken>> {
         match self.stt.mode {
@@ -589,26 +629,58 @@ impl MediaProcessor {
                 text: self.remote_transcript(path).await?,
                 model: self.stt.remote.model.clone(),
                 speakers: Vec::new(),
+                names: BTreeMap::new(),
                 note: String::new(),
             })),
             SttMode::Local => {
                 let model = &self.stt.local.model;
                 let mut model_label = format!("whisper {model}");
                 if !self.stt.speakers {
-                    let transcript = self.heard(path, progress).await?;
+                    let (transcript, noise) = self.heard(path, progress).await?.without_noise();
                     return Ok(Some(Spoken {
                         text: transcript.to_text(),
                         model: model_label,
                         speakers: Vec::new(),
-                        note: String::new(),
+                        names: BTreeMap::new(),
+                        note: noise_note(noise),
                     }));
                 }
                 // One after the other: on the same cores the two are slower
                 // together than in turn (measured: whisper fell to a quarter
                 // of its speed). Telling the speakers apart is the last fifth.
                 let listening = |percent: u8| progress(percent / 5 * 4);
-                let transcript = self.heard(path, &listening).await?;
+                let (transcript, noise) = self.heard(path, &listening).await?.without_noise();
                 let telling = |percent: u8| progress(80 + percent / 5);
+                let mut note = noise_note(noise);
+
+                // A recorded call writes the name of whoever speaks on their
+                // tile: surer than telling voices apart, which stays the way
+                // for a video that names nobody and for audio.
+                if let (Some(length_secs), Some(chat)) = (video_secs, self.chat.as_ref()) {
+                    match self.watched(path, length_secs, chat, &telling).await {
+                        Ok(shots) => {
+                            let length_ms = (length_secs * 1000.0) as u64;
+                            if let Some(named) = callvideo::speakers(&shots, length_ms) {
+                                let (text, speakers, names) =
+                                    diarize::label_named(&transcript, &named.turns, &named.names);
+                                model_label.push_str(" + ");
+                                model_label.push_str(NAMES_FROM_VIDEO);
+                                return Ok(Some(Spoken {
+                                    text,
+                                    model: model_label,
+                                    speakers,
+                                    names,
+                                    note,
+                                }));
+                            }
+                        }
+                        Err(e) => tracing::warn!(
+                            "the speakers of {} were not read off the video: {e}",
+                            path.display()
+                        ),
+                    }
+                }
+
                 let turns = diarize::turns_of(path, &telling).await;
                 Ok(Some(match turns {
                     Ok(turns) => {
@@ -618,25 +690,74 @@ impl MediaProcessor {
                             text,
                             model: model_label,
                             speakers,
-                            note: String::new(),
+                            names: BTreeMap::new(),
+                            note,
                         }
                     }
                     // The transcript is still worth having without them.
-                    Err(e) => Spoken {
-                        text: transcript.to_text(),
-                        model: model_label,
-                        speakers: Vec::new(),
-                        note: format!("\n\n> The speakers were not told apart: {e}"),
-                    },
+                    Err(e) => {
+                        note.push_str(&format!("\n\n> The speakers were not told apart: {e}"));
+                        Spoken {
+                            text: transcript.to_text(),
+                            model: model_label,
+                            speakers: Vec::new(),
+                            names: BTreeMap::new(),
+                            note,
+                        }
+                    }
                 }))
             }
         }
     }
 
+    /// `spoken` with the names and terms speech recognition misspelled put
+    /// right, as far as the chat model is sure of them; unchanged without a
+    /// chat model, or when it has no answer.
+    async fn respelled(&self, name: &str, mut spoken: Spoken) -> Spoken {
+        let Some(chat) = self.chat.as_ref() else {
+            return spoken;
+        };
+        // A video's own screen spells its people and what they talk about.
+        let shots = match &self.watched {
+            Some(kept) => callvideo::kept(kept).await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let mut people: Vec<String> = Vec::new();
+        let mut shown: Vec<String> = Vec::new();
+        for shot in &shots {
+            if !shot.speaker.is_empty() && !people.contains(&shot.speaker) {
+                people.push(shot.speaker.clone());
+            }
+            if !shot.screen.is_empty() && !shown.contains(&shot.screen) && shown.len() < 60 {
+                shown.push(shot.screen.clone());
+            }
+        }
+        let readable = diarize::render(&spoken.text, &spoken.speakers, &spoken.names);
+        let (cut_note, excerpt) = summary_input(&readable);
+        let prompt = spelling::prompt(name, &people, &shown, cut_note, &excerpt);
+        let answer = match chat
+            .chat(&self.llm.model, spelling::SYSTEM, &[Part::Text(prompt)])
+            .await
+        {
+            Ok(answer) => answer,
+            Err(e) => {
+                tracing::warn!("the spelling of {name} was not checked: {e}");
+                return spoken;
+            }
+        };
+        let corrections = spelling::parse(&answer);
+        let (text, made) = spelling::apply(&spoken.text, &corrections);
+        spoken.text = text;
+        spoken
+            .note
+            .push_str(&spelling::note(&corrections, &made, &self.llm.model));
+        spoken
+    }
+
     /// A summary and keywords of a transcript, when a chat model is there.
     async fn summary(&self, name: &str, spoken: &Spoken) -> Option<String> {
         let chat = self.chat.as_ref()?;
-        let readable = diarize::render(&spoken.text, &spoken.speakers, &BTreeMap::new());
+        let readable = diarize::render(&spoken.text, &spoken.speakers, &spoken.names);
         let (cut_note, excerpt) = summary_input(&readable);
         let prompt = format!(
             "This is the transcript of a recording (file name: {name}).{cut_note}\n\n\
@@ -663,9 +784,10 @@ impl MediaProcessor {
         name: &str,
         progress: &(dyn Fn(u8) + Send + Sync),
     ) -> Result<Described> {
-        let Some(spoken) = self.spoken(path, progress).await? else {
+        let Some(spoken) = self.spoken(path, None, progress).await? else {
             return self.audio_by_chat(path, name).await;
         };
+        let spoken = self.respelled(name, spoken).await;
         let summary = self.summary(name, &spoken).await;
         let model = match &summary {
             Some(_) => format!("{} + {}", spoken.model, self.llm.model),
@@ -676,6 +798,7 @@ impl MediaProcessor {
             text: format!("{lead}## Transcript\n\n{}{}", spoken.text, spoken.note),
             model,
             speakers: spoken.speakers,
+            names: spoken.names,
         })
     }
 
@@ -702,6 +825,7 @@ impl MediaProcessor {
             text: format!("{answer}{note}"),
             model: self.llm.model.clone(),
             speakers: Vec::new(),
+            names: BTreeMap::new(),
         })
     }
 
@@ -716,6 +840,7 @@ impl MediaProcessor {
                 text: self.video_whole(path, name).await?,
                 model: self.llm.model.clone(),
                 speakers: Vec::new(),
+                names: BTreeMap::new(),
             }),
             VideoStrategy::Frames => self.video_frames(path, name, progress).await,
         }
@@ -805,9 +930,13 @@ impl MediaProcessor {
         need_ffmpeg("Processing a video")?;
         let duration = duration_secs(path).await?;
         let spoken = if has_audio_stream(path).await {
-            self.spoken(path, progress).await?
+            self.spoken(path, Some(duration), progress).await?
         } else {
             None
+        };
+        let spoken = match spoken {
+            Some(spoken) => Some(self.respelled(name, spoken).await),
+            None => None,
         };
         // Without a chat model the picture stays undescribed, but what is said is still found.
         let Some(chat) = self.chat.as_ref() else {
@@ -816,6 +945,7 @@ impl MediaProcessor {
                 text: format!("## Transcript\n\n{}{}", spoken.text, spoken.note),
                 model: spoken.model,
                 speakers: spoken.speakers,
+                names: spoken.names,
             });
         };
         let frames = self.frames(path, duration).await?;
@@ -828,7 +958,7 @@ impl MediaProcessor {
         let model = &self.llm.model;
 
         if let Some(spoken) = spoken {
-            let readable = diarize::render(&spoken.text, &spoken.speakers, &BTreeMap::new());
+            let readable = diarize::render(&spoken.text, &spoken.speakers, &spoken.names);
             let (cut_note, excerpt) = summary_input(&readable);
             let prompt = Self::video_prompt(&format!(
                 "{intro} A transcript of its audio track follows; under \"Transcript\" write only \"See the full transcript below\".{cut_note}\n\nAudio transcript:\n{excerpt}"
@@ -843,6 +973,7 @@ impl MediaProcessor {
                 ),
                 model: format!("{model} + {}", spoken.model),
                 speakers: spoken.speakers,
+                names: spoken.names,
             });
         }
 
@@ -850,6 +981,7 @@ impl MediaProcessor {
             text,
             model: model.clone(),
             speakers: Vec::new(),
+            names: BTreeMap::new(),
         };
         if !has_audio_stream(path).await {
             let mut parts = vec![Part::Text(Self::video_prompt(&format!(
@@ -882,6 +1014,28 @@ impl MediaProcessor {
             }
         }
     }
+}
+
+/// Where what was read off the video with this content is kept, in the
+/// folder of the kept transcripts.
+pub fn watched_file(dir: &Path, content_hash: &str) -> PathBuf {
+    dir.join(format!("{content_hash}.call.json"))
+}
+
+/// What the reader is told about speech left out as noise.
+fn noise_note(noise: whisper::Noise) -> String {
+    if noise.passages == 0 {
+        return String::new();
+    }
+    let passages = if noise.passages == 1 {
+        "1 passage".to_owned()
+    } else {
+        format!("{} passages", noise.passages)
+    };
+    format!(
+        "\n\n> Left out as noise: {passages} ({}) where the words could not be made out.",
+        format_duration(noise.ms as f64 / 1000.0)
+    )
 }
 
 /// `secs` seconds of `path` from `start`, as a mono 16 kHz mp3.

@@ -51,6 +51,18 @@ const BASE_DEADLINE: Duration = Duration::from_secs(600);
 /// Allowance per second of audio. CPU transcription of the larger models runs
 /// slower than real time; a deadline that generous only catches a hang.
 const SLOWEST_REALTIME_FACTOR: u64 = 6;
+/// What every recording goes through before it is listened to: the band
+/// speech lives in. Below it is rumble and hum, above it hiss. Measured on a
+/// meeting with a room far from its microphone: sentences made up from the
+/// room's murmur went away, and over ten minutes of plain talk the segments
+/// whisper was sure of (0.9 and up) went from 58 to 100 with nothing lost.
+const SPEECH_BAND: &str = "highpass=f=100,lowpass=f=7500";
+/// A segment whisper is less sure of than this is noise: words made up from
+/// murmur, a cough, a door. In the same measurements made-up sentences came
+/// with 0.34 to 0.55, speech with 0.8 to 1.0.
+const NOISE_CONFIDENCE: f32 = 0.6;
+/// In Otake's build directory: what the build computes on (`Metal`, `CUDA`, `CPU`).
+const ACCELERATION_FILE: &str = "acceleration";
 
 /// A model whisper.cpp publishes for download.
 #[derive(Debug, Clone, Serialize)]
@@ -111,6 +123,8 @@ pub struct WhisperProbe {
     pub missing_build_tools: Vec<&'static str>,
     /// Unix, and no build tool is missing.
     pub buildable: bool,
+    /// What Otake's own build computes on: `Metal` or `CUDA` (a GPU), or `CPU`.
+    pub acceleration: Option<String>,
 }
 
 /// Look for a usable `whisper-cli` and the models installed next to it.
@@ -118,6 +132,20 @@ pub async fn probe() -> WhisperProbe {
     let found = find_binary();
     let source = found.as_ref().map(|(_, source)| *source);
     let version = (source == Some("otake")).then(|| PINNED_VERSION.to_owned());
+    let acceleration = match (source, build_dir()) {
+        (Some("otake"), Ok(dir)) => Some(
+            tokio::fs::read_to_string(dir.join(ACCELERATION_FILE))
+                .await
+                .map(|kept| kept.trim().to_owned())
+                // A build from before this was written down: whisper.cpp
+                // computes on Metal on Apple silicon without being asked.
+                .unwrap_or_else(|_| match gpu_for_build() {
+                    Some((name, None)) => name.to_owned(),
+                    _ => "CPU".to_owned(),
+                }),
+        ),
+        _ => None,
+    };
     let missing_build_tools = missing_build_tools();
     let buildable = cfg!(unix) && missing_build_tools.is_empty();
 
@@ -140,6 +168,7 @@ pub async fn probe() -> WhisperProbe {
         vad,
         missing_build_tools,
         buildable,
+        acceleration,
     }
 }
 
@@ -184,31 +213,30 @@ pub async fn install_binary(step: &(dyn Fn(&str) + Send + Sync)) -> Result<()> {
     tokio::fs::create_dir_all(&src).await?;
     unpack(&archive, &src).await?;
 
-    step("Building (this takes a few minutes)");
     let log = work.path().join("build.log");
-    let jobs = cores().min(MAX_BUILD_JOBS).to_string();
-    // The verified build uses Makefiles; with only ninja installed, ask cmake for it.
-    let mut configure = vec![
-        "-B",
-        "build",
-        "-DCMAKE_BUILD_TYPE=Release",
-        "-DBUILD_SHARED_LIBS=OFF",
-        "-DWHISPER_BUILD_TESTS=OFF",
-        "-DWHISPER_BUILD_EXAMPLES=ON",
-    ];
-    if on_path("make").is_none() {
-        configure.extend(["-G", "Ninja"]);
-    }
-    run_logged("cmake", &configure, &src, &log).await?;
-    let compile = [
-        "--build",
-        "build",
-        "-j",
-        jobs.as_str(),
-        "--target",
-        "whisper-cli",
-    ];
-    run_logged("cmake", &compile, &src, &log).await?;
+    let acceleration = match gpu_for_build() {
+        Some((name, flag)) => {
+            step(&format!(
+                "Building for the GPU ({name}) (this takes a few minutes)"
+            ));
+            match build(&src, &log, flag).await {
+                Ok(()) => name,
+                // A GPU whose toolkit the build does not accept still gets speech to text.
+                Err(e) if flag.is_some() => {
+                    tracing::warn!("the {name} build of whisper.cpp failed: {e}");
+                    step("The GPU build failed; building for the CPU (this takes a few minutes)");
+                    build(&src, &log, None).await?;
+                    "CPU"
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        None => {
+            step("Building (this takes a few minutes)");
+            build(&src, &log, None).await?;
+            "CPU"
+        }
+    };
 
     let built = src.join("build").join("bin").join(BINARY);
     if !built.is_file() {
@@ -224,11 +252,55 @@ pub async fn install_binary(step: &(dyn Fn(&str) + Send + Sync)) -> Result<()> {
     }
     tokio::fs::create_dir_all(&staging).await?;
     tokio::fs::rename(&built, staging.join(BINARY)).await?;
+    tokio::fs::write(staging.join(ACCELERATION_FILE), acceleration).await?;
     if target.exists() {
         tokio::fs::remove_dir_all(&target).await?;
     }
     tokio::fs::rename(&staging, &target).await?;
     Ok(())
+}
+
+/// The GPU whisper.cpp can be built for on this machine: its name, and the
+/// cmake switch when it is not on by default. Apple silicon computes on Metal
+/// without being asked; an NVIDIA card needs the CUDA toolkit to build for.
+fn gpu_for_build() -> Option<(&'static str, Option<&'static str>)> {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return Some(("Metal", None));
+    }
+    (on_path("nvidia-smi").is_some() && on_path("nvcc").is_some())
+        .then_some(("CUDA", Some("-DGGML_CUDA=ON")))
+}
+
+/// Configure and compile `whisper-cli` in `src/build`, from nothing.
+async fn build(src: &Path, log: &Path, gpu_flag: Option<&str>) -> Result<()> {
+    let out = src.join("build");
+    if out.exists() {
+        tokio::fs::remove_dir_all(&out).await?;
+    }
+    let jobs = cores().min(MAX_BUILD_JOBS).to_string();
+    // The verified build uses Makefiles; with only ninja installed, ask cmake for it.
+    let mut configure = vec![
+        "-B",
+        "build",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DBUILD_SHARED_LIBS=OFF",
+        "-DWHISPER_BUILD_TESTS=OFF",
+        "-DWHISPER_BUILD_EXAMPLES=ON",
+    ];
+    configure.extend(gpu_flag);
+    if on_path("make").is_none() {
+        configure.extend(["-G", "Ninja"]);
+    }
+    run_logged("cmake", &configure, src, log).await?;
+    let compile = [
+        "--build",
+        "build",
+        "-j",
+        jobs.as_str(),
+        "--target",
+        "whisper-cli",
+    ];
+    run_logged("cmake", &compile, src, log).await
 }
 
 /// Download one model, and the VAD model when it is missing. Downloads resume
@@ -266,6 +338,10 @@ pub struct Segment {
     pub start_ms: u64,
     pub end_ms: u64,
     pub text: String,
+    /// How sure whisper is of the words, 0 to 1: the mean probability of
+    /// their tokens. `None` for a transcript made before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -274,7 +350,42 @@ pub struct Transcript {
     pub segments: Vec<Segment>,
 }
 
+/// What was left out of a transcript as noise.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Noise {
+    pub passages: usize,
+    pub ms: u64,
+}
+
 impl Transcript {
+    /// The transcript without the segments whisper was not sure of, and what
+    /// that left out. Runs of such segments count as one passage.
+    pub fn without_noise(&self) -> (Transcript, Noise) {
+        let mut noise = Noise::default();
+        let mut in_noise = false;
+        let mut segments = Vec::with_capacity(self.segments.len());
+        for segment in &self.segments {
+            if segment
+                .confidence
+                .is_some_and(|confidence| confidence < NOISE_CONFIDENCE)
+            {
+                noise.ms += segment.end_ms.saturating_sub(segment.start_ms);
+                if !in_noise {
+                    noise.passages += 1;
+                }
+                in_noise = true;
+            } else {
+                in_noise = false;
+                segments.push(segment.clone());
+            }
+        }
+        let transcript = Transcript {
+            language: self.language.clone(),
+            segments,
+        };
+        (transcript, noise)
+    }
+
     /// Readable text for search and for a reader: paragraphs of about a minute
     /// of speech, each starting with `[hh:mm:ss]`. Segments are joined with
     /// single spaces, and a segment repeating the one before it is dropped,
@@ -378,7 +489,7 @@ pub async fn transcribe(
         .arg(language)
         .arg("-t")
         .arg(threads().to_string())
-        .arg("-oj")
+        .arg("-ojf")
         .arg("-of")
         .arg(&output_prefix)
         .arg("-pp");
@@ -686,12 +797,14 @@ pub(crate) async fn wav_seconds(wav: &Path) -> Result<u64> {
     Ok(bytes.saturating_sub(WAV_HEADER_BYTES) / WAV_BYTES_PER_SECOND)
 }
 
-/// Convert any media file to the 16 kHz mono WAV whisper reads reliably.
+/// Convert any media file to the 16 kHz mono WAV whisper reads reliably,
+/// keeping the band of speech only (see [`SPEECH_BAND`]).
 pub(crate) async fn to_wav(input: &Path, wav: &Path) -> Result<()> {
     let output = Command::new("ffmpeg")
         .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(input)
-        .args(["-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"])
+        .args(["-vn", "-af", SPEECH_BAND])
+        .args(["-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"])
         .arg(wav)
         .stdin(Stdio::null())
         .kill_on_drop(true)
@@ -803,6 +916,28 @@ struct RawResult {
 struct RawSegment {
     offsets: RawOffsets,
     text: String,
+    #[serde(default)]
+    tokens: Vec<RawToken>,
+}
+
+#[derive(Deserialize)]
+struct RawToken {
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    p: f32,
+}
+
+/// The mean probability of a segment's words. Tokens like `[_BEG_]` and
+/// `[_TT_150]` mark time, not speech.
+fn confidence(tokens: &[RawToken]) -> Option<f32> {
+    let (sum, count) = tokens
+        .iter()
+        .filter(|token| !token.text.starts_with("[_"))
+        .fold((0.0_f32, 0_u32), |(sum, count), token| {
+            (sum + token.p, count + 1)
+        });
+    (count > 0).then(|| sum / count as f32)
 }
 
 #[derive(Deserialize)]
@@ -811,7 +946,7 @@ struct RawOffsets {
     to: u64,
 }
 
-/// Read the JSON that `whisper-cli -oj` writes. Offsets are milliseconds.
+/// Read the JSON that `whisper-cli -ojf` writes. Offsets are milliseconds.
 /// Segments with no text are dropped.
 fn parse_output(json: &[u8]) -> Result<Transcript> {
     let raw: RawOutput = serde_json::from_slice(json)
@@ -825,6 +960,7 @@ fn parse_output(json: &[u8]) -> Result<Transcript> {
                 start_ms: segment.offsets.from,
                 end_ms: segment.offsets.to,
                 text: text.to_owned(),
+                confidence: confidence(&segment.tokens),
             })
         })
         .collect();
@@ -863,6 +999,7 @@ mod tests {
             start_ms,
             end_ms,
             text: text.to_owned(),
+            confidence: None,
         }
     }
 
@@ -945,5 +1082,38 @@ mod tests {
         assert_eq!(parse_progress("progress = 100%"), Some(100));
         assert_eq!(parse_progress("progress = abc%"), None);
         assert_eq!(parse_progress("loading model"), None);
+    }
+
+    #[test]
+    fn segments_whisper_is_unsure_of_are_left_out_as_noise() {
+        // How sure whisper is comes from the words, not from the time marks.
+        let json = r#"{"result":{"language":"id"},"transcription":[
+            {"offsets":{"from":0,"to":4000},"text":" Selamat pagi.","tokens":[
+                {"text":"[_BEG_]","p":0.1},{"text":" Selamat","p":0.9},{"text":" pagi","p":1.0},{"text":"[_TT_200]","p":0.2}]},
+            {"offsets":{"from":4000,"to":6000},"text":" Panak Yesus.","tokens":[{"text":" Panak","p":0.3},{"text":" Yesus","p":0.4}]},
+            {"offsets":{"from":6000,"to":9000},"text":" Menolong-nolong.","tokens":[{"text":" Menolong","p":0.5}]},
+            {"offsets":{"from":9000,"to":12000},"text":" Kita mulai.","tokens":[{"text":" Kita","p":0.8},{"text":" mulai","p":0.9}]},
+            {"offsets":{"from":12000,"to":13000},"text":" Hm.","tokens":[{"text":" Hm","p":0.2}]}
+        ]}"#;
+        let heard = parse_output(json.as_bytes()).unwrap();
+        assert_eq!(heard.segments[0].confidence, Some(0.95));
+        let (clean, noise) = heard.without_noise();
+        let kept: Vec<&str> = clean.segments.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(kept, ["Selamat pagi.", "Kita mulai."]);
+        // Two unsure segments in a row are one passage.
+        assert_eq!(
+            noise,
+            Noise {
+                passages: 2,
+                ms: 6000
+            }
+        );
+
+        // A transcript kept before confidence was is taken as it is.
+        let old = Transcript {
+            language: "id".into(),
+            segments: vec![segment(0, 1000, "Pagi.")],
+        };
+        assert_eq!(old.without_noise(), (old.clone(), Noise::default()));
     }
 }

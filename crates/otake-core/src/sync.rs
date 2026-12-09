@@ -652,6 +652,7 @@ impl Session {
                     text: remote.template.unwrap_or(text),
                     model: remote.model.unwrap_or_default(),
                     speakers: remote.speakers,
+                    names: Names::new(),
                 },
                 remote.names,
             )),
@@ -704,7 +705,10 @@ impl Session {
                 processor
                     .describe(entry.kind, &self.workspace.abs(&entry.path)?, &report)
                     .await
-                    .map(|described| (described, Names::new()))
+                    .map(|mut described| {
+                        let names = std::mem::take(&mut described.names);
+                        (described, names)
+                    })
             }
         };
         let derived = match (outcome, previous) {

@@ -363,13 +363,13 @@ type MediaState = {
   status: "reference" | "queued" | "processing" | "done" | "failed";
   text: string | null;       // generated description / transcript / extracted text (Markdown)
   error: string | null;
-  model: string | null;      // what produced it, e.g. "whisper small" or the chat model
+  model: string | null;      // what produced it, e.g. "whisper small", the chat model, "… + names from the video"
   processed_at: number | null;
   speakers: Speaker[] | null;  // audio and video transcribed with `stt.speakers`
 };
 type Speaker = {
   id: string;                // "S1", "S2", …: stable for this file's content
-  name: string;              // "" until someone names the voice
+  name: string;              // read off a recorded call's screen when it shows one, else "" until someone names the voice
   seconds: number;           // how long this voice speaks
 };
 type MinutesState = {
@@ -415,10 +415,17 @@ path, (2) that path plus `.md`, (3) the same two relative to the linking note's 
 (4) a file whose name, or name without `.md`, equals it ignoring case; with several
 candidates the one in the linking note's folder wins, then the shortest path.
 
+A transcript leaves out what speech recognition was not sure of, and with a chat model has the
+names and terms it misspelled put right; a quoted line under it says how much was left out and
+lists the corrections. The speakers of a recorded call carry the names its video showed.
+
 Minutes are a Markdown note: front matter (`type: minutes`, `source`, `date`), a header table,
 agenda, summary, discussion per topic, numbered decisions, an action-item table, risks, open
-points, and Mermaid diagrams where the meeting described a flow or a schedule. They are written
-in the language of the transcript and never state what the recording does not.
+points, and Mermaid diagrams where the meeting described a flow or a schedule. Minutes of a
+video embed pictures of the screens a topic was about (`![[…/screen-hh-mm-ss.jpg]]`, saved in
+a folder named after the note in the attachments folder; pictures of an earlier run that the
+new minutes no longer show go to the trash). They are written in the language of the
+transcript and never state what the recording does not.
 
 ## Storage
 

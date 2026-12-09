@@ -1162,6 +1162,7 @@ mod tests {
                 vad: false,
                 missing_build_tools: vec!["cmake"],
                 buildable: false,
+                acceleration: None,
             },
             diarize: DiarizeProbe {
                 ready: false,

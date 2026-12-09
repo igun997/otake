@@ -6,8 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio::process::Command;
 
-use crate::history::{carried, current, Hint};
+use crate::callvideo::{self, Screen};
+use crate::history::{carried, current};
 use crate::kind::Kind;
 use crate::llm::LlmClient;
 use crate::media::Derived;
@@ -15,7 +17,15 @@ use crate::minutes;
 use crate::remote::Server;
 use crate::session::{lock, Event, FileMeta, Session};
 use crate::workspace::Entry;
-use crate::{diarize, paths, Error, Result};
+use crate::{diarize, paths, whisper, Error, Result};
+
+/// A picture of a screen, to go into the workspace next to the minutes.
+struct Picture {
+    /// Index of the screen it shows.
+    screen: usize,
+    path: String,
+    data: Vec<u8>,
+}
 
 /// How often a linked workspace asks its server how the minutes are doing.
 const REMOTE_POLL: Duration = Duration::from_secs(5);
@@ -279,27 +289,163 @@ impl Session {
             .await
             .ok()
             .map(|seconds| seconds.round() as u64);
+        let screens = self
+            .screens_of(entry, &client, &llm.model, length_secs, &step)
+            .await;
         let request = minutes::Request {
             transcript: &transcript,
             recording: &entry.path,
             recorded_ms: entry.mtime,
             length_secs,
             speakers: &speakers,
+            named_on_screen: derived
+                .model
+                .as_deref()
+                .is_some_and(|model| model.contains(crate::media::NAMES_FROM_VIDEO)),
+            screens: &screens,
             language: &llm.language,
         };
         let note = minutes::write(&client, &llm.model, &request, &step).await?;
 
         let note_path = self.minutes_path(&entry.path)?;
+        let pictures_dir = paths::normalize_entry(&paths::join(
+            &self.settings().attachments.folder,
+            paths::stem(paths::name(&note_path)),
+        ))?;
+        let asked = minutes::screens_asked(&note, screens.len());
+        let pictures = if asked.is_empty() {
+            Vec::new()
+        } else {
+            step("Taking pictures of the screens");
+            self.pictures(entry, &pictures_dir, &screens, &asked).await
+        };
+        let placed: BTreeMap<usize, String> = pictures
+            .iter()
+            .map(|picture| (picture.screen, picture.path.clone()))
+            .collect();
+        let note = minutes::with_pictures(&note, &placed);
+        // Pictures of an earlier run that these minutes no longer show.
+        let stale: Vec<String> = self
+            .files_under(&pictures_dir)
+            .into_iter()
+            .filter(|path| {
+                let name = paths::name(path);
+                name.starts_with("screen-")
+                    && name.ends_with(".jpg")
+                    && !placed.values().any(|kept| kept == path)
+            })
+            .collect();
+
         let folder = paths::parent(&note_path);
         if !folder.is_empty() {
             self.workspace.create_dir(folder)?;
         }
+        if !pictures.is_empty() {
+            self.workspace.create_dir(&pictures_dir)?;
+        }
+        let mut touched = vec![note_path.clone()];
+        touched.extend(placed.values().cloned());
+        touched.extend(stale.iter().cloned());
         let by = current();
         let _writing = self.writes.lock().await;
-        let _intent = self.journal.intend(&note_path, Hint::by(by));
+        let _intents = self.intend_all(&touched, by);
+        for picture in &pictures {
+            self.workspace.write_bytes(&picture.path, &picture.data)?;
+        }
+        for old in &stale {
+            self.workspace.trash(old)?;
+        }
         self.workspace.write_text(&note_path, &note)?;
-        self.rescan(vec![note_path.clone()]).await?;
+        self.rescan(touched).await?;
         Ok(note_path)
+    }
+
+    /// What a video recording shared on screen, from the look taken when it
+    /// was transcribed or from a look now. Nothing for audio, and nothing
+    /// when the video cannot be read: the minutes are still worth writing.
+    async fn screens_of(
+        &self,
+        entry: &Entry,
+        client: &LlmClient,
+        model: &str,
+        length_secs: Option<u64>,
+        step: &(dyn Fn(&str) + Send + Sync),
+    ) -> Vec<Screen> {
+        if entry.kind != Kind::Video || !crate::media::ffmpeg_available() {
+            return Vec::new();
+        }
+        let (Some(length_secs), Some(hash)) = (length_secs, self.sync.cached_hash(entry)) else {
+            return Vec::new();
+        };
+        let kept =
+            crate::media::watched_file(&self.workspace.data_dir().join("transcripts"), &hash);
+        let shots = match callvideo::kept(&kept).await {
+            Some(shots) => shots,
+            None => {
+                step("Looking at what was shared on screen");
+                let watched = match self.workspace.abs(&entry.path) {
+                    Ok(video) => {
+                        callvideo::watch(&video, length_secs as f64, client, model, &|_| {}).await
+                    }
+                    Err(e) => Err(e),
+                };
+                match watched {
+                    Ok(shots) => {
+                        if let Err(e) = callvideo::keep(&kept, &shots).await {
+                            tracing::warn!("could not keep what {} shows: {e}", entry.path);
+                        }
+                        shots
+                    }
+                    Err(e) => {
+                        tracing::warn!("the screens of {} were not read: {e}", entry.path);
+                        return Vec::new();
+                    }
+                }
+            }
+        };
+        callvideo::screens(&shots, length_secs * 1000)
+    }
+
+    /// A picture of each of the `asked` screens, named by its time in the
+    /// recording. A screen whose frame cannot be taken gets none.
+    async fn pictures(
+        &self,
+        entry: &Entry,
+        dir: &str,
+        screens: &[Screen],
+        asked: &[usize],
+    ) -> Vec<Picture> {
+        let mut pictures = Vec::new();
+        let (Ok(video), Ok(scratch)) = (self.workspace.abs(&entry.path), tempfile::tempdir())
+        else {
+            return pictures;
+        };
+        for &index in asked {
+            let at_ms = screens[index].at_ms;
+            let name = format!("screen-{}.jpg", whisper::clock(at_ms).replace(':', "-"));
+            let file = scratch.path().join(&name);
+            let taken = crate::media::run(
+                Command::new("ffmpeg")
+                    .args(["-v", "error", "-y", "-ss"])
+                    .arg(format!("{:.3}", at_ms as f64 / 1000.0))
+                    .arg("-i")
+                    .arg(&video)
+                    .args(["-frames:v", "1", "-vf", "scale='min(1600,iw)':-2"])
+                    .args(["-q:v", "3"])
+                    .arg(&file),
+            )
+            .await;
+            match (taken, tokio::fs::read(&file).await) {
+                (Ok(_), Ok(data)) if !data.is_empty() => pictures.push(Picture {
+                    screen: index,
+                    path: paths::join(dir, &name),
+                    data,
+                }),
+                (Err(e), _) => tracing::warn!("no picture of {} at {name}: {e}", entry.path),
+                _ => tracing::warn!("no picture of {} at {name}", entry.path),
+            }
+        }
+        pictures
     }
 
     /// A linked workspace has the server write the minutes: it holds the

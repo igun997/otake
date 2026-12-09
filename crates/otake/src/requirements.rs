@@ -180,7 +180,14 @@ pub async fn list(state: &AppState) -> Vec<Value> {
                 "missing"
             },
             detail: match (&speech.binary, &speech.version) {
-                (Some(path), Some(version)) => format!("{version} at {path}"),
+                (Some(path), Some(version)) => format!(
+                    "{version} at {path}{}",
+                    match speech.acceleration.as_deref() {
+                        Some("CPU") => ", computes on the CPU".to_owned(),
+                        Some(gpu) => format!(", computes on the GPU ({gpu})"),
+                        None => String::new(),
+                    }
+                ),
                 (Some(path), None) => format!("Found at {path}"),
                 (None, _) if speech.missing_build_tools.is_empty() => {
                     "Not installed. Installing builds it from source, which takes a few minutes".to_owned()
