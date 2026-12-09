@@ -713,8 +713,32 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
     }
 }
 
+/// On macOS a program started from Finder or by launchd gets the system's short `PATH`,
+/// without the folders of Homebrew, where ffmpeg, ffprobe and cmake are. This adds those
+/// folders after the ones already there. Call it first in `main`, before any thread starts:
+/// it changes the environment of the process. Elsewhere it does nothing.
+pub fn add_homebrew_to_path() {
+    #[cfg(target_os = "macos")]
+    {
+        let current = std::env::var_os("PATH").unwrap_or_default();
+        let mut folders: Vec<PathBuf> = std::env::split_paths(&current).collect();
+        let before = folders.len();
+        for folder in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            if !folders.iter().any(|known| known == Path::new(folder)) {
+                folders.push(PathBuf::from(folder));
+            }
+        }
+        if folders.len() > before {
+            if let Ok(path) = std::env::join_paths(folders) {
+                std::env::set_var("PATH", path);
+            }
+        }
+    }
+}
+
 /// The `otake` program.
 pub fn main() -> ExitCode {
+    add_homebrew_to_path();
     let cli = Cli::from_args();
     cli.init_logging();
     let outcome = block_on(run(cli));

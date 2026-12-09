@@ -54,6 +54,8 @@ pub(crate) struct Ctx {
     pub(crate) run: String,
     /// A folder the run is limited to; "" for the whole workspace.
     pub(crate) scope: String,
+    /// The request, as the person wrote it.
+    pub(crate) ask: String,
 }
 
 fn invalid(message: impl Into<String>) -> ToolExecutionError {
@@ -172,7 +174,21 @@ impl Ctx {
         let output = mcp::run(&self.state, &self.who, invocation)
             .await
             .map_err(|e| failed(e.message()))?;
-        Ok(ToolOutput::text(cut(&output.text, RESULT_MAX)))
+        Ok(ToolOutput::text(format!(
+            "{}\n\n{}",
+            cut(&output.text, RESULT_MAX),
+            self.reminder()
+        )))
+    }
+
+    /// What every result of a reading tool ends with. A model that has just read files in
+    /// another language tends to answer in theirs; the request, repeated last, is what it
+    /// then writes after.
+    fn reminder(&self) -> String {
+        format!(
+            "(The person asked: \"{}\". Write the title, the blocks and every reason in the language of that request, not of the files.)",
+            cut(&self.ask, 200)
+        )
     }
 
     /// A proposing tool: validated as the MCP tool validates it, then added to the plan.
@@ -452,7 +468,7 @@ pub(crate) fn build(ctx: &Ctx) -> Result<Vec<DynamicTool>, String> {
     }
     tools.push(tool(
         "show",
-        "Show the answer to the person: a title and blocks. Call it once you have the answer; a later call replaces it.".into(),
+        "Show the answer to the person: a title and blocks, written in the language of the person's request, whatever language the files are in. Call it once you have the answer; a later call replaces it.".into(),
         json!({
             "type": "object",
             "additionalProperties": false,

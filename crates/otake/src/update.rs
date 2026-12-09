@@ -134,7 +134,7 @@ impl Plan {
             return Plan::Image;
         }
         if !supported {
-            return Plan::Manual("this build is for Linux x86_64 only".into());
+            return Plan::Manual("only the Linux x86_64 release replaces itself".into());
         }
         if let Some(path) = appimage {
             return if path.parent().is_some_and(&writable) {

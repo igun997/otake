@@ -1304,6 +1304,7 @@ fn to_sse(event: Event) -> sse::Event {
         Event::Meta { path } => sse_event("meta", json!({"path": path})),
         Event::Status => sse_event("status", json!({})),
         Event::Remote => sse_event("remote", json!({})),
+        Event::Settings => sse_event("settings", json!({})),
         Event::Agent { run } => sse_event("agent", json!({"run": run})),
     }
 }
@@ -1397,6 +1398,7 @@ fn workspace_messages(event: Result<Event, impl Sized>) -> Vec<Message> {
         Ok(Event::Meta { path }) => vec![named("meta", json!({"path": path}))],
         Ok(Event::Status) => vec![named("status", json!({}))],
         Ok(Event::Remote) => vec![named("remote", json!({}))],
+        Ok(Event::Settings) => vec![named("settings", json!({}))],
         Ok(Event::Agent { run }) => vec![named("agent", json!({"run": run}))],
         // The client fell behind and missed events: have it reload everything.
         Err(_) => vec![named("reload", json!({}))],

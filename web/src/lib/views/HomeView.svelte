@@ -152,9 +152,15 @@
         <div class="card"><ActivityList items={data.since} /></div>
       </section>
     {:else if data && data.waiting.length === 0}
+      <!-- No history yet: a new, empty workspace, or a folder of notes that was just opened. -->
       <section class="card first">
-        <p>Nothing here yet.</p>
-        <p class="muted">Write a note or upload a file, and this page starts to fill.</p>
+        {#if workspace.entries.length === 0}
+          <p>Nothing here yet.</p>
+          <p class="muted">Write a note or upload a file, and this page starts to fill.</p>
+        {:else}
+          <p>Nothing has changed yet.</p>
+          <p class="muted">What is written, uploaded or transcribed from now on is listed here.</p>
+        {/if}
       </section>
     {/if}
   </div>

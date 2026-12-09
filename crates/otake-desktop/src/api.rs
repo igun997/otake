@@ -936,6 +936,8 @@ pub enum Live {
     Status,
     /// The state of the link to a server changed.
     Remote,
+    /// The workspace's settings changed, here or from somewhere else.
+    Settings,
     /// A run of the agent changed: a step, its end, a plan item applied, pinned or deleted.
     Agent { run: String },
     /// The stream was lost and is back: anything may have changed meanwhile.
@@ -955,6 +957,7 @@ impl Live {
             "tree" => Live::Tree,
             "status" => Live::Status,
             "remote" => Live::Remote,
+            "settings" => Live::Settings,
             "agent" => Live::Agent {
                 run: field("run")?.as_str()?.to_owned(),
             },
@@ -1799,6 +1802,16 @@ impl Api {
         self.put(
             Self::of(ws, &format!("/agent/runs/{run}/pin")),
             json!({"pinned": pinned}),
+        )
+    }
+
+    /// Takes a run out of the agent's history; a pinned view leaves home with it.
+    pub fn delete_run(&self, ws: &str, run: &str) -> Call<()> {
+        self.call(
+            Method::DELETE,
+            Self::of(ws, &format!("/agent/runs/{run}")),
+            Vec::new(),
+            Body::None,
         )
     }
 

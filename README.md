@@ -47,7 +47,7 @@ notes, what the agent remembers) to a pluggable knowledge engine. The default en
 
 ## Install
 
-Linux on x86_64. The two script installs need no root. Docker needs a running Docker daemon. Pick one.
+Linux on x86_64, and the desktop app on a Mac with Apple silicon. The two script installs need no root. Docker needs a running Docker daemon. Pick one.
 
 **Desktop app**, a window of its own:
 
@@ -108,11 +108,27 @@ volumes:
 
 The release binaries are built on Ubuntu 22.04, so they need glibc 2.35 or newer. The desktop app needs an X11 or XWayland display and Vulkan (any current graphics driver; Mesa's software Vulkan works where there is no graphics card). Media needs ffmpeg and ffprobe on `PATH` (Debian and Ubuntu: `sudo apt install ffmpeg`). The Docker image includes both.
 
+**macOS** (Apple silicon), the desktop app: download `Otake-<version>-arm64.dmg` from the
+[latest release](https://github.com/igun997/otake/releases/latest), open it and drag Otake to
+Applications. The app is signed ad hoc, not with an Apple Developer ID, so macOS holds back a
+copy that came through a browser. Open it once, then allow it in System Settings, Privacy &
+Security, Open Anyway; or clear the mark yourself:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Otake.app
+```
+
+Media needs ffmpeg and ffprobe (`brew install ffmpeg`); the app looks in Homebrew's folders.
+The command line is inside the app: `/Applications/Otake.app/Contents/MacOS/otake serve`. Every
+push to main is also built as a disk image, an artifact of that commit's *macOS app* run under
+[Actions](https://github.com/igun997/otake/actions/workflows/macos.yml), kept for 14 days.
+
 ## Update
 
 Otake asks GitHub for the latest release and says when a newer one is out. How the new version gets onto a machine depends on how Otake was installed.
 
 - **Desktop app** (the AppImage, or `otake-desktop` from the tarball): it installs a newer release by itself. A notice says when it is ready, and its Restart button starts the new version. Settings, About shows the state, with Check for updates and Install update.
+- **macOS app**: it does not replace itself. Settings, About says when a newer release is out; open that release's disk image and drag Otake to Applications again.
 - **Server and command line** (the `otake` program from the tarball, or `otake` from the AppImage): run `otake update`. It downloads the release, checks it and replaces the program. `otake update --check` only reports and exits 0 when the check worked. `otake update` exits 1 when an update is needed and this copy cannot install it. A running server keeps the old version until it restarts: `POST /api/update/restart` with an admin token restarts it into the new program, or restart the process yourself.
 - **A server that updates itself**: off unless the admin turns it on. In the server's web page, Settings, About, switch on Update automatically and choose the hour (03:00 at first, in the server's own time). Once a day at that hour the server looks for a new release, installs it and restarts into it; people at work are cut off for a few seconds, and the restart waits up to an hour for files that are still being uploaded. The same in `instance.toml`: `[update]` with `automatic = true` and `hour = 3`. It needs the server to be the `otake` program in a folder it may write to, and something that keeps the same program running (it restarts in place, so systemd sees one process).
 - **Container image**: the image does not update itself. Pull the new one and start a container from it: `docker pull ghcr.io/igun997/otake:latest`.
@@ -124,7 +140,7 @@ Authenticity rests on HTTPS to GitHub and on the release's SHA256SUMS; there is 
 
 ## First steps
 
-Desktop app: start `otake`. The first start asks for a folder: create a workspace in a new folder, or open a folder that already holds Markdown files. The first run of a workspace lists what is missing. Install the knowledge engine there, or with `otake uteke install`. Starting Otake does not download it on its own.
+Desktop app: start `otake` (on a Mac, open Otake from Applications). The first start asks for a folder: create a workspace in a new folder, or open a folder that already holds Markdown files. The first run of a workspace lists what is missing. Install the knowledge engine there, or with `otake uteke install`. Starting Otake does not download it on its own.
 
 Server or Docker:
 
@@ -383,9 +399,9 @@ The native app shows the same screens:
 
 ## Build
 
-Needs Rust 1.92 or newer and Node 22. On Linux the native app also needs the development
-files of fontconfig, freetype, ALSA, X11/xcb and xkbcommon; `cargo build -p otake` builds the
-server alone and needs none of them.
+Needs Rust 1.97.1 or newer and Node 22. On Linux the native app also needs the development
+files of fontconfig, freetype, ALSA, X11/xcb and xkbcommon; on a Mac it needs Xcode's command
+line tools. `cargo build -p otake` builds the server alone and needs none of them.
 
 ```bash
 # Debian and Ubuntu, for the native app:
@@ -402,7 +418,8 @@ machine: `rcargo remote sync`, `rcargo remote shell sh scripts/build-web.sh`,
 `rcargo --pull build --release`.
 
 `sh scripts/package-linux.sh` packs the two binaries into `dist/`: the AppImage (the native
-app) and a tarball of both.
+app) and a tarball of both. On a Mac, `sh scripts/package-macos.sh` packs the native app as
+`Otake.app` in a disk image.
 
 UI development: `cd web && npm install && npm run dev` (Vite on :5173, proxying `/api` to a
 running `otake` on :7878).
@@ -418,7 +435,7 @@ running `otake` on :7878).
 | `web` | The web UI (Svelte 5, CodeMirror 6) |
 | `docs` | [API](docs/api.md), [architecture](docs/architecture.md), [research](docs/research.md) |
 | `assets/brand` | The mark, the app icon and its PNG sizes; `logo-variants.png` shows the six candidates the mark was picked from |
-| `packaging` | Desktop entry for the AppImage |
+| `packaging` | Desktop entry for the AppImage; `Info.plist` and the icon of the macOS app |
 
 ## License
 

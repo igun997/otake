@@ -31,7 +31,7 @@ mod workspace;
 use std::process::ExitCode;
 
 use gpui_kit::prelude::*;
-use gpui_kit::{px, size, App, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
+use gpui_kit::{px, size, App, AsyncApp, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
 use otake::cli::{self, Cli, Hosted};
 
 use crate::app::Otake;
@@ -70,7 +70,14 @@ fn open_window(cx: &mut App) {
     cx.activate(true);
 }
 
-fn run_window(hosted: Hosted, runtime: tokio::runtime::Handle) {
+/// Runs the window until it is closed. `stopped` resolves when the app behind it has ended
+/// on its own (a signal to stop, as at logout or from `kill`): the window then goes too,
+/// instead of staying open on an app that no longer answers.
+fn run_window(
+    hosted: Hosted,
+    runtime: tokio::runtime::Handle,
+    stopped: tokio::sync::oneshot::Receiver<()>,
+) {
     let api = api::Api::new(&hosted.url, &hosted.token, runtime.clone());
     let prefs = Prefs::load(&hosted.config_dir);
     gpui_kit::application()
@@ -84,11 +91,18 @@ fn run_window(hosted: Hosted, runtime: tokio::runtime::Handle) {
             updates::init(cx, runtime);
             actions::bind_keys(cx);
             cx.on_action(|_: &actions::Quit, cx| cx.quit());
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                if stopped.await.is_ok() {
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
             open_window(cx);
         });
 }
 
 fn main() -> ExitCode {
+    cli::add_homebrew_to_path();
     let cli = Cli::from_args();
     cli.init_logging();
     if !cli.opens_app_window() {
@@ -104,9 +118,16 @@ fn main() -> ExitCode {
     };
     let (ready, started) = tokio::sync::oneshot::channel();
     let (close, closed) = tokio::sync::oneshot::channel::<()>();
-    let hosting = runtime.spawn(cli::host(cli, ready, async move {
-        let _ = closed.await;
-    }));
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let hosting = runtime.spawn(async move {
+        let outcome = cli::host(cli, ready, async move {
+            let _ = closed.await;
+        })
+        .await;
+        // Told only when someone still listens: the window, while it is open.
+        let _ = stop.send(());
+        outcome
+    });
     let ended = |hosting: tokio::task::JoinHandle<Result<(), String>>| {
         runtime
             .block_on(hosting)
@@ -117,7 +138,7 @@ fn main() -> ExitCode {
         return cli::report(ended(hosting));
     };
 
-    run_window(hosted, runtime.handle().clone());
+    run_window(hosted, runtime.handle().clone(), stopped);
 
     // The window is gone: let the app stop its engines.
     let _ = close.send(());

@@ -185,28 +185,37 @@ pub(super) fn render(
         .collect();
 
     let wheel = scroll.clone();
+    // The padding is on the frame and the tabs scroll inside it, so a tab that is scrolled
+    // away is cut at the padding's inner edge and not drawn across it.
     div()
-        .id("tabs")
         .h(px(36.))
         .min_w_0()
         .flex_none()
         .flex()
-        .items_end()
-        .gap(px(2.))
-        .pt(px(6.))
         .px_2()
-        .overflow_x_scroll()
-        .track_scroll(&scroll)
-        // A vertical turn of the wheel scrolls the strip sideways.
-        .on_scroll(move |event: &ScrollEvent, window, _| {
-            let delta = event.delta.pixel_delta(window.line_height());
-            if delta.y.abs() <= delta.x.abs() {
-                return;
-            }
-            let offset = wheel.offset();
-            let x = (offset.x + delta.y).max(-wheel.max_offset().x).min(px(0.));
-            wheel.set_offset(point(x, offset.y));
-        })
         .bg(palette.bg_sidebar)
-        .children(tabs)
+        .child(
+            div()
+                .id("tabs")
+                .h_full()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_end()
+                .gap(px(2.))
+                .pt(px(6.))
+                .overflow_x_scroll()
+                .track_scroll(&scroll)
+                // A vertical turn of the wheel scrolls the strip sideways.
+                .on_scroll(move |event: &ScrollEvent, window, _| {
+                    let delta = event.delta.pixel_delta(window.line_height());
+                    if delta.y.abs() <= delta.x.abs() {
+                        return;
+                    }
+                    let offset = wheel.offset();
+                    let x = (offset.x + delta.y).max(-wheel.max_offset().x).min(px(0.));
+                    wheel.set_offset(point(x, offset.y));
+                })
+                .children(tabs),
+        )
 }

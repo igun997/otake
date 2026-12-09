@@ -605,6 +605,7 @@ type FolderSummary = { path: string; name: string; status: string | null; counts
 | `meta` | `{"path"}` | derived data changed (media processed, minutes, backlinks of that file) |
 | `status` | `{}` | reload `status` |
 | `remote` | `{}` | reload `remote` |
+| `settings` | `{}` | the settings changed, here or from another device or agent: reload `settings`, and `GET /agent`, whose `ready` follows the chat model |
 | `agent` | `{"run": string}` | an agent run changed (a step, its answer, a plan item applied, pinned, deleted): fetch `GET /agent/runs/{run}` |
 
 `GET /api/live` is the same over one WebSocket, for pages: a browser allows a page six HTTP

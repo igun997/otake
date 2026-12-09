@@ -28,13 +28,6 @@
   <true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key>
   <true/>
-  <!-- An app opened from Finder gets the system's short PATH. ffmpeg and ffprobe come from
-       Homebrew, so its two folders are put in front. -->
-  <key>LSEnvironment</key>
-  <dict>
-    <key>PATH</key>
-    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-  </dict>
   <key>NSDocumentsFolderUsageDescription</key>
   <string>Otake reads and writes the notes of a workspace kept in your Documents folder.</string>
   <key>NSDesktopFolderUsageDescription</key>

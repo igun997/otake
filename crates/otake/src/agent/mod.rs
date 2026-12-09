@@ -177,6 +177,7 @@ async fn run_start(
         runs,
         run: id,
         scope,
+        ask: ask.clone(),
     };
     tokio::spawn(run::execute(run::Job { ctx, ask }));
     Ok((StatusCode::ACCEPTED, Json(run)))

@@ -251,17 +251,61 @@ impl Room {
                         .child("Starting"),
                 );
             }
-            if run.state != "running" {
-                part = part.child(parts::card(run, &ticks, &handlers, &self.arrivals, cx));
-            }
             if run.state == "failed" {
+                // What went wrong on a tint of the danger colour, and the two ways on.
                 let (ask, scope) = (run.ask.clone(), run.scope.clone());
-                let retry = handlers.ask.clone();
-                part = part.child(
-                    Button::new(SharedString::from(format!("retry:{}", run.id)))
-                        .label("Try again")
-                        .on_click(move |window, cx| retry(&ask, &scope, window, cx)),
+                let (id, retry, remove) = (
+                    run.id.clone(),
+                    handlers.ask.clone(),
+                    handlers.remove.clone(),
                 );
+                part = part.child(
+                    div()
+                        .w_full()
+                        .p(px(16.))
+                        .rounded(theme::RADIUS_LG)
+                        .bg(palette.danger_soft)
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .text_size(theme::TEXT_UI)
+                                .text_color(palette.text)
+                                .child(SharedString::from(
+                                    run.error
+                                        .clone()
+                                        .unwrap_or_else(|| "The agent could not finish.".into()),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(8.))
+                                .child(
+                                    Button::new(SharedString::from(format!("retry:{id}")))
+                                        .label("Try again")
+                                        .on_click(move |window, cx| {
+                                            retry(&ask, &scope, window, cx)
+                                        }),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!("forget:{id}")))
+                                        .label("Remove")
+                                        .ghost()
+                                        .on_click(move |window, cx| remove(&id, window, cx)),
+                                ),
+                        ),
+                );
+            } else if run.state != "running" {
+                part = part.child(parts::card(
+                    run,
+                    &ticks,
+                    true,
+                    &handlers,
+                    &self.arrivals,
+                    cx,
+                ));
             }
             column = column.child(part);
         }

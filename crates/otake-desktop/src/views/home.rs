@@ -379,7 +379,7 @@ impl Render for HomeView {
         }
 
         for (index, run) in briefing.views.iter().enumerate() {
-            let shown = parts::card(run, &[], &self.handlers, &Arrivals::default(), cx);
+            let shown = parts::card(run, &[], false, &self.handlers, &Arrivals::default(), cx);
             column = column.child(div().id(("view", index)).child(shown));
         }
 
@@ -387,20 +387,40 @@ impl Render for HomeView {
             column = column.child(self.waiting(&briefing, &palette, cx));
         }
 
-        let since_title = if briefing.recent {
-            "Since yesterday"
-        } else {
-            "Latest changes"
-        };
-        let mut rows = div().flex().flex_col();
-        for (index, revision) in briefing.since.iter().enumerate() {
-            rows = rows.child(revision_row(index, revision, &palette));
+        if !briefing.since.is_empty() {
+            let since_title = if briefing.recent {
+                "Since yesterday"
+            } else {
+                "Latest changes"
+            };
+            let mut rows = div().flex().flex_col();
+            for (index, revision) in briefing.since.iter().enumerate() {
+                rows = rows.child(revision_row(index, revision, &palette));
+            }
+            column = column.child(
+                card(&palette)
+                    .child(heading(since_title, &palette))
+                    .child(div().mt(px(8.)).child(rows)),
+            );
+        } else if briefing.waiting.is_empty() {
+            // No history yet: a new, empty workspace, or a folder of notes that was just opened.
+            let (line, more) = if self.workspace.read(cx).entries.is_empty() {
+                (
+                    "Nothing here yet.",
+                    "Write a note or upload a file, and this page starts to fill.",
+                )
+            } else {
+                (
+                    "Nothing has changed yet.",
+                    "What is written, uploaded or transcribed from now on is listed here.",
+                )
+            };
+            column = column.child(
+                card(&palette)
+                    .child(div().text_color(palette.text).child(line))
+                    .child(div().mt(px(4.)).text_color(palette.text_muted).child(more)),
+            );
         }
-        column = column.child(
-            card(&palette)
-                .child(heading(since_title, &palette))
-                .child(div().mt(px(8.)).child(rows)),
-        );
         div()
             .id("home")
             .size_full()

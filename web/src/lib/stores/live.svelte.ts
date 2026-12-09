@@ -77,6 +77,10 @@ function onMessage(message: LiveMessage): void {
     case 'remote':
       if (workspace.active) void workspace.loadRemote().catch(report);
       return;
+    case 'settings':
+      // Whether the agent is ready follows the chat model.
+      if (workspace.active) void agent.load();
+      return;
     case 'file': {
       const { path, mtime } = message.data as { path: string; mtime: number };
       docs.onDiskChange(path, mtime);

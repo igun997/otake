@@ -34,6 +34,8 @@ pub type OpenFn = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 pub type ApplyFn = Rc<dyn Fn(&str, Vec<usize>, &mut Window, &mut App)>;
 pub type PinFn = Rc<dyn Fn(&str, bool, &mut Window, &mut App)>;
 pub type AskFn = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
+/// What a part calls with a run to take out of the history, and the window.
+pub type RemoveFn = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 /// What a part calls with a run, a plan item's index, whether it is ticked, and the window.
 pub type TickFn = Rc<dyn Fn(&str, usize, bool, &mut Window, &mut App)>;
 
@@ -48,6 +50,8 @@ pub struct Handlers {
     pub pin: PinFn,
     /// Asks the agent with a request and its scope, again: the try again of a failed run.
     pub ask: AskFn,
+    /// Takes a run out of the history.
+    pub remove: RemoveFn,
     /// Ticks or unticks a plan item of a run.
     pub tick: TickFn,
 }
@@ -60,6 +64,7 @@ impl Handlers {
             apply: Rc::new(|_, _, _, _| {}),
             pin: Rc::new(|_, _, _, _| {}),
             ask: Rc::new(|_, _, _, _| {}),
+            remove: Rc::new(|_, _, _| {}),
             tick: Rc::new(|_, _, _, _, _| {}),
         }
     }
@@ -660,73 +665,73 @@ pub fn ask_bubble(ask: &str, scope: &str, palette: &Palette) -> Div {
     div().w_full().flex().justify_end().child(bubble)
 }
 
-/// The card of a run: its title, its blocks, its plan, and the pin. A failed run shows its
-/// error and "Try again".
-pub fn card(run: &Run, ticks: &[bool], handlers: &Handlers, arrivals: &Arrivals, cx: &App) -> Div {
-    let palette = cx.palette();
-    let id = run.id.clone();
-    let pinned = run.pinned;
-    let pin = handlers.pin.clone();
-    let pin_button = ui::icon_button(
-        SharedString::from(format!("pin:{id}")),
-        if pinned {
-            IconName::PinOff
-        } else {
-            IconName::Pin
-        },
-        if pinned {
-            "Unpin from home"
-        } else {
-            "Pin to home"
-        },
-        px(28.),
-        cx,
-    )
-    .on_click(move |_, window, cx| pin(&id, !pinned, window, cx));
+/// The side of an icon button of a card, the same as the web app's.
+const CARD_BUTTON: f32 = 32.;
 
-    let mut column = div().flex().flex_col().gap(px(16.));
-    let title = if run.title.is_empty() {
-        "Working".to_owned()
-    } else {
-        run.title.clone()
-    };
-    column = column.child(
+/// The card of a finished run: its title, its blocks and its plan. A view (a run without a
+/// plan) can be pinned to home; in the thread a run can also be taken out of the history.
+pub fn card(
+    run: &Run,
+    ticks: &[bool],
+    in_thread: bool,
+    handlers: &Handlers,
+    arrivals: &Arrivals,
+    cx: &App,
+) -> Div {
+    let palette = cx.palette();
+    let pinned = run.pinned;
+    let mut head = div().flex().items_start().gap(px(4.)).child(
         div()
-            .flex()
-            .items_start()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(theme::TEXT_TITLE)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(relative(1.2))
-                    .text_color(palette.text)
-                    .child(SharedString::from(title)),
-            )
-            .child(pin_button),
+            .flex_1()
+            .min_w_0()
+            .text_size(theme::TEXT_TITLE)
+            .font_weight(FontWeight::SEMIBOLD)
+            .line_height(relative(1.2))
+            .text_color(palette.text)
+            .child(SharedString::from(run.title.clone())),
     );
-    if run.state == "done" {
-        column = column.child(blocks(
-            &run.blocks,
-            handlers,
-            arrivals.run(&run.id),
-            palette,
-        ));
-    }
-    if run.state == "failed" {
-        column = column.child(
-            div()
-                .text_size(theme::TEXT_UI)
-                .text_color(palette.danger)
-                .child(SharedString::from(
-                    run.error
-                        .clone()
-                        .unwrap_or_else(|| "The agent stopped.".to_owned()),
-                )),
+    if run.plan.is_empty() {
+        let (id, pin) = (run.id.clone(), handlers.pin.clone());
+        head = head.child(
+            ui::icon_button(
+                SharedString::from(format!("pin:{id}")),
+                if pinned {
+                    IconName::PinOff
+                } else {
+                    IconName::Pin
+                },
+                if pinned {
+                    "Unpin from home"
+                } else {
+                    "Pin to home"
+                },
+                px(CARD_BUTTON),
+                cx,
+            )
+            .on_click(move |_, window, cx| pin(&id, !pinned, window, cx)),
         );
     }
+    if in_thread {
+        let (id, remove) = (run.id.clone(), handlers.remove.clone());
+        head = head.child(
+            ui::icon_button(
+                SharedString::from(format!("remove:{id}")),
+                IconName::Trash,
+                "Remove from the history",
+                px(CARD_BUTTON),
+                cx,
+            )
+            .on_click(move |_, window, cx| remove(&id, window, cx)),
+        );
+    }
+
+    let mut column = div().flex().flex_col().gap(px(16.)).child(head);
+    column = column.child(blocks(
+        &run.blocks,
+        handlers,
+        arrivals.run(&run.id),
+        palette,
+    ));
     if !run.plan.is_empty() {
         column = column.child(plan(run, ticks, handlers, arrivals.run(&run.id), palette));
     }
@@ -865,11 +870,19 @@ pub fn handlers(workspace: &Entity<Workspace>, agent: &Entity<Agent>, tick: Tick
             workspace.update(cx, |workspace, cx| workspace.open_path(&path, cx));
         })
     };
+    let remove = {
+        let agent = agent.clone();
+        Rc::new(move |run: &str, _: &mut Window, cx: &mut App| {
+            let run = run.to_owned();
+            agent.update(cx, |agent, cx| agent.remove(&run, cx));
+        })
+    };
     Handlers {
         open,
         apply,
         pin,
         ask,
+        remove,
         tick,
     }
 }

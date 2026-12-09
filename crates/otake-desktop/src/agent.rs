@@ -118,6 +118,32 @@ impl Agent {
         self.answer(call, cx, replace);
     }
 
+    /// Takes the run `id` out of the history.
+    pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) {
+        let call = {
+            let workspace = self.workspace.read(cx);
+            workspace.api().delete_run(workspace.id(), id)
+        };
+        let id = id.to_owned();
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let answer = call.await;
+            this.update(cx, |this, cx| {
+                match answer {
+                    Ok(()) => {
+                        if let Some(state) = &mut this.state {
+                            state.runs.retain(|run| run.id != id);
+                        }
+                    }
+                    Err(error) => this.report(error.message, cx),
+                }
+                cx.emit(AgentChanged::Runs);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Runs a call that answers with a run, and puts the answer into the state with `put`.
     fn answer(
         &mut self,

@@ -1266,7 +1266,7 @@ fn agent_sections(cx: &App) -> Vec<AnyElement> {
         cx,
         vec![
             band.into_any_element(),
-            parts::card(&view, &[], &handlers, &Arrivals::default(), cx).into_any_element(),
+            parts::card(&view, &[], false, &handlers, &Arrivals::default(), cx).into_any_element(),
             home::waiting_card(&waiting, &palette, act).into_any_element(),
             home::card(&palette)
                 .child(home::heading("Since yesterday", &palette))
@@ -1293,10 +1293,12 @@ fn agent_sections(cx: &App) -> Vec<AnyElement> {
                 .child(parts::ask_bubble(&running.ask, &running.scope, &palette))
                 .child(parts::steps(&running, &Arrivals::default(), &palette))
                 .into_any_element(),
-            parts::card(&view, &[true], &handlers, &Arrivals::default(), cx).into_any_element(),
+            parts::card(&view, &[true], true, &handlers, &Arrivals::default(), cx)
+                .into_any_element(),
             parts::card(
                 &applying,
                 &[true, true, true],
+                true,
                 &handlers,
                 &Arrivals::default(),
                 cx,

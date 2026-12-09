@@ -165,7 +165,8 @@ Rooms+ — decided from `web/proto/revamp` (branch `proto-revamp`), mixed from C
 
 - One primary button in a view. Others are plain (surface-raised with the raised elevation)
   or text in accent-text.
-- A control is at least 44px high for a finger; a mouse may get 36px. An icon button has a name.
+- A control is at least 44px high for a finger; a mouse may get 36px. An icon button is 32px
+  for a mouse (28px in the sidebar's head) and has a name.
 - A text field is 16px on a touch screen, so the page does not zoom.
 - The selected tab or place is told by colour and a rule, never by a heavier weight.
 

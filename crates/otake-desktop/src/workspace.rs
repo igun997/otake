@@ -235,6 +235,7 @@ impl Workspace {
             Live::Tree => self.load_tree(cx),
             Live::Status => self.load_status(cx),
             Live::Remote => self.load_remote(cx),
+            Live::Settings => self.load_settings(cx),
             Live::File { path, mtime } => {
                 self.doc_disk_changed(&path, mtime, cx);
                 cx.emit(Changed::File { path, mtime });

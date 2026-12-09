@@ -48,6 +48,8 @@ pub enum Event {
     Status,
     /// The state of the link to a server changed.
     Remote,
+    /// The workspace's settings changed.
+    Settings,
     /// An agent run changed (a step, its answer, a plan item applied).
     Agent { run: String },
 }
@@ -469,6 +471,7 @@ impl Session {
         }
         self.sync.request();
         self.emit(Event::Status);
+        self.emit(Event::Settings);
         Ok(new.view())
     }
 

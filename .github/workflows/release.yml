@@ -1,8 +1,8 @@
 name: Release
 
 # Runs only for a pushed version tag (v0.5.4). The tag must match the version in
-# Cargo.toml. Publishes the server image to GHCR, and the Linux desktop AppImage and
-# the tarball of both binaries to a GitHub Release.
+# Cargo.toml. Publishes the server image to GHCR, and to a GitHub Release the Linux desktop
+# AppImage, the tarball of both binaries and the macOS disk image.
 on:
   push:
     tags:
@@ -60,9 +60,14 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  release:
-    name: Linux desktop and tarball
+  macos:
+    name: macOS app
     needs: version
+    uses: ./.github/workflows/macos.yml
+
+  release:
+    name: Linux desktop, tarball and the release
+    needs: [version, macos]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -91,14 +96,19 @@ jobs:
         run: cargo build --release --locked -p otake -p otake-desktop
       - name: AppImage and tarball
         run: sh scripts/package-linux.sh
+      - name: The macOS disk image, built by the macOS job
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: otake-macos-arm64
+          path: dist
       - name: Checksums
         working-directory: dist
         run: |
-          sha256sum Otake-*.AppImage otake-*-linux.tar.gz > SHA256SUMS
+          sha256sum Otake-*.AppImage otake-*-linux.tar.gz Otake-*.dmg > SHA256SUMS
           cat SHA256SUMS
       - name: Publish the GitHub Release
         run: |
-          assets="dist/Otake-*.AppImage dist/otake-*-linux.tar.gz dist/SHA256SUMS"
+          assets="dist/Otake-*.AppImage dist/otake-*-linux.tar.gz dist/Otake-*.dmg dist/SHA256SUMS"
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" $assets --clobber
           else

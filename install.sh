@@ -115,6 +115,7 @@ main() {
 
   os=$(uname -s)
   machine=$(uname -m)
+  [ "$os" != Darwin ] || die "this installer is for Linux. On a Mac with Apple silicon, open the disk image (Otake-<version>-arm64.dmg) of the latest release: https://github.com/$repo/releases/latest"
   [ "$os" = Linux ] || die "this installer is for Linux; this system is $os. Build Otake from source instead (see the README, Build)."
   [ "$machine" = x86_64 ] || die "there is no release for $machine: Otake publishes Linux x86_64 builds only. Build from source instead (see the README, Build)."
   for tool in curl sha256sum awk sed tar mktemp; do

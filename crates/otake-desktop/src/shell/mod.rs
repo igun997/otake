@@ -12,6 +12,10 @@ mod room;
 mod sidebar;
 mod tabs;
 
+use std::fmt::Write as _;
+use std::time::{Duration, Instant};
+
+use gpui_kit::base::animation::cubic_bezier;
 use gpui_kit::base::input::Copy;
 use gpui_kit::base::TextSelection;
 use gpui_kit::prelude::*;
@@ -39,8 +43,25 @@ pub struct Shell {
     /// Redraws the window when the workspace on screen changes, as its
     /// settings do.
     following: Option<(String, Subscription)>,
+    /// When the window opened: the splash draws itself in from then.
+    opened: Instant,
     _subscriptions: [Subscription; 2],
 }
+
+/// How long the splash plays, with the timing of `web/index.html`: each fold of the mark
+/// draws in over 0.9 s, the second 0.15 s after the first, and the name rises over 0.45 s
+/// from 0.65 s. The window keeps the splash until it has played.
+const SPLASH: Duration = Duration::from_millis(1100);
+
+/// The two folds of the mark, as in `assets/brand/otake-mark.svg`.
+const FOLDS: [&str; 2] = [
+    "M44 77 C31 85 15 74 20 61 C10 51 15 35 26 33 C23 20 36 13 44 24 V49 C44 61 30 61 30 50",
+    "M56 77 C69 85 85 74 80 61 C90 51 85 35 74 33 C77 20 64 13 56 24 V49 C56 61 70 61 70 50",
+];
+
+/// A dash as long as one fold (153.3 in the view box's units), so that its offset uncovers
+/// the fold from its start.
+const FOLD_DASH: f32 = 154.;
 
 /// Where the workspace on screen stands: its settings are not read yet, its
 /// setup is not done, or it is ready to show.
@@ -98,6 +119,7 @@ impl Shell {
             frame: None,
             setup: None,
             following: None,
+            opened: Instant::now(),
             _subscriptions: [observing, appearance],
         }
     }
@@ -159,7 +181,7 @@ impl Shell {
             Some(setup) => setup,
             None => {
                 let Some(settings) = workspace.read(cx).settings.clone() else {
-                    return splash(cx);
+                    return splash(None, cx);
                 };
                 let app = self.app.clone();
                 let workspace = workspace.clone();
@@ -172,9 +194,41 @@ impl Shell {
     }
 }
 
-/// The mark and the name while the app starts: the splash of `web/index.html`.
-fn splash(cx: &App) -> AnyElement {
+/// The mark with each fold drawn up to a share of its length, at an opacity.
+fn mark_drawn(folds: [(f32, f32); 2]) -> Vec<u8> {
+    let mut image = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">"#,
+    );
+    for (fold, (drawn, opacity)) in FOLDS.iter().zip(folds) {
+        let _ = write!(
+            image,
+            r#"<path d="{fold}" stroke-dasharray="{FOLD_DASH}" stroke-dashoffset="{:.2}" stroke-opacity="{opacity:.3}"/>"#,
+            FOLD_DASH * (1. - drawn),
+        );
+    }
+    image.push_str("</svg>");
+    image.into_bytes()
+}
+
+/// The mark and the name while the app starts: the splash of `web/index.html`. `played` is
+/// how far its draw-in is; `None` shows it as it ends, still.
+fn splash(played: Option<Duration>, cx: &App) -> AnyElement {
     let palette = cx.palette();
+    let mut mark = svg().size(px(104.)).text_color(palette.text);
+    let (mut solid, mut sunk) = (1., 0.);
+    match played.map(|played| played.as_secs_f32()) {
+        None => mark = mark.data(assets::MARK),
+        Some(at) => {
+            let draw = cubic_bezier(0.65, 0., 0.35, 1.);
+            let fold = |delay: f32| {
+                let share = ((at - delay) / 0.9).clamp(0., 1.);
+                (draw(share), (share / 0.12).min(1.))
+            };
+            mark = mark.data(&mark_drawn([fold(0.), fold(0.15)]));
+            let rise = cubic_bezier(0., 0., 0.58, 1.)(((at - 0.65) / 0.45).clamp(0., 1.));
+            (solid, sunk) = (rise, 8. * (1. - rise));
+        }
+    }
     div()
         .size_full()
         .flex()
@@ -182,14 +236,12 @@ fn splash(cx: &App) -> AnyElement {
         .items_center()
         .justify_center()
         .gap(px(20.))
-        .child(
-            svg()
-                .data(assets::MARK)
-                .size(px(104.))
-                .text_color(palette.text),
-        )
+        .child(mark)
         .child(
             div()
+                .relative()
+                .top(px(sunk))
+                .opacity(solid)
                 .text_size(px(22.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .line_height(px(22.))
@@ -281,12 +333,21 @@ impl Render for Shell {
         let on_screen = current
             .as_ref()
             .map(|workspace| screen(workspace.read(cx).settings.as_ref()));
+        // The splash plays once, when the window opens, and is not cut short by an app that
+        // is ready sooner. Someone who asked for less motion gets it still, and only while
+        // the app is not ready.
+        let played = self.opened.elapsed();
+        let playing = played < SPLASH && !cx.reduce_motion();
         let content = match (phase(answered, failing, listed, on_screen), current) {
+            _ if playing => {
+                window.request_animation_frame();
+                splash(Some(played), cx)
+            }
             (Phase::Workspace, Some(workspace)) => self.frame(&workspace, window, cx),
             (Phase::Setup, Some(workspace)) => self.setup(&workspace, window, cx),
             (Phase::Failed, _) => failed(&app, answered, error, cx),
             (Phase::Picker, _) => picker(&app, cx),
-            _ => splash(cx),
+            _ => splash(None, cx),
         };
         let palette = cx.palette();
         div()
