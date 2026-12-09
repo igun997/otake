@@ -11,3 +11,20 @@ try {
 } catch {
   // Storage is blocked: the system's scheme, animated splash.
 }
+
+// The address bar and the system bars take theme-color. A media query would follow the system
+// only, not a scheme the user pinned, so this follows the color-scheme meta itself. The two
+// colours are --bg in styles/theme.css.
+(function () {
+  var schemeMeta = document.querySelector('meta[name="color-scheme"]');
+  var barMeta = document.querySelector('meta[name="theme-color"]');
+  var systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+  function paintBar() {
+    var dark = schemeMeta.content === 'dark' || (schemeMeta.content !== 'light' && systemDark.matches);
+    barMeta.content = dark ? '#191919' : '#ffffff';
+  }
+  // The app rewrites the meta when the user toggles the scheme; the system may change at any time.
+  new MutationObserver(paintBar).observe(schemeMeta, { attributes: true, attributeFilter: ['content'] });
+  systemDark.addEventListener('change', paintBar);
+  paintBar();
+})();

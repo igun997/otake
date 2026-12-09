@@ -114,13 +114,17 @@
 </main>
 
 <style>
+  /* Centred with auto margins: a page taller than the window (with the keyboard up) scrolls from its top. */
   .consent {
     height: 100%;
     display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
+    padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right))
+      max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
     overflow: auto;
+  }
+
+  .consent > * {
+    margin: auto;
   }
 
   .form {
@@ -146,6 +150,7 @@
   p {
     margin: 0;
     font-size: 14px;
+    overflow-wrap: anywhere;
   }
 
   .access {
@@ -228,5 +233,12 @@
   .actions .btn {
     flex: 1 1 0;
     height: 36px;
+  }
+
+  /* A touch screen: Deny and Allow are as tall as a fingertip needs. */
+  @media (pointer: coarse) {
+    .actions .btn {
+      height: var(--target-size);
+    }
   }
 </style>

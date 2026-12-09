@@ -91,13 +91,17 @@
 </main>
 
 <style>
+  /* Centred with auto margins: a list taller than the window (with the keyboard up) scrolls from its top. */
   .picker {
     height: 100%;
     display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
+    padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right))
+      max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
     overflow: auto;
+  }
+
+  .picker > * {
+    margin: auto;
   }
 
   .picker-stack {
@@ -235,6 +239,13 @@
     text-align: left;
   }
 
+  /* A touch screen: each action is a row a finger can hit. */
+  @media (pointer: coarse) {
+    .action {
+      height: var(--target-size);
+    }
+  }
+
   .action :global(svg) {
     flex: none;
     color: var(--icon);
@@ -246,5 +257,6 @@
 
   .note {
     font-size: 12px;
+    overflow-wrap: anywhere;
   }
 </style>

@@ -49,6 +49,16 @@
       <h1 id="reset-title">Choose a new password</h1>
       <p class="muted">For the account <strong>{email}</strong>.</p>
 
+      <input
+        class="sr-only"
+        type="email"
+        name="email"
+        autocomplete="username"
+        value={email}
+        readonly
+        tabindex="-1"
+        aria-hidden="true"
+      />
       <label class="field">
         <span>New password</span>
         <input
@@ -61,6 +71,7 @@
           required
           aria-describedby="reset-password-hint"
           bind:value={password}
+          enterkeyhint="done"
         />
         <span id="reset-password-hint" class="hint">At least 10 characters.</span>
       </label>
@@ -85,13 +96,17 @@
 </main>
 
 <style>
+  /* Centred with auto margins: a page taller than the window (with the keyboard up) scrolls from its top. */
   .reset {
     height: 100%;
     display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
+    padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right))
+      max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
     overflow: auto;
+  }
+
+  .reset > * {
+    margin: auto;
   }
 
   .form {
@@ -134,5 +149,13 @@
     width: 100%;
     height: 36px;
     margin-top: 4px;
+  }
+
+  /* A touch screen: the fields and the button are as tall as a fingertip needs. */
+  @media (pointer: coarse) {
+    .form .input,
+    .form .btn {
+      height: var(--target-size);
+    }
   }
 </style>

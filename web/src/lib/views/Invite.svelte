@@ -60,8 +60,25 @@
       {#if !invite.known}
         <label class="field">
           <span>Name</span>
-          <input class="input" name="name" autocomplete="name" required bind:value={name} />
+          <input
+            class="input"
+            name="name"
+            autocomplete="name"
+            enterkeyhint="next"
+            required
+            bind:value={name}
+          />
         </label>
+        <input
+          class="sr-only"
+          type="email"
+          name="email"
+          autocomplete="username"
+          value={invite.email}
+          readonly
+          tabindex="-1"
+          aria-hidden="true"
+        />
         <label class="field">
           <span>Password</span>
           <input
@@ -74,6 +91,7 @@
             required
             aria-describedby="invite-password-hint"
             bind:value={password}
+            enterkeyhint="done"
           />
           <span id="invite-password-hint" class="hint">At least 10 characters.</span>
         </label>
@@ -105,13 +123,17 @@
 </main>
 
 <style>
+  /* Centred with auto margins: a page taller than the window (with the keyboard up) scrolls from its top. */
   .invite {
     height: 100%;
     display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
+    padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right))
+      max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
     overflow: auto;
+  }
+
+  .invite > * {
+    margin: auto;
   }
 
   .form {
@@ -158,5 +180,13 @@
     width: 100%;
     height: 36px;
     margin-top: 4px;
+  }
+
+  /* A touch screen: the fields and the button are as tall as a fingertip needs. */
+  @media (pointer: coarse) {
+    .form .input,
+    .form .btn {
+      height: var(--target-size);
+    }
   }
 </style>

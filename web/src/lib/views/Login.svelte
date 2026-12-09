@@ -97,6 +97,7 @@
             autocomplete="username"
             autocapitalize="off"
             spellcheck="false"
+            enterkeyhint="send"
             required
             bind:value={forgotEmail}
           />
@@ -124,13 +125,22 @@
             autocomplete="username"
             autocapitalize="off"
             spellcheck="false"
+            enterkeyhint="next"
             required
             bind:value={email}
           />
         </label>
         <label class="field">
           <span>Password</span>
-          <input class="input" type="password" name="password" autocomplete="current-password" required bind:value={password} />
+          <input
+            class="input"
+            type="password"
+            name="password"
+            autocomplete="current-password"
+            enterkeyhint="done"
+            required
+            bind:value={password}
+          />
         </label>
         {#if error}
           <p class="notice notice-error" role="alert">{error}</p>
@@ -166,7 +176,17 @@
         {/if}
         <label class="field">
           <span>Access token</span>
-          <input class="input" type="password" bind:value={token} autocomplete="off" />
+          <input
+            class="input"
+            type="password"
+            name="token"
+            autocomplete="current-password"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+            enterkeyhint="done"
+            bind:value={token}
+          />
         </label>
         {#if error}
           <p class="notice notice-error" role="alert">{error}</p>
@@ -185,12 +205,13 @@
 </main>
 
 <style>
+  /* The form is centred with auto margins, not align-items: a form taller than the window (with the
+     on-screen keyboard up) then scrolls from its top instead of being cut off above it. */
   .login {
     height: 100%;
     display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
+    padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right))
+      max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
     overflow: auto;
   }
 
@@ -199,6 +220,7 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
+    margin: auto;
   }
 
   .stack {
@@ -248,6 +270,14 @@
     margin-top: 4px;
   }
 
+  /* A touch screen: the fields and the button are as tall as a fingertip needs. */
+  @media (pointer: coarse) {
+    .stack .input,
+    .stack .btn {
+      height: var(--target-size);
+    }
+  }
+
   .links {
     display: flex;
     flex-wrap: wrap;
@@ -266,6 +296,15 @@
     text-decoration-color: var(--link-underline);
     text-underline-offset: 2px;
     cursor: pointer;
+  }
+
+  /* On a touch screen the link is a row a finger can hit, not only the width of its text. */
+  @media (pointer: coarse) {
+    .link-btn {
+      display: inline-flex;
+      align-items: center;
+      min-height: var(--target-size);
+    }
   }
 
   .link-btn:hover {
