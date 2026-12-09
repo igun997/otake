@@ -355,8 +355,8 @@ impl Reader {
             .into_any_element()
     }
 
-    /// A table: a shaded header row, cells with hairlines, scrolling sideways
-    /// when the columns would be narrower than a few words.
+    /// A table: a muted header row, rows told apart by one hairline, scrolling
+    /// sideways when the columns would be narrower than a few words.
     fn table(&self, table: &Table, pass: &mut Pass, cx: &mut Context<Self>) -> AnyElement {
         let palette = pass.palette.clone();
         let columns = table.rows.iter().map(Vec::len).max().unwrap_or(0);
@@ -365,10 +365,8 @@ impl Reader {
             .flex()
             .flex_col()
             .min_w(px(CELL_MIN * columns as f32))
-            .w_full()
-            .border_l_1()
-            .border_t_1()
-            .border_color(palette.border_table);
+            .w_full();
+        let last = table.rows.len().saturating_sub(1);
         for (row_index, row) in table.rows.iter().enumerate() {
             let mut line = div().flex().flex_row();
             for (column, share) in shares.iter().enumerate() {
@@ -377,16 +375,16 @@ impl Reader {
                 let mut cell_el = div()
                     .w(relative(*share))
                     .min_w(px(CELL_MIN))
-                    .px(px(9.))
+                    .pr(px(16.))
                     .py(px(7.))
-                    .border_r_1()
-                    .border_b_1()
-                    .border_color(palette.border_table)
                     .text_size(theme::TEXT_UI)
                     .line_height(px(21.));
+                if row_index < last {
+                    cell_el = cell_el.border_b_1().border_color(palette.border_table);
+                }
                 if row_index == 0 {
                     cell_el = cell_el
-                        .bg(palette.bg_table_head)
+                        .text_color(palette.text_muted)
                         .font_weight(FontWeight::MEDIUM);
                 }
                 cell_el = match align {

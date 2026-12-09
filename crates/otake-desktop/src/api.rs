@@ -91,7 +91,6 @@ impl WorkspaceInfo {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct AppInfo {
-    pub version: String,
     pub mode: Mode,
     pub admin: bool,
     pub workspaces: Vec<WorkspaceInfo>,

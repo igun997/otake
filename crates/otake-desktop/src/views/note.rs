@@ -434,17 +434,20 @@ impl Render for NoteView {
         let palette = cx.palette().clone();
         let editing = cx.global::<Otake>().prefs.note_editing;
         let title = paths::note_title(&self.path).to_owned();
-        let header_status = self.doc.read(cx).buffer().map(|buffer| {
+        // A saved note says nothing: only work in flight and work not yet kept are worth a word.
+        let header_status = self.doc.read(cx).buffer().and_then(|buffer| {
             if buffer.saving() {
-                "Saving…"
+                Some("Saving…")
             } else if buffer.dirty() {
-                "Unsaved changes"
+                Some("Unsaved changes")
             } else {
-                "Saved"
+                None
             }
         });
-        let mut header = Header::for_path(&self.workspace, &self.path, title.clone())
-            .status(header_status.unwrap_or(""));
+        let mut header = Header::for_path(&self.workspace, &self.path, title.clone());
+        if let Some(status) = header_status {
+            header = header.status(status);
+        }
         if let Some(edited) = &self.edited {
             let who = edited
                 .by

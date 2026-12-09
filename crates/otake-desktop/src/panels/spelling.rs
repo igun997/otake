@@ -9,7 +9,7 @@ use gpui_kit::{
     div, px, AsyncWindowContext, Context, Div, Entity, FontWeight, Subscription, WeakEntity, Window,
 };
 
-use super::ai::{heading, hint, section, small, AiPanel};
+use super::ai::{heading, section, small, AiPanel};
 use crate::api::{Replacement, Suggestion};
 use crate::theme::{self, Palette};
 use crate::ui::{self, field, Button, Checkbox, TextField, ToastKind};
@@ -232,14 +232,12 @@ impl AiPanel {
         let panel = cx.entity();
         let mut block = section(palette).child(heading("Spelling", palette));
         if !spelling.rows.is_empty() {
-            let count = counted(spelling.rows.len() as u64, "spelling");
-            block = block.child(hint(&format!("{count} to check"), palette));
             let mut list = div().flex().flex_col().gap(px(10.)).w_full();
             for (index, row) in spelling.rows.iter().enumerate() {
                 list = list.child(self.spelling_row(index, row, writable, busy, palette, cx));
             }
             block = block.child(list);
-            if writable {
+            if writable && spelling.rows.len() > 1 {
                 let replace_all = panel.clone();
                 block = block.child(
                     Button::new("spelling-all")
@@ -303,7 +301,6 @@ impl AiPanel {
                             .child(
                                 Button::new("spelling-own")
                                     .label("Replace")
-                                    .primary()
                                     .small()
                                     .disabled(busy)
                                     .on_click(move |window, cx| {
@@ -330,6 +327,11 @@ impl AiPanel {
     ) -> Div {
         let suggestion = &row.suggestion;
         let panel = cx.entity();
+        // Alone, the one suggestion is the action to take; with more, Replace all is.
+        let single = self
+            .spelling
+            .as_ref()
+            .is_some_and(|spelling| spelling.rows.len() == 1);
         let mut line = div()
             .flex()
             .flex_wrap()
@@ -356,27 +358,24 @@ impl AiPanel {
             let accept = panel.clone();
             let accept_heard = suggestion.heard.clone();
             let dismiss_heard = suggestion.heard.clone();
-            line = line
-                .child(
-                    Button::new(("spelling-replace", index))
-                        .label("Replace")
-                        .primary()
-                        .small()
-                        .disabled(busy)
-                        .on_click(move |window, cx| {
-                            accept.update(cx, |this, cx| this.accept(&accept_heard, window, cx))
-                        }),
-                )
-                .child(
-                    Button::new(("spelling-dismiss", index))
-                        .label("Dismiss")
-                        .ghost()
-                        .small()
-                        .disabled(busy)
-                        .on_click(move |window, cx| {
-                            panel.update(cx, |this, cx| this.dismiss(&dismiss_heard, window, cx))
-                        }),
-                );
+            let replace = Button::new(("spelling-replace", index))
+                .label("Replace")
+                .small()
+                .disabled(busy)
+                .on_click(move |window, cx| {
+                    accept.update(cx, |this, cx| this.accept(&accept_heard, window, cx))
+                });
+            let replace = if single { replace.primary() } else { replace };
+            line = line.child(replace).child(
+                Button::new(("spelling-dismiss", index))
+                    .label("Dismiss")
+                    .ghost()
+                    .small()
+                    .disabled(busy)
+                    .on_click(move |window, cx| {
+                        panel.update(cx, |this, cx| this.dismiss(&dismiss_heard, window, cx))
+                    }),
+            );
         }
         div().flex().flex_col().gap(px(2.)).child(line).child(
             div()

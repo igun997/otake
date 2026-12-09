@@ -15,8 +15,8 @@ use gpui_kit::{
 };
 
 use super::model::{
-    active_line, format_processed, is_busy, minutes_label, mode_label, process_label, progress_for,
-    share_of, speaker_label, split, stamp_label, status_label, status_tone, Generated, Line,
+    active_line, format_processed, is_busy, minutes_label, process_label, progress_for,
+    reference_hint, share_of, speaker_label, split, stamp_label, Generated, Line,
 };
 use super::spelling::Spelling;
 use super::text;
@@ -393,43 +393,23 @@ impl AiPanel {
             .meta
             .as_ref()
             .is_some_and(|meta| meta.kind == Kind::Pdf);
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(px(16.))
-            .p(px(16.))
-            .child(heading(if is_pdf { "Text" } else { "AI" }, palette));
+        let mut body = div().flex().flex_col().gap(px(16.)).p(px(16.));
         let Some(meta) = &self.meta else {
-            return body.child(loading(palette));
+            return body.child(spinning("Loading…", palette));
         };
         let Some(media) = &meta.media else {
-            return body.child(loading(palette));
+            return body.child(spinning("Loading…", palette));
         };
         let status = media.status.as_str();
         let progress = self.progress(cx);
 
-        let mut facts = div().flex().flex_col().gap(px(6.));
-        facts = facts.child(fact(
-            if is_pdf { "Extraction" } else { "Mode" },
-            mode_label(meta.kind, &media.mode),
-            palette,
-        ));
-        facts = facts.child(fact("Status", chip_element(status, progress, cx), palette));
-        if let Some(model) = &media.model {
-            facts = facts.child(fact(
-                "Model",
-                div()
-                    .font_family(theme::FONT_MONO)
-                    .text_size(px(13.))
-                    .child(model.clone()),
-                palette,
-            ));
+        // Why there is no text yet, in one line.
+        match (status, progress) {
+            ("reference", _) => body = body.child(muted_line(reference_hint(meta.kind), palette)),
+            ("queued", _) => body = body.child(muted_line("Waiting for its turn.", palette)),
+            ("processing", None) => body = body.child(spinning("Working on it…", palette)),
+            _ => {}
         }
-        if let Some(at) = media.processed_at {
-            facts = facts.child(fact("Processed", format_processed(at), palette));
-        }
-        body = body.child(facts);
-
         if let (Some(percent), "processing") = (progress, status) {
             body = body.child(progress_row(percent, palette));
         }
@@ -448,8 +428,14 @@ impl AiPanel {
         if media.text.is_some() {
             body = body.child(self.generated_block(palette));
         }
+        if status == "done" {
+            let made = made_by(media);
+            if !made.is_empty() {
+                body = body.child(hint(&made, palette));
+            }
+        }
         if !is_pdf {
-            body = body.child(self.process_button(status, cx));
+            body = body.child(self.process_button(meta.kind, status, cx));
         }
         body
     }
@@ -725,11 +711,11 @@ impl AiPanel {
         }
     }
 
-    fn process_button(&self, status: &str, cx: &mut Context<Self>) -> Div {
+    fn process_button(&self, kind: Kind, status: &str, cx: &mut Context<Self>) -> Div {
         let panel = cx.entity();
         let busy_status = is_busy(status);
         let process = Button::new("ai-process")
-            .label(process_label(status))
+            .label(process_label(kind, status))
             .busy(self.processing)
             .disabled(self.processing || busy_status)
             .on_click(move |window, cx| panel.update(cx, |this, cx| this.process(window, cx)));
@@ -759,34 +745,33 @@ pub(super) fn section(palette: &Palette) -> Div {
         .border_color(palette.border)
 }
 
-fn loading(palette: &Palette) -> Div {
+/// A line with a spinner before it: work in progress.
+fn spinning(text: &str, palette: &Palette) -> Div {
     div()
         .flex()
         .items_center()
         .gap(px(8.))
         .text_color(palette.text_muted)
         .child(ui::spinner(px(12.), palette.text_muted))
-        .child("Loading…")
+        .child(text.to_owned())
 }
 
-/// A label and its value on one row of the facts: the label is 96 px wide.
-fn fact(label: &str, value: impl IntoElement, palette: &Palette) -> Div {
-    div()
-        .flex()
-        .gap(px(12.))
-        .child(
-            div()
-                .w(px(96.))
-                .flex_none()
-                .text_color(palette.text_muted)
-                .child(label.to_owned()),
-        )
-        .child(div().flex_1().min_w_0().child(value))
+/// A line in muted text.
+fn muted_line(text: &str, palette: &Palette) -> Div {
+    div().text_color(palette.text_muted).child(text.to_owned())
 }
 
-/// The state of the AI work as a chip, in the tone of the state.
-fn chip_element(status: &str, progress: Option<u8>, cx: &App) -> Div {
-    ui::chip(status_label(status, progress), status_tone(status), cx)
+/// What made the text and when, as one line: "<model> · <processed time>".
+fn made_by(media: &MediaState) -> String {
+    [
+        media.model.clone(),
+        media.processed_at.map(format_processed),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" · ")
 }
 
 fn progress_row(percent: u8, palette: &Palette) -> Div {

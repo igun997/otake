@@ -1,14 +1,12 @@
-//! Front matter as properties: one row per key, the key with an icon for its
-//! type, and the value as text, a chip, a tag, a link or a box.
+//! Front matter as properties: one row per key, the key in muted text and the
+//! value as text, a chip, a tag, a link or a box.
 
 use gpui_kit::prelude::*;
 use gpui_kit::{div, px, relative, AnyElement, Context};
 
-use crate::assets::IconName;
 use crate::markdown::frontmatter::{is_url, kind_of, wiki_value, Property, PropertyKind};
 use crate::markdown::{Link, Style};
 use crate::theme;
-use crate::ui;
 
 use super::{Pass, Reader};
 
@@ -35,22 +33,10 @@ impl Reader {
 
     fn property(&self, property: &Property, pass: &mut Pass, cx: &mut Context<Self>) -> AnyElement {
         let kind = kind_of(property);
-        let icon = match kind {
-            PropertyKind::Text => IconName::Type,
-            PropertyKind::Date => IconName::Calendar,
-            PropertyKind::List => IconName::List,
-            PropertyKind::Link => IconName::Link,
-            PropertyKind::Number => IconName::Hash,
-            PropertyKind::Checkbox => IconName::SquareCheck,
-        };
         let name = div()
             .w(px(160.))
             .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap(px(6.))
             .text_color(pass.palette.text_muted)
-            .child(ui::icon(icon, px(16.), pass.palette.icon))
             .child(self.plain(&property.key, pass));
         let value = self.property_value(property, kind, pass, cx);
         div()

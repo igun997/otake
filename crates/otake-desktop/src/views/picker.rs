@@ -44,7 +44,6 @@ pub fn note(info: &WorkspaceInfo) -> Note {
 pub fn picker(app: &Entity<AppModel>, cx: &App) -> AnyElement {
     let model = app.read(cx);
     let info = model.info.as_ref();
-    let version = info.map(|info| info.version.clone()).unwrap_or_default();
     let admin = info.is_some_and(|info| info.admin);
     let desktop = info.is_some_and(|info| info.mode == Mode::Desktop);
     let root = info.and_then(|info| info.root.clone());
@@ -56,8 +55,8 @@ pub fn picker(app: &Entity<AppModel>, cx: &App) -> AnyElement {
         .flex()
         .flex_col()
         .gap(px(28.))
-        .child(brand(&version, cx))
-        .child(recent(app, &list, admin, cx))
+        .child(brand(cx))
+        .children(recent(app, &list, admin, cx))
         .child(actions(app, desktop, cx))
         .when_some(root.filter(|_| !desktop), |stack, root| {
             stack.child(
@@ -80,8 +79,8 @@ pub fn picker(app: &Entity<AppModel>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The mark, the name, what the app is for and its version.
-fn brand(version: &str, cx: &App) -> Div {
+/// The mark and the name.
+fn brand(cx: &App) -> Div {
     let palette = cx.palette();
     div()
         .flex()
@@ -102,50 +101,35 @@ fn brand(version: &str, cx: &App) -> Div {
                 .line_height(px(28.6))
                 .child("Otake"),
         )
-        .child(
-            div()
-                .text_size(theme::TEXT_UI)
-                .text_color(palette.text_muted)
-                .child("Your notes, linked and searchable"),
-        )
-        .child(
-            div()
-                .text_size(theme::TEXT_SMALL)
-                .text_color(palette.text_faint)
-                .child(format!("Version {version}")),
-        )
 }
 
-/// The recent workspaces, most recent first. Without any, a line says so.
-fn recent(app: &Entity<AppModel>, list: &[WorkspaceInfo], admin: bool, cx: &App) -> Div {
+/// The recent workspaces, most recent first. Without any, the section is not
+/// drawn: the actions below say how to add one.
+fn recent(app: &Entity<AppModel>, list: &[WorkspaceInfo], admin: bool, cx: &App) -> Option<Div> {
+    if list.is_empty() {
+        return None;
+    }
     let palette = cx.palette();
-    let body = if list.is_empty() {
+    let rows = div().flex().flex_col().gap(px(2.)).children(
+        list.iter()
+            .enumerate()
+            .map(|(index, info)| recent_row(app, index, info, admin, cx)),
+    );
+    Some(
         div()
-            .px(px(10.))
-            .py(px(2.))
-            .text_size(theme::TEXT_UI)
-            .text_color(palette.text_muted)
-            .child("No workspaces yet.")
-    } else {
-        div().flex().flex_col().gap(px(2.)).children(
-            list.iter()
-                .enumerate()
-                .map(|(index, info)| recent_row(app, index, info, admin, cx)),
-        )
-    };
-    div()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .mb(px(6.))
-                .px(px(10.))
-                .text_size(theme::TEXT_SMALL)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(palette.text_muted)
-                .child("Workspaces"),
-        )
-        .child(body)
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .mb(px(6.))
+                    .px(px(10.))
+                    .text_size(theme::TEXT_SMALL)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.text_muted)
+                    .child("Workspaces"),
+            )
+            .child(rows),
+    )
 }
 
 /// One recent workspace: the row that opens it, and for admins a menu.

@@ -324,8 +324,8 @@ impl Details {
             .update(cx, |workspace, cx| workspace.reveal_line(path, line, cx));
     }
 
-    /// A section: its head (fold mark, name, count) and, unless folded, its
-    /// rows.
+    /// A section: its head (fold mark, name, and the count while it is folded)
+    /// and, unless folded, its rows.
     fn section(
         &self,
         name: &'static str,
@@ -371,7 +371,7 @@ impl Details {
                         palette.text_muted,
                     ))
                     .child(div().flex_1().child(name))
-                    .when_some(count, |head, count| {
+                    .when_some(count.filter(|_| !open), |head, count| {
                         head.child(
                             div()
                                 .font_weight(FontWeight::NORMAL)
@@ -431,6 +431,18 @@ fn quiet(text: &'static str, palette: &Palette) -> Div {
 }
 
 impl Details {
+    /// Whether the history section has anything to show: a notice, a load in
+    /// progress, or saved states. Without any, the section is not drawn.
+    fn history_shown(&self) -> bool {
+        if !self.revisions_error.is_empty() {
+            return true;
+        }
+        match &self.revisions {
+            None => true,
+            Some(list) => !list.is_empty(),
+        }
+    }
+
     /// The saved states of the file on screen: a row that opens one, with
     /// its author and its time, and "Show more" past the first ten.
     fn history_section(&self, palette: &Palette, cx: &mut Context<Self>) -> Div {
@@ -455,9 +467,6 @@ impl Details {
                             .child(ui::spinner(px(12.), palette.accent))
                             .child("Loading…"),
                     );
-                }
-                Some(list) if list.is_empty() => {
-                    rows = rows.child(quiet("No changes recorded.", palette));
                 }
                 Some(list) => {
                     let shown = if self.revisions_expanded {
@@ -639,12 +648,22 @@ impl Render for Details {
             .as_ref()
             .is_some_and(|status| status.adapter.similar);
 
-        let mut frame = frame;
-        if meta.kind == Kind::Note {
+        let note = meta.kind == Kind::Note;
+        let outline = note && !meta.headings.is_empty();
+        let links = if note {
+            outgoing(&meta.links)
+        } else {
+            Vec::new()
+        };
+        let groups = grouped(&meta.backlinks);
+        let history = self.history_shown();
+        let similar = can_tell_similar && !self.similar.is_empty();
+        if !outline && links.is_empty() && groups.is_empty() && !history && !similar {
+            frame = frame.child(quiet("Nothing links here yet.", &palette));
+        }
+
+        if outline {
             let mut rows = div();
-            if meta.headings.is_empty() {
-                rows = rows.child(quiet("No headings.", &palette));
-            }
             for (index, heading) in meta.headings.iter().enumerate() {
                 let (to, line) = (path.clone(), heading.line);
                 rows = rows.child(
@@ -665,12 +684,10 @@ impl Render for Details {
             }
             frame =
                 frame.child(self.section("Outline", Some(meta.headings.len()), rows, &palette, cx));
+        }
 
-            let links = outgoing(&meta.links);
+        if !links.is_empty() {
             let mut rows = div();
-            if links.is_empty() {
-                rows = rows.child(quiet("No links.", &palette));
-            }
             for (index, row) in links.iter().enumerate() {
                 let label: SharedString = row
                     .link
@@ -714,70 +731,74 @@ impl Render for Details {
                 frame.child(self.section("Outgoing links", Some(links.len()), rows, &palette, cx));
         }
 
-        let groups = grouped(&meta.backlinks);
-        let mut rows = div();
-        if groups.is_empty() {
-            rows = rows.child(quiet("No backlinks.", &palette));
-        }
-        let hover = palette.bg_hover;
-        let last_group = groups.len().saturating_sub(1);
-        for (group_index, (from, items)) in groups.iter().enumerate() {
-            let to = (*from).to_owned();
-            // Groups are 8 px apart on the web, plus the 2 px gap of the section;
-            // the rows here are 1 px apart, so a group that is not the last adds 1 px.
-            let gap_below = if group_index == last_group {
-                px(8.)
-            } else {
-                px(9.)
-            };
-            let mut group = div().flex().flex_col().gap(px(1.)).mb(gap_below).child(
-                div()
-                    .id(("backlink-note", group_index))
-                    .min_h(px(28.))
-                    .px_2()
-                    .py(px(2.))
-                    .flex()
-                    .items_center()
-                    .rounded(theme::RADIUS)
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(SharedString::from(paths::note_title(from).to_owned())),
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open(&to, cx))),
-            );
-            for (index, link) in items.iter().enumerate() {
-                let (to, line) = (link.path.clone(), link.line);
-                group = group.child(
-                    item(("backlink", group_index * 1000 + index), &palette)
-                        .text_size(theme::TEXT_SMALL)
-                        .line_height(relative(1.4))
-                        .text_color(palette.text_muted)
+        if !groups.is_empty() {
+            let mut rows = div();
+            let hover = palette.bg_hover;
+            let last_group = groups.len().saturating_sub(1);
+            for (group_index, (from, items)) in groups.iter().enumerate() {
+                let to = (*from).to_owned();
+                // Groups are 8 px apart on the web, plus the 2 px gap of the section;
+                // the rows here are 1 px apart, so a group that is not the last adds 1 px.
+                let gap_below = if group_index == last_group {
+                    px(8.)
+                } else {
+                    px(9.)
+                };
+                let mut group = div().flex().flex_col().gap(px(1.)).mb(gap_below).child(
+                    div()
+                        .id(("backlink-note", group_index))
+                        .min_h(px(28.))
+                        .px_2()
+                        .py(px(2.))
+                        .flex()
+                        .items_center()
+                        .rounded(theme::RADIUS)
+                        .font_weight(FontWeight::MEDIUM)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover))
                         .child(
                             div()
                                 .min_w_0()
-                                .child(SharedString::from(link.context.trim().to_owned())),
+                                .truncate()
+                                .child(SharedString::from(paths::note_title(from).to_owned())),
                         )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.reveal(&to, line, cx);
-                        })),
+                        .on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| this.open(&to, cx)),
+                        ),
                 );
+                for (index, link) in items.iter().enumerate() {
+                    let (to, line) = (link.path.clone(), link.line);
+                    group = group.child(
+                        item(("backlink", group_index * 1000 + index), &palette)
+                            .text_size(theme::TEXT_SMALL)
+                            .line_height(relative(1.4))
+                            .text_color(palette.text_muted)
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .child(SharedString::from(link.context.trim().to_owned())),
+                            )
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.reveal(&to, line, cx);
+                            })),
+                    );
+                }
+                rows = rows.child(group);
             }
-            rows = rows.child(group);
+            frame = frame.child(self.section(
+                "Backlinks",
+                Some(meta.backlinks.len()),
+                rows,
+                &palette,
+                cx,
+            ));
         }
-        frame =
-            frame.child(self.section("Backlinks", Some(meta.backlinks.len()), rows, &palette, cx));
-        frame = frame.child(self.history_section(&palette, cx));
+        if history {
+            frame = frame.child(self.history_section(&palette, cx));
+        }
 
-        if can_tell_similar {
+        if similar {
             let mut rows = div();
-            if self.similar.is_empty() {
-                rows = rows.child(quiet("No similar notes.", &palette));
-            }
             for (index, hit) in self.similar.iter().enumerate() {
                 let to = hit.path.clone();
                 rows = rows.child(

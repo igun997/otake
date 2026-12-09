@@ -501,7 +501,7 @@ fn close_button(
         .items_center()
         .justify_center()
         .size(px(28.))
-        .when(floating, |b| b.bg(palette.bg_elev).shadow(palette.shadow()))
+        .when(floating, |b| b.bg(palette.bg_elev))
         .rounded(theme::RADIUS)
         .border_1()
         .border_color(hsla(0., 0., 0., 0.))

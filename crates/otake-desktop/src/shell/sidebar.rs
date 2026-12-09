@@ -717,36 +717,27 @@ fn status_line(id: &'static str) -> Stateful<Div> {
         .rounded(theme::RADIUS_SM)
 }
 
-fn footer(workspace: &Workspace, palette: &Palette) -> impl IntoElement {
+/// The status lines under the files. A line shows only when it has something
+/// to say: a ready engine, a complete index and idle media say nothing. With no
+/// line to show, the footer is not drawn.
+fn footer(workspace: &Workspace, palette: &Palette) -> Option<Div> {
     let (hover, text) = (palette.bg_hover, palette.text);
     let adapter = workspace.status.as_ref().map(|status| &status.adapter);
-    let engine = adapter.map_or(String::new(), |adapter| {
-        if adapter.kind == "uteke" {
-            format!("uteke {}", adapter.mode.as_deref().unwrap_or_default())
-                .trim()
-                .to_owned()
-        } else {
-            "Keyword search".to_owned()
-        }
-    });
-    let state = adapter.map_or("starting", |adapter| adapter.state.as_str());
     let state_color = |state: &str| match state {
         "ready" => palette.ok,
         "starting" => palette.warn,
         _ => palette.danger,
     };
-    let engine_label = if engine.is_empty() {
-        "Loading status…".to_owned()
-    } else {
-        format!(
-            "{engine} · {}",
-            if matches!(state, "ready" | "starting") {
-                state
+    let engine = adapter
+        .filter(|adapter| adapter.state != "ready")
+        .map(|adapter| {
+            let label = if adapter.state == "starting" {
+                "Knowledge engine starting"
             } else {
-                "unavailable"
-            }
-        )
-    };
+                "Knowledge engine stopped"
+            };
+            (label, state_color(adapter.state.as_str()))
+        });
 
     let sync = workspace
         .remote
@@ -773,75 +764,84 @@ fn footer(workspace: &Workspace, palette: &Palette) -> impl IntoElement {
         .status
         .as_ref()
         .map(|status| status.index)
-        .filter(|index| index.total > 0 || index.running);
+        .filter(|index| index.running || index.failed > 0 || index.indexed < index.total);
     let media = workspace
         .status
         .as_ref()
         .map(|status| &status.media)
         .filter(|media| media.queued > 0 || media.processing.is_some())
-        .map(|media| {
-            let progress = media.processing.as_deref().map(|path| {
+        .map(|media| match media.processing.as_deref() {
+            Some(path) => {
                 let percent = media.progress.map_or(String::new(), |p| format!(" {p}%"));
-                format!(", {}{percent}", paths::basename(path))
-            });
-            format!(
-                "Media: {} queued{}",
-                media.queued,
-                progress.unwrap_or_default()
-            )
+                format!("Working on {}{percent}", paths::basename(path))
+            }
+            None => format!("{} files waiting", media.queued),
         });
 
-    div()
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap(px(1.))
-        .pt(px(6.))
-        .px(px(16.))
-        .pb_2()
-        .border_t_1()
-        .border_color(palette.border)
-        .text_size(theme::TEXT_SMALL)
-        .text_color(palette.text_muted)
-        .child(
-            status_line("engine-status")
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover).text_color(text))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx))
-                .child(dot(state_color(state)))
-                .child(div().min_w_0().truncate().child(engine_label)),
-        )
-        .when_some(sync, |footer, (label, color)| {
-            footer.child(
-                status_line("sync-status")
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover).text_color(text))
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx))
-                    .child(dot(color))
-                    .child(div().min_w_0().truncate().child(label)),
-            )
-        })
-        .when_some(index, |footer, index| {
-            footer.child(
-                status_line("index-status")
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(format!("Index {}/{}", index.indexed, index.total)),
-                    )
-                    .when(index.failed > 0, |line| {
-                        line.child(
+    if engine.is_none() && sync.is_none() && index.is_none() && media.is_none() {
+        return None;
+    }
+    Some(
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .pt(px(6.))
+            .px(px(16.))
+            .pb_2()
+            .border_t_1()
+            .border_color(palette.border)
+            .text_size(theme::TEXT_SMALL)
+            .text_color(palette.text_muted)
+            .when_some(engine, |footer, (label, color)| {
+                footer.child(
+                    status_line("engine-status")
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover).text_color(text))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(OpenSettings), cx)
+                        })
+                        .child(dot(color))
+                        .child(div().min_w_0().truncate().child(label)),
+                )
+            })
+            .when_some(sync, |footer, (label, color)| {
+                footer.child(
+                    status_line("sync-status")
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover).text_color(text))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(OpenSettings), cx)
+                        })
+                        .child(dot(color))
+                        .child(div().min_w_0().truncate().child(label)),
+                )
+            })
+            .when_some(index, |footer, index| {
+                footer.child(
+                    status_line("index-status")
+                        .child(
                             div()
-                                .text_color(palette.warn)
-                                .child(format!("· {} failed", index.failed)),
+                                .min_w_0()
+                                .truncate()
+                                .child(format!("Indexed {} of {}", index.indexed, index.total)),
                         )
-                    }),
-            )
-        })
-        .when_some(media, |footer, media| {
-            footer.child(status_line("media-status").child(div().min_w_0().truncate().child(media)))
-        })
+                        .when(index.failed > 0, |line| {
+                            line.child(
+                                div()
+                                    .text_color(palette.warn)
+                                    .child(format!("· {} failed", index.failed)),
+                            )
+                        }),
+                )
+            })
+            .when_some(media, |footer, media| {
+                footer.child(
+                    status_line("media-status").child(div().min_w_0().truncate().child(media)),
+                )
+            }),
+    )
 }
 
 pub(super) fn render(
@@ -923,7 +923,7 @@ pub(super) fn render(
                     dispatch(OpenSettings),
                 )),
         )
-        .child(footer(workspace, &palette))
+        .children(footer(workspace, &palette))
 }
 
 #[cfg(test)]

@@ -5,44 +5,16 @@
 
 use crate::api::{Kind, Speaker};
 use crate::media::format::format_clock;
-use crate::ui::Tone;
 
-/// What the file was processed as, in the words of `AiPanel.svelte`.
-pub fn mode_label(kind: Kind, mode: &str) -> &'static str {
-    match mode {
-        "advanced" => match kind {
-            Kind::Audio => "Transcribed, and summarised when a model is set",
-            Kind::Video => "Key frames to the model, audio transcribed",
-            _ => "Advanced (multimodal AI)",
-        },
-        "text" => "Text extraction",
-        "reference" => "Reference only",
-        _ => "",
-    }
-}
-
-/// The word that shows the state of the AI work on a file.
-pub fn status_label(status: &str, progress: Option<u8>) -> String {
-    match status {
-        "reference" => "Reference only".into(),
-        "queued" => "Queued".into(),
-        "processing" => match progress {
-            Some(percent) => format!("Processing {percent}%"),
-            None => "Processing".into(),
-        },
-        "done" => "Done".into(),
-        "failed" => "Failed".into(),
-        _ => String::new(),
-    }
-}
-
-pub fn status_tone(status: &str) -> Tone {
-    match status {
-        "done" => Tone::Ok,
-        "failed" => Tone::Danger,
-        "queued" => Tone::Warn,
-        "processing" => Tone::Accent,
-        _ => Tone::Neutral,
+/// Why a file that is not processed has no text, in one line.
+pub fn reference_hint(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Audio | Kind::Video => {
+            "Not transcribed yet. Until then it is found by its name only."
+        }
+        Kind::Image => "Not described yet. Until then it is found by its name only.",
+        Kind::Pdf => "Its text was not extracted. It is found by its name only.",
+        _ => "Found by its name only.",
     }
 }
 
@@ -51,10 +23,14 @@ pub fn is_busy(status: &str) -> bool {
     matches!(status, "queued" | "processing")
 }
 
-pub fn process_label(status: &str) -> &'static str {
-    match status {
-        "done" | "failed" => "Process again",
-        _ => "Process with AI",
+/// The button's words for what it does to this kind of file.
+pub fn process_label(kind: Kind, status: &str) -> &'static str {
+    let processed = matches!(status, "done" | "failed");
+    match (kind, processed) {
+        (Kind::Image, false) => "Describe",
+        (Kind::Image, true) => "Describe again",
+        (_, false) => "Transcribe",
+        (_, true) => "Transcribe again",
     }
 }
 
@@ -345,15 +321,12 @@ mod tests {
     }
 
     #[test]
-    fn status_words_follow_the_state_and_the_progress() {
-        assert_eq!(status_label("processing", Some(40)), "Processing 40%");
-        assert_eq!(status_label("processing", None), "Processing");
-        assert_eq!(status_label("reference", None), "Reference only");
+    fn the_button_waits_and_says_what_it_does() {
         assert!(is_busy("queued"));
         assert!(is_busy("processing"));
         assert!(!is_busy("done"));
-        assert_eq!(process_label("failed"), "Process again");
-        assert_eq!(process_label("reference"), "Process with AI");
+        assert_eq!(process_label(Kind::Audio, "failed"), "Transcribe again");
+        assert_eq!(process_label(Kind::Image, "reference"), "Describe");
     }
 
     #[test]
@@ -361,20 +334,6 @@ mod tests {
         assert_eq!(progress_for("a.mp3", Some("a.mp3"), Some(40)), Some(40));
         assert_eq!(progress_for("a.mp3", Some("b.mp3"), Some(40)), None);
         assert_eq!(progress_for("a.mp3", None, None), None);
-    }
-
-    #[test]
-    fn modes_read_as_the_web_reads_them() {
-        assert_eq!(
-            mode_label(Kind::Audio, "advanced"),
-            "Transcribed, and summarised when a model is set"
-        );
-        assert_eq!(
-            mode_label(Kind::Image, "advanced"),
-            "Advanced (multimodal AI)"
-        );
-        assert_eq!(mode_label(Kind::Pdf, "text"), "Text extraction");
-        assert_eq!(mode_label(Kind::Audio, "reference"), "Reference only");
     }
 
     #[test]

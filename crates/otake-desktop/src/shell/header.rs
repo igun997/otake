@@ -141,7 +141,7 @@ impl Header {
         self
     }
 
-    /// Quiet text before the buttons: counts, "Saved".
+    /// Quiet text before the buttons: counts, the save state.
     pub fn status(mut self, text: impl Into<SharedString>) -> Header {
         self.status = Some(text.into());
         self
@@ -157,9 +157,9 @@ impl Header {
 impl RenderOnce for Header {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = cx.palette().clone();
-        let (sidebar_open, details_open) = {
+        let (sidebar_open, details_open, editing) = {
             let prefs = &cx.global::<Otake>().prefs;
-            (prefs.sidebar_open, prefs.right_open)
+            (prefs.sidebar_open, prefs.right_open, prefs.note_editing)
         };
         let Header {
             file,
@@ -169,15 +169,19 @@ impl RenderOnce for Header {
             actions,
         } = self;
 
-        let count = file.as_ref().and_then(|(workspace, path)| {
-            workspace.read(cx).docs.text(path, cx).map(|text| {
-                format!(
-                    "{} words · {} characters",
-                    word_count(text),
-                    utf16_len(text)
-                )
-            })
-        });
+        // Counts are for writing: a note being read shows none.
+        let count = file
+            .as_ref()
+            .filter(|_| editing)
+            .and_then(|(workspace, path)| {
+                workspace.read(cx).docs.text(path, cx).map(|text| {
+                    format!(
+                        "{} words · {} characters",
+                        word_count(text),
+                        utf16_len(text)
+                    )
+                })
+            });
         // The bar is what is left of the window beside the sidebar and,
         // when the details panel takes its own column, beside that too.
         let beside_details = if details_open && !right::over_page(window) {

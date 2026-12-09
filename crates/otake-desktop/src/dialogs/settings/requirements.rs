@@ -12,7 +12,6 @@ use gpui_kit::{
 
 use crate::api::{Api, Live, Requirement, RequirementStatus, WhisperModel};
 use crate::app::OtakeContext as _;
-use crate::assets::IconName;
 use crate::theme::{self, ActivePalette as _};
 use crate::ui::{
     chip, field_hint, notice, show_toast, spinner, Button, Select, SelectOption, ToastKind, Tone,
@@ -247,7 +246,6 @@ pub fn card(
         action = action.child(
             Button::new(format!("req-install-{}", req.id))
                 .label(label)
-                .icon(IconName::Download)
                 .busy(busy)
                 .on_click(move |window, cx| {
                     store.update(cx, |store, cx| {
