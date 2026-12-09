@@ -468,3 +468,36 @@ async fn a_run_limited_to_a_folder_proposes_nothing_outside_it() {
     assert_eq!(done["plan"], json!([]), "{done}");
     assert_eq!(done["blocks"][0]["type"], "text");
 }
+
+#[tokio::test]
+async fn a_move_to_where_the_file_is_and_a_repeated_proposal_stay_out_of_the_plan() {
+    let harness = Harness::new(vec![
+        calls(
+            "move",
+            json!({"from": "Plan.md", "to": "Plan.md", "why": "it is in the right place"}),
+        ),
+        calls(
+            "move",
+            json!({"from": "Plan.md", "to": "Archive/Plan.md", "why": "older notes live there"}),
+        ),
+        calls(
+            "move",
+            json!({"from": "Plan.md", "to": "Archive/Plan.md", "why": "older notes live there"}),
+        ),
+        says("One move proposed."),
+    ])
+    .await;
+    let session = harness.state.session(&harness.id).await.unwrap();
+    session.create_note("Plan.md", "# Plan\n").await.unwrap();
+
+    let (status, started) = harness
+        .send(Method::POST, "/agent/runs", Some(json!({"ask": "Tidy"})))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    let done = harness.settled(started["id"].as_str().unwrap()).await;
+    assert_eq!(done["state"], "done", "{done}");
+    let plan = done["plan"].as_array().unwrap();
+    assert_eq!(plan.len(), 1, "{done}");
+    assert_eq!(plan[0]["verb"], "Move");
+    assert_eq!(plan[0]["to"], "Archive/Plan.md");
+}

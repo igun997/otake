@@ -75,8 +75,13 @@ async fn answer(job: Job) -> Result<String, String> {
         .preamble(preamble)
         .dynamic_tools(definitions)
         .build();
+    // The reminder sits next to the request: a model reading files in another language otherwise
+    // drifts into theirs.
+    let request = format!(
+        "{ask}\n\n(Reply in the language of the request above. File names and quotes stay as written.)"
+    );
     let response = agent
-        .prompt(ask)
+        .prompt(request)
         .max_turns(MAX_TURNS)
         .add_hook(Steps(ctx))
         .await

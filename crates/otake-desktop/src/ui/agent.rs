@@ -233,12 +233,23 @@ fn block_title(text: &str, palette: &Palette) -> Div {
         .child(SharedString::from(text.to_owned()))
 }
 
+/// The longest cell a column keeps on one line, in characters; a longer one wraps at its words.
+const SHORT_CELL: usize = 16;
+
 /// A table: a header in content-secondary, rows with a hairline between them, no cell boxes.
-fn table_block(title: &str, columns: &[String], rows: &[Vec<String>], palette: &Palette) -> Div {
+/// A column of short values (an id, a name, a date) is as wide as its longest value and never
+/// breaks it; a column of sentences keeps a readable measure. A table wider than its card is
+/// scrolled sideways rather than squeezed.
+fn table_block(
+    index: usize,
+    title: &str,
+    columns: &[String],
+    rows: &[Vec<String>],
+    palette: &Palette,
+) -> Div {
+    const GAP: f32 = 16.;
     let width = columns.len().max(1);
-    // Each column takes the room its longest text asks for, so that a short column (a number, a
-    // date) keeps its line and a long one wraps at its words.
-    let hints: Vec<gpui_kit::Pixels> = (0..width)
+    let hints: Vec<(gpui_kit::Pixels, bool)> = (0..width)
         .map(|index| {
             let longest = rows
                 .iter()
@@ -249,22 +260,34 @@ fn table_block(title: &str, columns: &[String], rows: &[Vec<String>], palette: &
                 ))
                 .max()
                 .unwrap_or(0);
-            px((longest.clamp(4, 40) as f32 * 7.5).max(44.))
+            if longest <= SHORT_CELL {
+                (px((longest as f32 * 8.5).max(40.)), false)
+            } else {
+                (px(190.), true)
+            }
         })
         .collect();
+    let natural = hints.iter().map(|(hint, _)| f32::from(*hint)).sum::<f32>()
+        + GAP * (width.saturating_sub(1)) as f32;
+    // As the reader's tables: every cell has a floor, the grid is at least the sum of the floors
+    // and otherwise as wide as the card, and the card scrolls sideways when it is narrower.
+    let cell = |hint: gpui_kit::Pixels, long: bool| {
+        let cell = div().min_w(hint);
+        if long {
+            cell.flex_1()
+        } else {
+            cell.flex_none().w(hint).whitespace_nowrap()
+        }
+    };
     let mut head = div()
         .flex()
-        .gap(px(16.))
+        .gap(px(GAP))
         .pb(px(6.))
         .border_b_1()
         .border_color(palette.border);
-    for (index, column) in columns.iter().enumerate() {
+    for (column, (hint, long)) in columns.iter().zip(&hints) {
         head = head.child(
-            div()
-                .flex_grow(1.)
-                .flex_shrink(1.)
-                .flex_basis(hints[index])
-                .min_w_0()
+            cell(*hint, *long)
                 .text_size(theme::TEXT_SMALL)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.text_muted)
@@ -281,17 +304,10 @@ fn table_block(title: &str, columns: &[String], rows: &[Vec<String>], palette: &
             .border_color(palette.border_table)
             .text_size(theme::TEXT_UI)
             .text_color(palette.text);
-        for index in 0..width {
-            line = line.child(
-                div()
-                    .flex_grow(1.)
-                    .flex_shrink(1.)
-                    .flex_basis(hints[index])
-                    .min_w_0()
-                    .child(SharedString::from(
-                        row.get(index).cloned().unwrap_or_default(),
-                    )),
-            );
+        for (index, (hint, long)) in hints.iter().enumerate() {
+            line = line.child(cell(*hint, *long).child(SharedString::from(
+                row.get(index).cloned().unwrap_or_default(),
+            )));
         }
         body = body.child(line);
     }
@@ -300,7 +316,21 @@ fn table_block(title: &str, columns: &[String], rows: &[Vec<String>], palette: &
         .flex_col()
         .gap(px(10.))
         .child(block_title(title, palette))
-        .child(div().flex().flex_col().child(head).child(body))
+        .child(
+            div()
+                .id(("agent-table", index))
+                .w_full()
+                .overflow_x_scroll()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w(px(natural))
+                        .w_full()
+                        .child(head)
+                        .child(body),
+                ),
+        )
 }
 
 /// "From" and the files the answer rests on, each a link that opens the file.
@@ -338,7 +368,7 @@ fn sources_block(items: &[crate::api::SourceItem], handlers: &Handlers, palette:
 /// is left out.
 pub fn blocks(blocks: &[Block], handlers: &Handlers, grow: bool, palette: &Palette) -> Div {
     let mut column = div().flex().flex_col().gap(px(16.));
-    for block in blocks {
+    for (index, block) in blocks.iter().enumerate() {
         let part = match block {
             Block::Text { text } => text_block(text, palette),
             Block::Stats { items } => stats_block(items, palette),
@@ -347,7 +377,7 @@ pub fn blocks(blocks: &[Block], handlers: &Handlers, grow: bool, palette: &Palet
                 title,
                 columns,
                 rows,
-            } => table_block(title, columns, rows, palette),
+            } => table_block(index, title, columns, rows, palette),
             Block::Sources { items } => sources_block(items, handlers, palette),
             Block::Unknown => continue,
         };
@@ -498,7 +528,12 @@ fn plan_row(
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(SharedString::from(item.verb.clone())),
                 )
-                .child(SharedString::from(item.what.clone())),
+                .child(
+                    div()
+                        .min_w_0()
+                        .max_w_full()
+                        .child(SharedString::from(item.what.clone())),
+                ),
         );
     if let Some(to) = item.to.as_ref().filter(|to| !to.is_empty()) {
         text = text.child(

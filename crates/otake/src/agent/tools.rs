@@ -187,15 +187,24 @@ impl Ctx {
             name: name.to_owned(),
             args: Value::Object(map),
         };
-        let mut full = false;
+        let (mut full, mut twice) = (false, false);
         self.change(|stored| {
-            if stored.run.plan.len() >= PLAN_MAX {
+            if stored
+                .calls
+                .iter()
+                .any(|earlier| earlier.name == call.name && earlier.args == call.args)
+            {
+                twice = true;
+            } else if stored.run.plan.len() >= PLAN_MAX {
                 full = true;
             } else {
                 stored.run.plan.push(item);
                 stored.calls.push(call);
             }
         });
+        if twice {
+            return Ok(ToolOutput::text("That is in the plan already."));
+        }
         if full {
             return Err(refused(format!(
                 "the plan is full ({PLAN_MAX} changes): leave the rest for another run"
@@ -229,6 +238,11 @@ impl Ctx {
             "move" => {
                 let from = text_of(map, "from")?;
                 let to = text_of(map, "to")?;
+                if from == to {
+                    return Err(refused(
+                        "the file is there already: propose only what changes something",
+                    ));
+                }
                 self.check_scope(&to)?;
                 let verb = if paths::parent(&from) == paths::parent(&to) {
                     "Rename"
@@ -518,7 +532,6 @@ answer with `show`: a title and blocks. Blocks: text (a paragraph); stats (one t
 (at most eight rows); table (at most six columns and thirty rows); sources (the files the answer rests \
 on). A reply without `show` is shown as plain text.\n\n\
 Rules:\n\
-- Answer in the language of the request, whatever language the files and the memories are in.\n\
 - Never state what the files do not say. Say so when the workspace does not hold the answer.\n\
 - Search finds some files, not all. When a request is about every one of something (all action items, \
 every meeting, each recording), or before you say that something is not recorded, list the folder and \
@@ -535,10 +548,14 @@ nothing changes before that. Never claim a change was made.\n\
 - For a request to tidy the workspace, list it once: the listing shows empty folders, notes named \
 Untitled and files kept beside the folder their kind lives in. Read a file only when its name does not \
 say what it is (to see that an Untitled note is empty, or what to call it). Do not read every file. \
-Then propose the moves, renames and removals.\n\
+Then call move or delete once for every change: a change that is only described in the answer cannot \
+be applied. The plan is shown under the answer, so the text says in a line what was found, without \
+listing the changes again.\n\
 - Ask for several tool calls in one turn when they do not depend on each other.\n\
 - Keep a fact worth having for later with remember, with the paths it comes from.\n\
-- Keep the answer short.\n"
+- Keep the answer short.\n\
+- Write the title, every block and every reason in the language the request is written in, even when \
+the files are in another language. Names and quoted text stay as they are in the files.\n"
     );
     if !memories.is_empty() {
         prompt.push_str("\nRemembered earlier about this workspace (it may be out of date):\n");
