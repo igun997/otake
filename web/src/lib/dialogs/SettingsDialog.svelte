@@ -230,7 +230,7 @@
                 {:else if active === 'sec-media' && draft}
                   <MediaForm {draft} />
                 {:else if active === 'sec-speech' && draft}
-                  <SpeechForm {draft} />
+                  <SpeechForm {draft} terms />
                 {:else if active === 'sec-chat' && draft}
                   <ChatForm {draft} ffmpeg={workspace.status?.ffmpeg ?? null} />
                 {:else if active === 'sec-files' && draft}

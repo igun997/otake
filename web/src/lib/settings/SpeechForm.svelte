@@ -5,7 +5,8 @@
   import TermsEditor from './TermsEditor.svelte';
   import type { SettingsDraft } from './draft.svelte';
 
-  let { draft }: { draft: SettingsDraft } = $props();
+  // `terms` adds the workspace's term list: Settings shows it, the first-run setup does not.
+  let { draft, terms = false }: { draft: SettingsDraft; terms?: boolean } = $props();
 
   const modes: { value: SttMode; label: string; detail: string }[] = [
     { value: 'local', label: 'Local (whisper.cpp)', detail: 'Transcribes on this computer. Nothing leaves it.' },
@@ -183,5 +184,7 @@
     </p>
   {/if}
 
-  <TermsEditor />
+  {#if terms}
+    <TermsEditor />
+  {/if}
 </div>
