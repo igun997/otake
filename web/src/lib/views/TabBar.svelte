@@ -155,4 +155,36 @@
   .tab:focus-within .tab-close {
     opacity: 1;
   }
+
+  /* Without a pointer that hovers the close button is always there. */
+  @media (hover: none) {
+    .tab-close {
+      opacity: 1;
+    }
+  }
+
+  /* A finger: taller tabs, and a close button it can hit. */
+  @media (pointer: coarse) {
+    .tabbar {
+      height: 44px;
+      padding-top: 4px;
+      scrollbar-width: none;
+    }
+
+    .tab {
+      height: 40px;
+    }
+
+    .tab-close {
+      position: relative;
+      width: 28px;
+      height: 28px;
+    }
+
+    .tab-close::after {
+      content: '';
+      position: absolute;
+      inset: -6px -4px;
+    }
+  }
 </style>

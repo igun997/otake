@@ -6,6 +6,7 @@
   import { tabs } from '../stores/tabs.svelte';
   import { toasts } from '../stores/toasts.svelte';
   import { ui } from '../stores/ui.svelte';
+  import { viewport } from '../stores/viewport.svelte';
   import { session } from '../stores/session.svelte';
   import { workspace } from '../stores/workspace.svelte';
   import { errorMessage, formatTime, noteTitle, relativeTime } from '../util';
@@ -153,8 +154,16 @@
 </script>
 
 <aside class="right" aria-label="Note details">
-  <!-- Only shown while the panel lies over the page (narrow windows): it covers its own toggle. -->
-  <button class="icon-btn close" aria-label="Close details" title="Close details" onclick={() => ui.toggleRight()}>
+  <!-- Only shown while the panel lies over the page (narrow windows): it covers its own toggle.
+       In the drawer of a phone-sized window it is also where focus lands. -->
+  <!-- svelte-ignore a11y_autofocus -->
+  <button
+    class="icon-btn close"
+    aria-label="Close details"
+    title="Close details"
+    autofocus={viewport.compact}
+    onclick={() => ui.toggleRight()}
+  >
     <X size={16} aria-hidden="true" />
   </button>
   {#if activePath === null}
@@ -327,6 +336,16 @@
     .close {
       display: inline-flex;
     }
+  }
+
+  /* In the drawer of a phone-sized window the panel is the drawer's whole panel, not a layer of its own. */
+  :global(.drawer-sheet) .right {
+    position: static;
+    flex: 1;
+    min-height: 0;
+    max-width: none;
+    border-left: 0;
+    box-shadow: none;
   }
 
   .empty {

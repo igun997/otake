@@ -13,6 +13,8 @@
   import { meta } from '../stores/meta.svelte';
   import { tabs } from '../stores/tabs.svelte';
   import { ui } from '../stores/ui.svelte';
+  import { viewport } from '../stores/viewport.svelte';
+  import Drawer from '../ui/Drawer.svelte';
   import Logo from '../ui/Logo.svelte';
   import { isMedia } from '../util';
   import GraphView from './GraphView.svelte';
@@ -31,6 +33,17 @@
     untrack(() => void meta.show(path));
   });
 
+  // A phone-sized window shows one thing at a time: opening a file puts the drawer away.
+  $effect(() => {
+    void tabs.activeKey;
+    untrack(() => ui.closeDrawer());
+  });
+
+  // A drawer left open does not come back when the window narrows again.
+  $effect(() => {
+    if (!viewport.compact) untrack(() => ui.closeDrawer());
+  });
+
   function onKey(event: KeyboardEvent): void {
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
     const key = event.key.toLowerCase();
@@ -47,11 +60,16 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="workspace">
-  {#if ui.leftOpen}
+  {#if viewport.compact}
+    <Drawer side="left" label="Menu" trigger=".top .open-side" open={ui.drawer === 'left'} onclose={() => ui.closeDrawer('left')}>
+      <LeftSidebar />
+    </Drawer>
+  {:else if ui.leftOpen}
     <LeftSidebar />
   {/if}
 
-  <section class="center" aria-label="Editor">
+  <!-- Under an open drawer the page takes no input: the drawer is all there is to use. -->
+  <section class="center" aria-label="Editor" inert={viewport.compact && ui.drawer !== null}>
     <TabBar />
     <div class="view">
       {#if active}
@@ -74,7 +92,9 @@
         <div class="empty">
           <span class="mark"><Logo size={40} /></span>
           <h1>No file open.</h1>
-          <p class="muted">Pick a file in the sidebar, or press Ctrl+O to open one.</p>
+          <p class="muted">
+            {#if viewport.compact}Pick a file from the menu.{:else}Pick a file in the sidebar, or press Ctrl+O to open one.{/if}
+          </p>
           <div class="empty-actions">
             {#if session.canWrite}<button class="btn" onclick={() => createNote('')}>New note</button>{/if}
             <button class="btn" onclick={openGraph}>Graph view</button>
@@ -84,7 +104,11 @@
     </div>
   </section>
 
-  {#if ui.rightOpen}
+  {#if viewport.compact}
+    <Drawer side="right" label="Details" trigger=".top .open-details" open={ui.drawer === 'right'} onclose={() => ui.closeDrawer('right')}>
+      <RightSidebar />
+    </Drawer>
+  {:else if ui.rightOpen}
     <RightSidebar />
   {/if}
 </div>
@@ -150,6 +174,8 @@
 
   .empty-actions {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
     gap: 8px;
     margin-top: 12px;
   }

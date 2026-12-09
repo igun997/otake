@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { CalendarDays, ChevronDown, Network, PanelLeft, Search, Settings, SquarePen, Tag } from '@lucide/svelte';
+  import { CalendarDays, ChevronDown, Network, PanelLeft, Search, Settings, SquarePen, Tag, X } from '@lucide/svelte';
   import { createNote, openDaily, openGraph } from '../actions';
   import { session } from '../stores/session.svelte';
   import { ui } from '../stores/ui.svelte';
+  import { viewport } from '../stores/viewport.svelte';
   import { workspace } from '../stores/workspace.svelte';
   import FilesPanel from './FilesPanel.svelte';
   import SidebarFooter from './SidebarFooter.svelte';
@@ -18,12 +19,20 @@
       <ChevronDown size={12} aria-hidden="true" />
     </button>
     <div class="head-actions">
-      <button class="icon-btn" aria-label="Collapse sidebar" title="Collapse sidebar" onclick={() => ui.toggleLeft()}>
-        <PanelLeft size={16} aria-hidden="true" />
-      </button>
       {#if session.canWrite}
         <button class="icon-btn" aria-label="New note" title="New note" onclick={() => createNote('')}>
           <SquarePen size={16} aria-hidden="true" />
+        </button>
+      {/if}
+      {#if viewport.compact}
+        <!-- The drawer's way out, and where focus lands when it opens. -->
+        <!-- svelte-ignore a11y_autofocus -->
+        <button class="icon-btn" aria-label="Close menu" title="Close menu" autofocus onclick={() => ui.closeDrawer('left')}>
+          <X size={18} aria-hidden="true" />
+        </button>
+      {:else}
+        <button class="icon-btn" aria-label="Collapse sidebar" title="Collapse sidebar" onclick={() => ui.toggleLeft()}>
+          <PanelLeft size={16} aria-hidden="true" />
         </button>
       {/if}
     </div>
@@ -140,6 +149,18 @@
   .sidebar:hover .head-actions,
   .sidebar:focus-within .head-actions {
     display: flex;
+  }
+
+  /* Without a pointer that hovers there is nothing to reveal them: they are always there. */
+  @media (hover: none) {
+    .head-actions {
+      display: flex;
+    }
+  }
+
+  /* In the drawer of a phone-sized window the sidebar is the drawer's whole panel. */
+  :global(.drawer-sheet) .sidebar {
+    flex: 1;
   }
 
   .nav {

@@ -1,10 +1,11 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { Ellipsis, PanelLeft, PanelRight } from '@lucide/svelte';
+  import { Ellipsis, Menu, PanelLeft, PanelRight } from '@lucide/svelte';
   import { docs } from '../stores/docs.svelte';
   import { menu } from '../stores/menu.svelte';
   import { tabs } from '../stores/tabs.svelte';
   import { ui } from '../stores/ui.svelte';
+  import { viewport } from '../stores/viewport.svelte';
   import { basename, countWords, noteTitle } from '../util';
   import { fileMenu } from './fileMenu';
 
@@ -31,7 +32,18 @@
 </script>
 
 <header class="top">
-  {#if !ui.leftOpen}
+  {#if viewport.compact}
+    <button
+      class="icon-btn open-side"
+      aria-label="Menu"
+      title="Menu"
+      aria-haspopup="dialog"
+      aria-expanded={ui.drawer === 'left'}
+      onclick={() => ui.toggleLeft()}
+    >
+      <Menu size={20} aria-hidden="true" />
+    </button>
+  {:else if !ui.leftOpen}
     <button class="icon-btn open-side" aria-label="Open sidebar" title="Open sidebar" onclick={() => ui.toggleLeft()}>
       <PanelLeft size={18} aria-hidden="true" />
     </button>
@@ -69,10 +81,10 @@
       </button>
     {/if}
     <button
-      class="icon-btn"
-      aria-label="Toggle right sidebar"
-      aria-pressed={ui.rightOpen}
-      title="Toggle right sidebar"
+      class="icon-btn open-details"
+      aria-label={viewport.compact ? 'Details' : 'Toggle right sidebar'}
+      aria-pressed={ui.detailsShown}
+      title={viewport.compact ? 'Details' : 'Toggle right sidebar'}
       onclick={() => ui.toggleRight()}
     >
       <PanelRight size={18} aria-hidden="true" />
@@ -93,10 +105,6 @@
     flex: none;
   }
 
-  .open-side {
-    width: 28px;
-    height: 28px;
-  }
 
   .crumbs {
     flex: 1;
@@ -169,6 +177,29 @@
   @container (max-width: 640px) {
     .count {
       display: none;
+    }
+  }
+
+  /* A phone: the folders are in the menu, the bar keeps the name of what is open. */
+  @container (max-width: 480px) {
+    .crumb,
+    .sep {
+      display: none;
+    }
+
+    .current {
+      padding-left: 2px;
+    }
+  }
+
+  @media (max-width: 767px) {
+    .top {
+      gap: 4px;
+      padding: 0 max(8px, env(safe-area-inset-right, 0px)) 0 max(8px, env(safe-area-inset-left, 0px));
+    }
+
+    .actions {
+      gap: 4px;
     }
   }
 </style>

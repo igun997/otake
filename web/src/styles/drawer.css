@@ -1,0 +1,160 @@
+/*
+ * Drawer (lib/ui/Drawer.svelte): a panel that slides in over the page from the left or the right
+ * edge of a phone-sized window. The panel sits in a sideways scroller with two snap stops, open
+ * and closed, so a swipe moves it under the finger and the browser settles it on one of the two.
+ */
+.drawer {
+  /* A phone keeps a strip of the page in view: tapping it closes the drawer. */
+  --drawer-width: min(20em, 80dvw, 100dvw - 24px);
+  /* 0: closed, the page is clear. 1: open, the page is dimmed. Written by the animation below. */
+  --drawer-backdrop: 0;
+
+  /* The whole viewport is the swipe surface: undo what a popover looks like by default. */
+  inset: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
+}
+
+.drawer::backdrop {
+  background: #000;
+  opacity: calc(var(--drawer-backdrop) / 2);
+}
+
+.drawer-scroller {
+  position: relative;
+  display: grid;
+  height: 100%;
+  overflow-x: scroll;
+  overflow-y: hidden;
+  /* A swipe that reaches a stop does not go on into the page behind. */
+  overscroll-behavior: none;
+  scrollbar-width: none;
+  /* Always fully open or fully closed, never left halfway. */
+  scroll-snap-type: x mandatory;
+}
+
+.drawer-scroller::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .drawer-scroller {
+    scroll-behavior: smooth;
+  }
+}
+
+/* From the left: the panel, then a spacer as wide as the window. Scrolled to the spacer: closed. */
+.drawer-left .drawer-scroller {
+  grid-template-columns: var(--drawer-width) 100%;
+}
+
+.drawer-left .drawer-scroller::after {
+  content: '';
+  scroll-snap-align: end;
+  /* Shown already scrolled to the closed stop, so opening only has to scroll the panel in. */
+  scroll-initial-target: nearest;
+}
+
+.drawer-left .drawer-sheet {
+  scroll-snap-align: start;
+  box-shadow: 1px 0 0 var(--border);
+}
+
+/* From the right: the spacer first, so the scroller starts at the closed stop by itself. */
+.drawer-right .drawer-scroller {
+  grid-template-columns: 100% var(--drawer-width);
+}
+
+.drawer-right .drawer-scroller::before {
+  content: '';
+  scroll-snap-align: start;
+}
+
+.drawer-right .drawer-sheet {
+  scroll-snap-align: end;
+  box-shadow: -1px 0 0 var(--border);
+}
+
+.drawer-sheet {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  /* The small viewport height: the panel does not jump when the browser's bars come and go. */
+  height: 100svh;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  background: var(--bg-sidebar);
+  overflow: hidden;
+  /* The panels inside were sized for a place beside the page: here they fill the drawer. */
+  --sidebar-w: 100%;
+  --right-w: 100%;
+}
+
+.drawer-left .drawer-sheet {
+  padding-left: env(safe-area-inset-left, 0px);
+}
+
+.drawer-right .drawer-sheet {
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+/*
+ * The dim follows the panel: the scroller's position drives --drawer-backdrop. Inside @supports,
+ * because a browser without scroll timelines would still apply the first keyframe and leave the
+ * page dimmed for good; Drawer.svelte writes the value from a scroll listener there.
+ */
+@supports (animation-timeline: scroll()) {
+  .drawer {
+    timeline-scope: --drawer-fade;
+    animation-timing-function: linear;
+    animation-fill-mode: both;
+    animation-timeline: --drawer-fade;
+  }
+
+  .drawer-left {
+    animation-name: drawer-fade-left;
+  }
+
+  .drawer-right {
+    animation-name: drawer-fade-right;
+  }
+
+  .drawer-scroller {
+    scroll-timeline: --drawer-fade x;
+  }
+
+  /* Registered as a number: an unregistered property cannot be interpolated, it would jump. */
+  @property --drawer-backdrop {
+    syntax: '<number>';
+    inherits: true;
+    initial-value: 0;
+  }
+
+  /* Left: scrolled to the start is open. */
+  @keyframes drawer-fade-left {
+    0% {
+      --drawer-backdrop: 1;
+    }
+    100% {
+      --drawer-backdrop: 0;
+    }
+  }
+
+  /* Right: scrolled to the end is open. */
+  @keyframes drawer-fade-right {
+    0% {
+      --drawer-backdrop: 0;
+    }
+    100% {
+      --drawer-backdrop: 1;
+    }
+  }
+}

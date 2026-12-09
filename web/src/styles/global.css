@@ -84,7 +84,25 @@
   --page-w: 708px;
   --page-pad: 96px;
   --transition: 60ms ease-in;
+  /* The least a control measures: 24 px for a mouse, 44 px for a finger. */
+  --target-size: 24px;
   accent-color: var(--accent);
+}
+
+/* A touch screen: rows, bars and controls are sized for a fingertip. */
+@media (pointer: coarse) {
+  :root {
+    --target-size: 44px;
+    --row-h: 40px;
+    --topbar-h: 48px;
+  }
+}
+
+/* A phone-sized window has no room for the page's wide margins. */
+@media (max-width: 767px) {
+  :root {
+    --page-pad: 20px;
+  }
 }
 
 *,
@@ -98,6 +116,11 @@ body,
 #app {
   height: 100%;
   margin: 0;
+}
+
+/* The app fills what is visible now: a phone browser's bars come and go. */
+#app {
+  height: 100dvh;
 }
 
 body {
@@ -353,6 +376,45 @@ button:disabled {
 @media (prefers-reduced-motion: reduce) {
   .spinner {
     animation-duration: 3s;
+  }
+}
+
+/* A touch screen (see --target-size above). Text in fields is 16 px there: below that, iOS zooms
+   the page in when a field takes focus. */
+@media (pointer: coarse) {
+  .btn {
+    height: var(--target-size);
+    padding: 0 16px;
+  }
+
+  .btn-sm {
+    height: 36px;
+    padding: 0 12px;
+  }
+
+  /* Drawn at 36 px, hit at 44: the area reaches past the edge. */
+  .icon-btn {
+    position: relative;
+    width: 36px;
+    height: 36px;
+  }
+
+  .icon-btn::after {
+    content: '';
+    position: absolute;
+    inset: -4px;
+  }
+
+  .input,
+  .select {
+    height: var(--target-size);
+    font-size: 16px;
+  }
+
+  input,
+  select,
+  textarea {
+    font-size: 16px;
   }
 }
 

@@ -475,4 +475,35 @@
     padding: 8px 10px;
     font-size: 12px;
   }
+
+  /* Without a pointer that hovers, what hover would reveal is always there. */
+  @media (hover: none) {
+    .section-actions {
+      opacity: 1;
+    }
+
+    .row-actions {
+      display: flex;
+    }
+  }
+
+  /* A finger needs more than 20 px: the buttons grow, and reach a little past their edge. */
+  @media (pointer: coarse) {
+    .row-btn {
+      position: relative;
+      width: 32px;
+      height: 32px;
+    }
+
+    .row-btn::after {
+      content: '';
+      position: absolute;
+      inset: -6px -2px;
+    }
+
+    .rename {
+      height: 32px;
+      font-size: 16px;
+    }
+  }
 </style>
