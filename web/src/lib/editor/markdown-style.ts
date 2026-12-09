@@ -158,6 +158,34 @@ const editorTheme = EditorView.theme({
     fontStyle: 'normal',
     fontSize: '12px',
   },
+  // A finger needs 44 px rows and fields; the mouse keeps the compact sizes above. The completion
+  // list never wider than the window, so a long note name still fits a 360 px screen.
+  '@media (pointer: coarse)': {
+    '.cm-search input, .cm-panel input': {
+      height: '44px',
+    },
+    '.cm-panel button': {
+      height: '44px',
+      padding: '0 16px',
+    },
+    '.cm-tooltip.cm-tooltip-autocomplete': {
+      maxWidth: 'calc(100vw - 16px)',
+    },
+    '.cm-tooltip.cm-tooltip-autocomplete > ul > li': {
+      height: '44px',
+      lineHeight: '44px',
+    },
+    // A long note path is cut short, so the name beside it keeps its place in a narrow list.
+    '.cm-completionLabel': {
+      minWidth: '0',
+    },
+    '.cm-completionDetail': {
+      minWidth: '0',
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+      whiteSpace: 'nowrap',
+    },
+  },
 });
 
 export const markdownLook = [syntaxHighlighting(markdownHighlight), editorTheme];

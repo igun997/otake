@@ -215,6 +215,12 @@
   overflow-x: auto;
 }
 
+/* The table box takes focus so a keyboard can scroll it; the ring shows where the focus is. */
+.markdown .table-wrap:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
 .markdown table {
   width: 100%;
   border-collapse: collapse;
@@ -271,7 +277,7 @@
 .markdown iframe.embed-pdf {
   display: block;
   width: 100%;
-  height: 70vh;
+  height: 70dvh;
   margin: 8px 0;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
@@ -475,4 +481,58 @@
   font-size: 0.875em;
   border-radius: var(--radius-sm);
   background: var(--bg-code);
+}
+
+/* A phone: the note column is narrow, so properties take less room, and the controls a finger
+   reaches are sized for it. Wide content keeps scrolling inside its own box (the table wrap, code
+   blocks and the diagram view). */
+@container (max-width: 480px) {
+  .markdown .property {
+    grid-template-columns: 112px minmax(0, 1fr);
+  }
+}
+
+@media (pointer: coarse) {
+  .markdown pre {
+    padding: 16px;
+  }
+
+  /* A tag or a [[link]] in a sentence keeps its line. Its hit area reaches a few pixels past the text,
+     which is as far as a line allows without covering the next line. */
+  .markdown a.tag,
+  .markdown a.internal-link {
+    position: relative;
+  }
+
+  .markdown a.tag::after,
+  .markdown a.internal-link::after {
+    content: '';
+    position: absolute;
+    inset: -8px -2px;
+  }
+
+  /* In the properties a tag is a chip on a row of its own: the row is 44 px, so the area can be too. */
+  .markdown .property {
+    min-height: 44px;
+  }
+
+  .markdown .properties a.tag::after {
+    inset: -12px -4px;
+  }
+
+  /* The diagram's actions sit below the drawing: a finger has no hover to bring them up. */
+  .markdown figure.diagram .diagram-toolbar {
+    position: static;
+    justify-content: flex-end;
+    padding: 0 4px 4px;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    opacity: 1;
+  }
+
+  .markdown .diagram-btn {
+    width: 44px;
+    height: 44px;
+  }
 }

@@ -33,7 +33,7 @@
   </ViewHeader>
 
   <div class="media-body">
-    <div class="viewer">
+    <div class="viewer" class:document={kind === 'pdf'}>
       {#if kind === 'image'}
         <div class="image-stage">
           <img class:fit class:actual={!fit} src={src} alt={basename(path)} />
@@ -141,5 +141,43 @@
     overflow: auto;
     border-left: 1px solid var(--border);
     background: var(--bg);
+  }
+
+  /* A phone: the details stack under the player. The player keeps the top of the window, and the
+     details scroll below it, so a transcript is read with the player still in reach. */
+  @media (max-width: 767px) {
+    .media-body {
+      flex-direction: column;
+    }
+
+    .viewer {
+      flex: none;
+      max-height: 50dvh;
+    }
+
+    .viewer.document {
+      flex: 3 1 0;
+      max-height: none;
+    }
+
+    .image-stage img.fit {
+      max-height: 50dvh;
+    }
+
+    .player {
+      padding: 16px;
+    }
+
+    .player audio {
+      width: 100%;
+    }
+
+    .side {
+      flex: 2 1 0;
+      width: auto;
+      min-height: 0;
+      border-left: 0;
+      border-top: 1px solid var(--border);
+    }
   }
 </style>

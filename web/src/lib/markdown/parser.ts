@@ -309,8 +309,10 @@ function createParser(): Md {
     return renderLink(meta.target, text, env as RenderEnv);
   };
 
-  // A table scrolls inside its own box, so a wide one never widens the page.
-  rules.table_open = (tokens, idx, options, _env, self) => `<div class="table-wrap">${self.renderToken(tokens, idx, options)}`;
+  // A table scrolls inside its own box, so a wide one never widens the page. The box takes focus so a
+  // keyboard can scroll it, and it is named so a screen reader knows what the box holds.
+  rules.table_open = (tokens, idx, options, _env, self) =>
+    `<div class="table-wrap" tabindex="0" role="region" aria-label="Table">${self.renderToken(tokens, idx, options)}`;
   rules.table_close = (tokens, idx, options, _env, self) => `${self.renderToken(tokens, idx, options)}</div>`;
 
   rules.tag = (tokens, idx) => {

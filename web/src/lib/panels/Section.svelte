@@ -77,4 +77,11 @@
     gap: 2px;
     font-size: 14px;
   }
+
+  /* A finger: a section's header opens and closes it, so it is 44 px tall like the other rows. */
+  @media (pointer: coarse) {
+    .head {
+      height: var(--target-size);
+    }
+  }
 </style>
