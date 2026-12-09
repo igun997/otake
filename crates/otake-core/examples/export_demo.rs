@@ -1,10 +1,10 @@
 //! Writes a meeting note as a Word file and a PDF, and lists which Mermaid
 //! diagram types are drawn as pictures.
 //!
-//! Usage: `cargo run -p otake-core --example export_demo -- <out-dir>`
+//! Usage: `cargo run -p otake-core --example export_demo -- <out-dir> [note.md]`
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use otake_core::diagram;
 use otake_core::export::{read_note, write_pdf, write_word, Assets, Picture};
@@ -124,6 +124,17 @@ impl Assets for DemoAssets {
     }
 }
 
+/// The pictures of a note on disk, found relative to the note's folder.
+struct FolderAssets {
+    root: PathBuf,
+}
+
+impl Assets for FolderAssets {
+    fn picture(&self, src: &str) -> Option<Picture> {
+        Picture::from_bytes(fs::read(self.root.join(src)).ok()?)
+    }
+}
+
 fn photo() -> Vec<u8> {
     let image = image::RgbImage::from_fn(320, 180, |x, y| {
         image::Rgb([(x % 256) as u8, (y % 256) as u8, 160])
@@ -139,14 +150,27 @@ fn photo() -> Vec<u8> {
 }
 
 fn main() {
-    let out = PathBuf::from(
-        std::env::args()
-            .nth(1)
-            .expect("usage: export_demo <out-dir>"),
-    );
+    let mut args = std::env::args().skip(1);
+    let out = PathBuf::from(args.next().expect("usage: export_demo <out-dir> [note.md]"));
     fs::create_dir_all(&out).expect("the output folder");
-    let assets = DemoAssets { photo: photo() };
-    let doc = read_note(NOTE, "Weekly sync", &assets);
+    let (source, title, assets): (String, String, Box<dyn Assets>) = match args.next() {
+        Some(path) => {
+            let path = PathBuf::from(path);
+            let source = fs::read_to_string(&path).expect("the note");
+            let title = path.file_stem().map_or_else(
+                || "Note".to_string(),
+                |stem| stem.to_string_lossy().into_owned(),
+            );
+            let root = path.parent().unwrap_or(Path::new("")).to_path_buf();
+            (source, title, Box::new(FolderAssets { root }))
+        }
+        None => (
+            NOTE.to_string(),
+            "Weekly sync".to_string(),
+            Box::new(DemoAssets { photo: photo() }),
+        ),
+    };
+    let doc = read_note(&source, &title, assets.as_ref());
     fs::write(
         out.join("meeting-minutes.docx"),
         write_word(&doc).expect("a Word file"),

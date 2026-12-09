@@ -11,6 +11,7 @@ mod parse;
 mod pdf;
 mod session;
 mod sheet;
+mod table;
 mod xlsx;
 
 #[cfg(test)]

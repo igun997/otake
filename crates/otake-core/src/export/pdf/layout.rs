@@ -4,6 +4,7 @@
 
 use super::fonts::{Face, Fonts};
 use crate::export::model as m;
+use crate::export::table;
 use crate::export::Picture;
 
 pub const PAGE_W: f32 = 595.28;
@@ -531,7 +532,12 @@ impl<'f> Layout<'f> {
             .max()
             .unwrap_or(0)
             .max(1);
-        let widths = self.column_widths(header_cells.iter().chain(rows.iter()), columns, ctx.width);
+        let widths = table::column_widths(
+            header_cells.iter().chain(rows.iter()).map(Vec::as_slice),
+            columns,
+            ctx.width,
+            BODY_SIZE,
+        );
 
         let mut layouts = Vec::new();
         for (index, cells) in header_cells.iter().chain(rows.iter()).enumerate() {
@@ -563,8 +569,13 @@ impl<'f> Layout<'f> {
         }
 
         let header_layout = layouts.first().filter(|row| row.header).cloned();
-        for row in &layouts {
-            if self.y + row.height > BOTTOM && self.y > TOP {
+        for (index, row) in layouts.iter().enumerate() {
+            // A header is kept with the first row under it, so that it never ends a page.
+            let with_next = match layouts.get(index + 1) {
+                Some(next) if row.header => next.height,
+                _ => 0.0,
+            };
+            if self.y + row.height + with_next > BOTTOM && self.y > TOP {
                 self.pages.push(Page::default());
                 self.y = TOP;
                 if let Some(head) = &header_layout {
@@ -609,23 +620,6 @@ impl<'f> Layout<'f> {
             x += width;
         }
         self.y += row.height;
-    }
-
-    fn column_widths<'a>(
-        &self,
-        rows: impl Iterator<Item = &'a Vec<m::Inlines>>,
-        columns: usize,
-        total: f32,
-    ) -> Vec<f32> {
-        let mut weights = vec![4.0f32; columns];
-        for row in rows {
-            for (index, cell) in row.iter().enumerate().take(columns) {
-                let length: usize = cell.iter().map(|span| span.text.chars().count()).sum();
-                weights[index] = weights[index].max(length.min(40) as f32);
-            }
-        }
-        let sum: f32 = weights.iter().sum();
-        weights.iter().map(|weight| total * weight / sum).collect()
     }
 
     fn wrap(&self, spans: &[m::Span], width: f32, base: Base) -> Vec<Line> {

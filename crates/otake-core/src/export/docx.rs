@@ -6,6 +6,7 @@
 use docx_rs::*;
 
 use super::model as m;
+use super::table;
 use crate::{Error, Result};
 
 const BODY_FONT: &str = "Inter";
@@ -80,7 +81,8 @@ struct Parts {
 /// Boxed, so that the list of children stays small.
 enum Child {
     Paragraph(Box<Paragraph>),
-    Table(Box<Table>),
+    /// A table, and whether its first row repeats as a header on each page.
+    Table(Box<Table>, bool),
 }
 
 impl Child {
@@ -88,8 +90,8 @@ impl Child {
         Child::Paragraph(Box::new(paragraph))
     }
 
-    fn table(table: Table) -> Child {
-        Child::Table(Box::new(table))
+    fn table(table: Table, header: bool) -> Child {
+        Child::Table(Box::new(table), header)
     }
 }
 
@@ -153,15 +155,26 @@ pub fn render(doc: &m::Document) -> Result<Vec<u8>> {
     for instance in parts.instances {
         docx = docx.add_numbering(instance);
     }
+    // Tables are counted in the order they are written, so that their header rows can be marked.
+    let mut tables = 0;
+    let mut header_tables = Vec::new();
     for child in parts.children {
         docx = match child {
             Child::Paragraph(paragraph) => docx.add_paragraph(*paragraph),
-            Child::Table(table) => docx.add_table(*table),
+            Child::Table(table, header) => {
+                if header {
+                    header_tables.push(tables);
+                }
+                tables += 1;
+                docx.add_table(*table)
+            }
         };
     }
 
+    let mut built = docx.build();
+    built.document = repeat_header_rows(built.document, &header_tables)?;
     let mut cursor = std::io::Cursor::new(Vec::new());
-    docx.build()
+    built
         .pack(&mut cursor)
         .map_err(|e| Error::internal(format!("the Word document could not be written: {e}")))?;
     with_title(cursor.into_inner(), &doc.title)
@@ -342,7 +355,7 @@ fn block_to(parts: &mut Parts, lists: &mut Lists, block: &m::Block, indent: i32,
                 .width(width_of(indent), WidthType::Dxa)
                 .indent(indent)
                 .set_borders(TableBorders::with_empty());
-            parts.children.push(Child::table(table));
+            parts.children.push(Child::table(table, false));
             if let Some(caption) = caption {
                 let paragraph = Paragraph::new().add_run(
                     Run::new()
@@ -358,9 +371,12 @@ fn block_to(parts: &mut Parts, lists: &mut Lists, block: &m::Block, indent: i32,
             }
         }
         m::Block::Table(table) => {
-            parts.children.push(Child::table(table_to(table, indent)));
-            // Word needs a paragraph between two tables, and it keeps the gap below a table.
-            parts.children.push(Child::paragraph(Paragraph::new()));
+            parts.children.push(Child::table(
+                table_to(table, indent),
+                !table.header.is_empty(),
+            ));
+            // Word needs a paragraph between two tables; its height is the gap below the table.
+            parts.children.push(Child::paragraph(spacer()));
         }
         m::Block::Rule => {
             // A table row with only a bottom border: Word has no paragraph border in this writer.
@@ -377,14 +393,14 @@ fn block_to(parts: &mut Parts, lists: &mut Lists, block: &m::Block, indent: i32,
                 .width(width_of(indent), WidthType::Dxa)
                 .indent(indent)
                 .set_borders(borders);
-            parts.children.push(Child::table(table));
+            parts.children.push(Child::table(table, false));
         }
         m::Block::Image(image) => image_to(parts, image, indent),
         m::Block::Properties(pairs) => {
             parts
                 .children
-                .push(Child::table(properties_to(pairs, indent)));
-            parts.children.push(Child::paragraph(Paragraph::new()));
+                .push(Child::table(properties_to(pairs, indent), false));
+            parts.children.push(Child::paragraph(spacer()));
         }
     }
 }
@@ -518,6 +534,11 @@ fn width_of(indent: i32) -> usize {
     (CONTENT_W as i32 - indent).max(1) as usize
 }
 
+/// Space above and below the text in a table cell, in twentieths of a point: 4 pt, as in the PDF.
+const CELL_SPACE: u32 = 80;
+/// Space at each side of the text in a table cell, in twips: 6 pt, as in the PDF.
+const CELL_SIDE: usize = 120;
+
 fn table_to(table: &m::Table, indent: i32) -> Table {
     let columns = table
         .header
@@ -525,7 +546,7 @@ fn table_to(table: &m::Table, indent: i32) -> Table {
         .max(table.rows.iter().map(Vec::len).max().unwrap_or(0))
         .max(1);
     let total = width_of(indent);
-    let widths = column_widths(table, columns, total);
+    let widths = grid_widths(&table.header, &table.rows, columns, total);
     let mut rows = Vec::new();
     if !table.header.is_empty() {
         rows.push(row_of(&table.header, &table.align, &widths, true));
@@ -534,8 +555,10 @@ fn table_to(table: &m::Table, indent: i32) -> Table {
         rows.push(row_of(row, &table.align, &widths, false));
     }
     Table::new(rows)
-        .set_grid(widths.clone())
+        .set_grid(widths)
         .width(total, WidthType::Dxa)
+        .layout(TableLayoutType::Fixed)
+        .margins(TableCellMargins::new().margin(0, CELL_SIDE, 0, CELL_SIDE))
         .indent(indent)
         .set_borders(grid_borders())
 }
@@ -544,24 +567,18 @@ fn row_of(cells: &[m::Inlines], align: &[m::Align], widths: &[usize], header: bo
     let mut out = Vec::with_capacity(widths.len());
     for (index, width) in widths.iter().enumerate() {
         let content = cells.get(index).cloned().unwrap_or_default();
-        let mut paragraph = inline_paragraph(
-            Paragraph::new()
-                .align(match align.get(index).copied().unwrap_or(m::Align::None) {
-                    m::Align::Right => AlignmentType::Right,
-                    m::Align::Center => AlignmentType::Center,
-                    m::Align::Left | m::Align::None => AlignmentType::Left,
-                })
-                .line_spacing(LineSpacing::new().before(40).after(40)),
-            &content,
-            Base {
-                bold: header,
-                size: BODY_SIZE,
-                ..BODY
-            },
-        );
-        paragraph = paragraph.line_spacing(LineSpacing::new().before(40).after(40));
+        let alignment = match align.get(index).copied().unwrap_or(m::Align::None) {
+            m::Align::Right => AlignmentType::Right,
+            m::Align::Center => AlignmentType::Center,
+            m::Align::Left | m::Align::None => AlignmentType::Left,
+        };
+        let base = Base {
+            bold: header,
+            size: BODY_SIZE,
+            ..BODY
+        };
         let mut cell = TableCell::new()
-            .add_paragraph(paragraph)
+            .add_paragraph(cell_paragraph(&content, alignment, base))
             .width(*width, WidthType::Dxa)
             .vertical_align(VAlignType::Top);
         if header {
@@ -569,7 +586,31 @@ fn row_of(cells: &[m::Inlines], align: &[m::Align], widths: &[usize], header: bo
         }
         out.push(cell);
     }
-    TableRow::new(out)
+    // A row is never split across pages, so a long cell moves whole to the next page.
+    TableRow::new(out).cant_split()
+}
+
+/// A paragraph in a table cell. Its spacing above and below matches the cell padding of the PDF.
+fn cell_paragraph(content: &m::Inlines, alignment: AlignmentType, base: Base) -> Paragraph {
+    inline_paragraph(
+        Paragraph::new()
+            .align(alignment)
+            .line_spacing(LineSpacing::new().before(CELL_SPACE).after(CELL_SPACE)),
+        content,
+        base,
+    )
+}
+
+/// The paragraph that follows a table. Word needs one between two tables, and its height is the
+/// gap below the table, the same as the gap after a paragraph.
+fn spacer() -> Paragraph {
+    Paragraph::new().line_spacing(
+        LineSpacing::new()
+            .before(0)
+            .after(0)
+            .line(PARAGRAPH_AFTER as i32)
+            .line_rule(LineSpacingType::Exact),
+    )
 }
 
 fn grid_borders() -> TableBorders {
@@ -587,58 +628,85 @@ fn grid_borders() -> TableBorders {
     })
 }
 
-/// Column widths in twips, from the longest text of each column (clamped), scaled to the page.
-fn column_widths(table: &m::Table, columns: usize, total: usize) -> Vec<usize> {
-    let mut weights = vec![4usize; columns];
-    let rows = std::iter::once(&table.header).chain(table.rows.iter());
-    for row in rows {
-        for (index, cell) in row.iter().enumerate().take(columns) {
-            let length: usize = cell.iter().map(|span| span.text.chars().count()).sum();
-            weights[index] = weights[index].max(length.min(40));
-        }
-    }
-    let sum: usize = weights.iter().sum();
-    let mut widths: Vec<usize> = weights.iter().map(|w| total * w / sum).collect();
-    // Rounding down leaves a few twips over; the last column takes them.
-    let used: usize = widths.iter().sum();
-    if let Some(last) = widths.last_mut() {
-        *last += total.saturating_sub(used);
+/// Column widths in twips, from the text in each column (see `table::column_widths`).
+fn grid_widths(
+    header: &[m::Inlines],
+    rows: &[Vec<m::Inlines>],
+    columns: usize,
+    total: usize,
+) -> Vec<usize> {
+    let cells = std::iter::once(header).chain(rows.iter().map(Vec::as_slice));
+    // Ten twips per half-point: the font size in the unit of `total`.
+    let shares = table::column_widths(cells, columns, total as f32, BODY_SIZE as f32 * 10.0);
+    let mut widths: Vec<usize> = shares.iter().map(|share| share.round() as usize).collect();
+    // Rounding leaves a few twips over or under; the last column takes them.
+    if let Some((last, others)) = widths.split_last_mut() {
+        *last = total.saturating_sub(others.iter().sum());
     }
     widths
 }
 
+/// Marks the first row of each table in `header_tables` (by its place among the tables in the
+/// document) as a header that Word repeats on every page. docx-rs has no setter for it, so the
+/// marker goes into the XML: every row has `cantSplit`, so the row's properties end with
+/// `</w:trPr>`, and the marker goes just before that.
+fn repeat_header_rows(document: Vec<u8>, header_tables: &[usize]) -> Result<Vec<u8>> {
+    let failed =
+        || Error::internal("the Word document could not be written: a table has no header row");
+    let xml = String::from_utf8(document).map_err(|_| failed())?;
+    let starts: Vec<usize> = xml.match_indices("<w:tbl>").map(|(at, _)| at).collect();
+    let mut out = String::with_capacity(xml.len() + header_tables.len() * 24);
+    let mut copied = 0;
+    for &table in header_tables {
+        let start = *starts.get(table).ok_or_else(failed)?;
+        let row = start + xml[start..].find("<w:tr>").ok_or_else(failed)?;
+        let end = row + xml[row..].find("</w:trPr>").ok_or_else(failed)?;
+        out.push_str(&xml[copied..end]);
+        out.push_str("<w:tblHeader />");
+        copied = end;
+    }
+    out.push_str(&xml[copied..]);
+    Ok(out.into_bytes())
+}
+
 fn properties_to(pairs: &[(String, String)], indent: i32) -> Table {
     let total = width_of(indent);
-    let key_width = total * 30 / 100;
-    let widths = vec![key_width, total - key_width];
-    let rows = pairs
+    let rows: Vec<Vec<m::Inlines>> = pairs
         .iter()
         .map(|(key, value)| {
+            vec![
+                vec![m::Span::plain(key.as_str())],
+                vec![m::Span::plain(value.as_str())],
+            ]
+        })
+        .collect();
+    let widths = grid_widths(&[], &rows, 2, total);
+    let rows = rows
+        .iter()
+        .map(|cells| {
             let key_cell = TableCell::new()
                 .shading(Shading::new().shd_type(ShdType::Clear).fill(HEAD_BG))
-                .add_paragraph(inline_paragraph(
-                    Paragraph::new(),
-                    &vec![m::Span::plain(key.as_str())],
+                .add_paragraph(cell_paragraph(
+                    &cells[0],
+                    AlignmentType::Left,
                     Base {
                         bold: true,
                         size: BODY_SIZE,
                         ..BODY
                     },
                 ))
-                .width(key_width, WidthType::Dxa);
+                .width(widths[0], WidthType::Dxa);
             let value_cell = TableCell::new()
-                .add_paragraph(inline_paragraph(
-                    Paragraph::new(),
-                    &vec![m::Span::plain(value.as_str())],
-                    BODY,
-                ))
-                .width(total - key_width, WidthType::Dxa);
-            TableRow::new(vec![key_cell, value_cell])
+                .add_paragraph(cell_paragraph(&cells[1], AlignmentType::Left, BODY))
+                .width(widths[1], WidthType::Dxa);
+            TableRow::new(vec![key_cell, value_cell]).cant_split()
         })
         .collect::<Vec<_>>();
     Table::new(rows)
-        .set_grid(widths)
+        .set_grid(widths.clone())
         .width(total, WidthType::Dxa)
+        .layout(TableLayoutType::Fixed)
+        .margins(TableCellMargins::new().margin(0, CELL_SIDE, 0, CELL_SIDE))
         .indent(indent)
         .set_borders(grid_borders())
 }

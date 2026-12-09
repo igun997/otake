@@ -528,3 +528,38 @@ Body.
     assert!(text.contains("Returns policy, Order"), "{text}");
     assert!(text.contains("Ana") && !text.contains("[["), "{text}");
 }
+
+/// A table that runs over pages: the Word header row repeats, and no row is split.
+#[test]
+fn word_tables_repeat_their_header_row_and_keep_rows_whole() {
+    let (_dir, workspace) = workspace();
+    let mut note = String::from("| No | Tindakan |\n| --- | --- |\n");
+    for index in 0..80 {
+        note.push_str(&format!("| D-{index:02} | Tindakan nomor {index} |\n"));
+    }
+    let bytes = note_bytes(&workspace, NOTE_PATH, &note, Format::Docx).expect("a Word file");
+    let document = part(&bytes, "word/document.xml");
+    let xml = roxmltree::Document::parse(&document).expect("well-formed XML");
+    let table = xml
+        .descendants()
+        .find(|node| node.tag_name().name() == "tbl")
+        .expect("a table");
+    let rows: Vec<_> = table
+        .children()
+        .filter(|node| node.tag_name().name() == "tr")
+        .collect();
+    assert_eq!(rows.len(), 81);
+    let marked = |row: &roxmltree::Node| {
+        row.descendants()
+            .any(|node| node.tag_name().name() == "tblHeader")
+    };
+    assert!(marked(&rows[0]), "the header row repeats");
+    assert!(!marked(&rows[1]), "body rows do not repeat");
+    for row in &rows {
+        assert!(
+            row.descendants()
+                .any(|node| node.tag_name().name() == "cantSplit"),
+            "a row may split across pages"
+        );
+    }
+}
