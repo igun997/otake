@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Download, TriangleAlert } from '@lucide/svelte';
+  import { TriangleAlert } from '@lucide/svelte';
   import type { Requirement, RequirementStatus } from '../api';
   import { requirements } from '../stores/requirements.svelte';
   import { session } from '../stores/session.svelte';
@@ -102,7 +102,6 @@
       {/if}
       {#if canInstall}
         <button type="button" class="btn" onclick={install} aria-busy={busy}>
-          <Download size={14} aria-hidden="true" />
           {req.models ? `Download ${chosen}` : 'Install'}
         </button>
       {/if}

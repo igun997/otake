@@ -64,24 +64,13 @@
     renamed = false;
   });
 
-  // Advanced audio is a transcript, plus a summary when a model is set; advanced video samples frames.
-  const ADVANCED_LABEL: Partial<Record<Kind, string>> = {
-    audio: 'Transcribed, and summarised when a model is set',
-    video: 'Key frames to the model, audio transcribed',
+  // A file that was not processed says why nothing is here.
+  const REFERENCE_HINT: Partial<Record<Kind, string>> = {
+    audio: 'Not transcribed yet. Until then it is found by its name only.',
+    video: 'Not transcribed yet. Until then it is found by its name only.',
+    image: 'Not described yet. Until then it is found by its name only.',
+    pdf: 'Its text was not extracted. It is found by its name only.',
   };
-
-  const modeLabel = $derived.by(() => {
-    switch (media?.mode) {
-      case 'advanced':
-        return ADVANCED_LABEL[kind] ?? 'Advanced (multimodal AI)';
-      case 'text':
-        return 'Text extraction';
-      case 'reference':
-        return 'Reference only';
-      default:
-        return '';
-    }
-  });
 
   // Transcription progress is reported for one file at a time; it only applies when that file is this one.
   const progress = $derived.by(() => {
@@ -89,25 +78,18 @@
     return mediaStatus && mediaStatus.processing === path ? mediaStatus.progress : null;
   });
 
-  const statusLabel = $derived.by(() => {
-    switch (media?.status) {
-      case 'reference':
-        return 'Reference only';
-      case 'queued':
-        return 'Queued';
-      case 'processing':
-        return progress === null ? 'Processing' : `Processing ${progress}%`;
-      case 'done':
-        return 'Done';
-      case 'failed':
-        return 'Failed';
-      default:
-        return '';
-    }
-  });
-
   const busyStatus = $derived(media?.status === 'queued' || media?.status === 'processing');
-  const processLabel = $derived(media?.status === 'done' || media?.status === 'failed' ? 'Process again' : 'Process with AI');
+  const processed = $derived(media?.status === 'done' || media?.status === 'failed');
+  // The button says what it does to this kind of file.
+  const processLabel = $derived(
+    kind === 'image' ? (processed ? 'Describe again' : 'Describe') : processed ? 'Transcribe again' : 'Transcribe',
+  );
+  // What made the text and when, as one line under it.
+  const madeBy = $derived(
+    media?.status === 'done'
+      ? [media.model, media.processed_at ? formatTime(media.processed_at) : ''].filter(Boolean).join(' · ')
+      : '',
+  );
 
   const minutesState = $derived(minutes?.status ?? 'none');
   const minutesRunning = $derived(minutesBusy || minutesState === 'running');
@@ -207,26 +189,17 @@
   }
 </script>
 
-<section class="ai" aria-labelledby="ai-heading">
-  <h2 id="ai-heading">{isPdf ? 'Text' : 'AI'}</h2>
-
+<section class="ai" aria-label={isPdf ? 'Extracted text' : 'Transcript and summary'}>
   {#if !media}
     <p class="muted"><span class="spinner"></span> Loading…</p>
   {:else}
-    <dl>
-      <dt>{isPdf ? 'Extraction' : 'Mode'}</dt>
-      <dd>{modeLabel}</dd>
-      <dt>Status</dt>
-      <dd><span class="status-chip status-{media.status}">{statusLabel}</span></dd>
-      {#if media.model}
-        <dt>Model</dt>
-        <dd class="model">{media.model}</dd>
-      {/if}
-      {#if media.processed_at}
-        <dt>Processed</dt>
-        <dd>{formatTime(media.processed_at)}</dd>
-      {/if}
-    </dl>
+    {#if media.status === 'reference'}
+      <p class="muted">{REFERENCE_HINT[kind] ?? 'Found by its name only.'}</p>
+    {:else if media.status === 'queued'}
+      <p class="muted">Waiting for its turn.</p>
+    {:else if media.status === 'processing' && progress === null}
+      <p class="muted"><span class="spinner"></span> Working on it…</p>
+    {/if}
 
     {#if progress !== null && media.status === 'processing'}
       <div class="progress-row">
@@ -310,6 +283,10 @@
       <div class="markdown generated" bind:this={generated}>{@html html}</div>
     {/if}
 
+    {#if madeBy}
+      <p class="made">{madeBy}</p>
+    {/if}
+
     {#if !isPdf && session.canWrite}
       <button class="btn" onclick={process} disabled={busy || busyStatus} aria-busy={busy}>
         {#if busy}<span class="spinner"></span>{/if}
@@ -336,61 +313,13 @@
     color: var(--text-muted);
   }
 
-  dl {
-    display: grid;
-    grid-template-columns: 96px minmax(0, 1fr);
-    gap: 6px 12px;
+  /* What made the text, under it: one quiet line. */
+  .made {
     margin: 0;
-    font-size: 14px;
-    line-height: 20px;
-  }
-
-  dt {
-    color: var(--text-muted);
-  }
-
-  dd {
-    margin: 0;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  dd.model {
-    font-family: var(--font-mono);
-    font-size: 13px;
-  }
-
-  .status-chip {
-    display: inline-flex;
-    align-items: center;
-    height: 20px;
-    padding: 0 6px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-tag);
-    color: var(--text-muted);
     font-size: 12px;
-    font-weight: 500;
-    white-space: nowrap;
-  }
-
-  .status-done {
-    color: var(--ok);
-    background: var(--ok-soft);
-  }
-
-  .status-failed {
-    color: var(--danger);
-    background: var(--danger-soft);
-  }
-
-  .status-queued {
-    color: var(--warn);
-    background: var(--warn-soft);
-  }
-
-  .status-processing {
-    color: var(--accent-text);
-    background: var(--accent-soft);
+    line-height: 1.5;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
   }
 
   .progress-row {

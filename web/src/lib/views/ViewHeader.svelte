@@ -73,7 +73,7 @@
   </nav>
 
   <div class="actions">
-    {#if note}
+    {#if note && ui.mode === 'edit' && session.canWrite}
       <span class="count">{countWords(text)} words · {text.length} characters</span>
     {/if}
     {@render actions?.()}

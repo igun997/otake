@@ -6,12 +6,19 @@
   import { workspace } from '../stores/workspace.svelte';
   import { basename, formatTime } from '../util';
 
+  // A line shows only when it has something to say: an engine that is ready and an index that
+  // is complete are the normal state, and say nothing.
   const adapter = $derived(workspace.status?.adapter ?? null);
-  const engineName = $derived(
-    !adapter ? '' : adapter.kind === 'uteke' ? `uteke ${adapter.mode ?? ''}`.trim() : 'Keyword search',
+  const engineDown = $derived(adapter !== null && adapter.state !== 'ready');
+  const engineLabel = $derived(
+    adapter?.state === 'starting' ? 'Knowledge engine starting' : 'Knowledge engine stopped',
   );
-  const stateLabel = $derived(
-    adapter?.state === 'ready' ? 'ready' : adapter?.state === 'starting' ? 'starting' : 'unavailable',
+  const index = $derived(workspace.status?.index ?? null);
+  const indexBehind = $derived(
+    index !== null && (index.running || index.failed > 0 || index.indexed < index.total),
+  );
+  const mediaBusy = $derived(
+    Boolean(workspace.status && (workspace.status.media.queued > 0 || workspace.status.media.processing)),
   );
 
   const remote = $derived(workspace.remote);
@@ -61,30 +68,32 @@
   }
 </script>
 
-<footer class="status">
-  <button
-    class="line"
-    title={adapter?.message ?? 'Loading status…'}
-    onclick={() => ui.openSettings()}
-    aria-label="Knowledge engine: {engineName} {stateLabel}. {adapter?.message ?? ''}"
-  >
-    <span class="dot dot-{adapter?.state ?? 'starting'}" aria-hidden="true"></span>
-    <span class="label">{engineName ? `${engineName} · ${stateLabel}` : 'Loading status…'}</span>
-  </button>
+{#if engineDown || remote?.linked || storage?.kind === 's3' || indexBehind || mediaBusy}
+  <footer class="status">
+    {#if engineDown}
+      <button
+        class="line"
+        title={adapter?.message ?? ''}
+        onclick={() => ui.openSettings()}
+        aria-label="{engineLabel}. {adapter?.message ?? ''}"
+      >
+        <span class="dot dot-{adapter?.state ?? 'starting'}" aria-hidden="true"></span>
+        <span class="label">{engineLabel}</span>
+      </button>
+    {/if}
 
-  {#if remote?.linked}
-    <button
-      class="line"
-      title={remote.message}
-      onclick={() => ui.openSettings('sec-sync')}
-      aria-label="Sync with {remote.connection?.name ?? 'the server'}: {syncLabel}. {remote.message}"
-    >
-      <span class="dot dot-{syncDot}" aria-hidden="true"></span>
-      <span class="label">{syncLabel}</span>
-    </button>
-  {/if}
+    {#if remote?.linked}
+      <button
+        class="line"
+        title={remote.message}
+        onclick={() => ui.openSettings('sec-sync')}
+        aria-label="Sync with {remote.connection?.name ?? 'the server'}: {syncLabel}. {remote.message}"
+      >
+        <span class="dot dot-{syncDot}" aria-hidden="true"></span>
+        <span class="label">{syncLabel}</span>
+      </button>
+    {/if}
 
-  {#if workspace.status}
     {#if storage?.kind === 's3'}
       <button
         class="line"
@@ -97,21 +106,22 @@
         <span class="label">{storageLabel}</span>
       </button>
     {/if}
-    {@const index = workspace.status.index}
-    {#if index.total > 0 || index.running}
-      <div class="line" title="Indexed notes">
+    {#if index && indexBehind}
+      <div class="line">
         {#if index.running}<span class="spinner" aria-hidden="true"></span>{/if}
-        <span class="label">Index {index.indexed}/{index.total}</span>
+        <span class="label">Indexed {index.indexed} of {index.total}</span>
         {#if index.failed > 0}<span class="warn-text">· {index.failed} failed</span>{/if}
       </div>
     {/if}
-    {#if workspace.status.media.queued > 0 || workspace.status.media.processing}
-      <div class="line" title="AI processing queue">
-        <span class="label">Media: {workspace.status.media.queued} queued{mediaProgress ? `, ${mediaProgress}` : ''}</span>
+    {#if mediaBusy && workspace.status}
+      <div class="line">
+        <span class="label">
+          {mediaProgress ? `Working on ${mediaProgress}` : `${workspace.status.media.queued} files waiting`}
+        </span>
       </div>
     {/if}
-  {/if}
-</footer>
+  </footer>
+{/if}
 
 <style>
   .status {

@@ -227,18 +227,23 @@
   font-size: var(--font-size-ui);
 }
 
+/* Rows are told apart by one hairline; the head by its weight. No boxes, no fill. */
 .markdown th,
 .markdown td {
   min-width: 88px;
-  padding: 7px 9px;
-  border: 1px solid var(--border-table);
+  padding: 7px 16px 7px 0;
+  border-bottom: 1px solid var(--border-table);
   text-align: left;
   vertical-align: top;
 }
 
 .markdown th {
-  background: var(--bg-table-head);
+  color: var(--text-muted);
   font-weight: 500;
+}
+
+.markdown tr:last-child > td {
+  border-bottom: 0;
 }
 
 .markdown mark {
@@ -329,15 +334,7 @@
 }
 
 .markdown .properties dt {
-  display: flex;
-  align-items: center;
-  gap: 6px;
   color: var(--text-muted);
-}
-
-.markdown .property-icon {
-  flex: none;
-  color: var(--icon);
 }
 
 .markdown .properties dd {
@@ -410,8 +407,7 @@
   gap: 2px;
   padding: 2px;
   border-radius: var(--radius);
-  background: var(--bg-elev);
-  box-shadow: var(--shadow);
+  background: var(--bg);
   opacity: 0;
   transition: opacity var(--transition);
 }

@@ -2,6 +2,7 @@
   import type { Snippet } from 'svelte';
   import { ChevronRight } from '@lucide/svelte';
 
+  // `count` shows while the section is closed: open, the list says it.
   let { title, count, children }: { title: string; count?: number; children: Snippet } = $props();
 
   let open = $state(true);
@@ -13,7 +14,7 @@
       <ChevronRight size={12} />
     </span>
     <span class="title">{title}</span>
-    {#if count !== undefined}
+    {#if count !== undefined && !open}
       <span class="count">{count}</span>
     {/if}
   </button>

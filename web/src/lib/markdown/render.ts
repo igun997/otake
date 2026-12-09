@@ -6,16 +6,6 @@ import { sanitizeHtml } from './sanitize';
 
 type PropertyKind = 'text' | 'date' | 'list' | 'link' | 'number' | 'checkbox';
 
-/** Lucide icon bodies by value type, shown before each property name. */
-const PROPERTY_ICON_PATHS: Record<PropertyKind, string> = {
-  text: '<path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/>',
-  date: '<rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/>',
-  list: '<path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/>',
-  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
-  number: '<line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/>',
-  checkbox: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="m9 12 2 2 4-4"/>',
-};
-
 const WIKI_VALUE = /^\[\[([^[\]\n]+?)\]\]$/;
 const URL_VALUE = /^[a-z][a-z0-9+.-]*:\/\/\S+$/i;
 const DATE_VALUE = /^\d{4}-\d{2}-\d{2}([T ][\d:.+Z-]*)?$/;
@@ -70,13 +60,12 @@ function renderPropertyValue(entry: FrontMatter[number], kind: PropertyKind, env
     .join('');
 }
 
-/** Front matter as one row per key: a name with its type icon, and the value. */
+/** Front matter as one row per key: a name and the value. */
 function renderProperties(frontMatter: FrontMatter, env: RenderEnv): string {
   const rows = frontMatter
     .map((entry) => {
       const kind = kindOf(entry);
-      const icon = `<svg class="property-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PROPERTY_ICON_PATHS[kind]}</svg>`;
-      return `<div class="property"><dt>${icon}${escapeHtml(entry.key)}</dt><dd>${renderPropertyValue(entry, kind, env)}</dd></div>`;
+      return `<div class="property"><dt>${escapeHtml(entry.key)}</dt><dd>${renderPropertyValue(entry, kind, env)}</dd></div>`;
     })
     .join('');
   return `<dl class="properties">${rows}</dl>`;

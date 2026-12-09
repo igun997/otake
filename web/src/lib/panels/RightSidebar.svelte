@@ -169,11 +169,16 @@
   {#if activePath === null}
     <p class="empty muted">No file open.</p>
   {:else if data}
+    {@const outline = data.kind === 'note' && data.headings.length > 0}
+    {@const links = data.kind === 'note' && outgoing.length > 0}
+    {@const history = historyError !== '' || revs === null || revs.length > 0}
+    {@const alike = Boolean(workspace.status?.adapter.similar) && similar.length > 0}
+    {#if !outline && !links && groups.length === 0 && !history && !alike}
+      <p class="empty muted">Nothing links here yet.</p>
+    {/if}
     {#if data.kind === 'note'}
-      <Section title="Outline" count={data.headings.length}>
-        {#if data.headings.length === 0}
-          <p class="muted">No headings.</p>
-        {:else}
+      {#if outline}
+        <Section title="Outline" count={data.headings.length}>
           <ul class="list">
             {#each data.headings as heading, i (i)}
               <li>
@@ -187,13 +192,11 @@
               </li>
             {/each}
           </ul>
-        {/if}
-      </Section>
+        </Section>
+      {/if}
 
-      <Section title="Outgoing links" count={outgoing.length}>
-        {#if outgoing.length === 0}
-          <p class="muted">No links.</p>
-        {:else}
+      {#if links}
+        <Section title="Outgoing links" count={outgoing.length}>
           <ul class="list">
             {#each outgoing as item (item.key)}
               <li>
@@ -213,14 +216,12 @@
               </li>
             {/each}
           </ul>
-        {/if}
-      </Section>
+        </Section>
+      {/if}
     {/if}
 
-    <Section title="Backlinks" count={backlinkCount}>
-      {#if groups.length === 0}
-        <p class="muted">No backlinks.</p>
-      {:else}
+    {#if groups.length > 0}
+      <Section title="Backlinks" count={backlinkCount}>
         {#each groups as group (group.path)}
           <div class="group">
             <button class="group-title" title={group.path} onclick={() => openPath(group.path)}>
@@ -237,16 +238,15 @@
             </ul>
           </div>
         {/each}
-      {/if}
-    </Section>
+      </Section>
+    {/if}
 
+    {#if history}
     <Section title="History" count={revs?.length}>
       {#if historyError}
         <p class="notice notice-error" role="alert">{historyError}</p>
       {:else if revs === null}
         <p class="muted"><span class="spinner"></span> Loading…</p>
-      {:else if revs.length === 0}
-        <p class="muted">No changes recorded.</p>
       {:else}
         <ol class="list" {@attach onBeforeMatch}>
           {#each revs as revision, i (revision.id)}
@@ -275,6 +275,7 @@
         {/if}
       {/if}
     </Section>
+    {/if}
 
     {#snippet revisionRow(revision: Revision)}
       <span class="rev-text"><strong>{revision.by?.name ?? 'Outside Otake'}</strong> {revision.action}</span>
@@ -283,11 +284,8 @@
       </time>
     {/snippet}
 
-    {#if workspace.status?.adapter.similar}
+    {#if alike}
       <Section title="Similar" count={similar.length}>
-        {#if similar.length === 0}
-          <p class="muted">No similar notes.</p>
-        {:else}
           <ul class="list">
             {#each similar as hit, i (`${i}:${hit.path}`)}
               <li>
@@ -297,7 +295,6 @@
               </li>
             {/each}
           </ul>
-        {/if}
       </Section>
     {/if}
   {:else}

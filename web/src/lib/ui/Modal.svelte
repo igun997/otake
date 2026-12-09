@@ -198,8 +198,7 @@
     top: 12px;
     right: 12px;
     z-index: 1;
-    background: var(--bg-elev);
-    box-shadow: var(--shadow);
+    background: var(--bg-modal);
   }
 
   /* Hidden with a mouse, where the Escape key is the way out. */

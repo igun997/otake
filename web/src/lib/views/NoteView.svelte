@@ -63,9 +63,8 @@
     return () => history.leave(current);
   });
 
-  const status = $derived(
-    !doc ? '' : doc.saving ? 'Saving…' : doc.dirty ? 'Unsaved changes' : 'Saved',
-  );
+  // A saved note says nothing: only work in flight and work not yet kept are worth a word.
+  const status = $derived(!doc ? '' : doc.saving ? 'Saving…' : doc.dirty ? 'Unsaved changes' : '');
 
   // The saved version on screen, when its viewer is open for this note.
   const viewing = $derived(history.viewing?.path === path ? history.viewing : null);

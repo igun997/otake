@@ -22,13 +22,11 @@
     <div class="brand" aria-labelledby="app-heading">
       <span class="mark"><Logo size={40} /></span>
       <h1 id="app-heading">Otake</h1>
-      <p class="muted">Your notes, linked and searchable</p>
-      <p class="faint version">Version {app?.version ?? ''}</p>
     </div>
 
-    <section class="recent" aria-labelledby="workspaces-heading">
-      <h2 id="workspaces-heading">Workspaces</h2>
-      {#if app && app.workspaces.length > 0}
+    {#if app && app.workspaces.length > 0}
+      <section class="recent" aria-labelledby="workspaces-heading">
+        <h2 id="workspaces-heading">Workspaces</h2>
         <ul class="recent-list">
           {#each app.workspaces as info (info.id)}
             <li class="recent-item">
@@ -54,10 +52,8 @@
             </li>
           {/each}
         </ul>
-      {:else}
-        <p class="none muted">No workspaces yet.</p>
-      {/if}
-    </section>
+      </section>
+    {/if}
 
     <ul class="actions" aria-label="Workspace actions">
       {#if session.canManage}
@@ -135,21 +131,12 @@
     font-size: 14px;
   }
 
-  .version {
-    font-size: 12px;
-  }
-
   .recent h2 {
     margin: 0 0 6px;
     padding: 0 10px;
     font-size: 12px;
     font-weight: 500;
     color: var(--text-muted);
-  }
-
-  .none {
-    margin: 0;
-    padding: 2px 10px;
   }
 
   .recent-list {

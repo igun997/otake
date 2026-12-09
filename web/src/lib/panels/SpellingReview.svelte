@@ -92,7 +92,6 @@
     <h2 id="{uid}-heading">Spelling</h2>
 
     {#if suggestions.length > 0}
-      <p class="field-hint">{suggestions.length} {suggestions.length === 1 ? 'spelling' : 'spellings'} to check</p>
       <ul class="suggestions">
         {#each suggestions as s (s.heard)}
           <li class="suggestion">
@@ -119,7 +118,8 @@
               <div class="actions">
                 <button
                   type="button"
-                  class="btn btn-sm btn-primary"
+                  class="btn btn-sm"
+                  class:btn-primary={suggestions.length === 1}
                   aria-label="Replace {s.heard}"
                   onclick={() => replaceOne(s)}
                   disabled={busy || meantOf(s).trim() === ''}
@@ -144,9 +144,15 @@
           </li>
         {/each}
       </ul>
-      {#if session.canWrite}
+      {#if session.canWrite && suggestions.length > 1}
         <div class="actions">
-          <button type="button" class="btn" onclick={replaceAll} disabled={busy || fillable.length === 0} aria-busy={pending === 'all'}>
+          <button
+            type="button"
+            class="btn btn-primary"
+            onclick={replaceAll}
+            disabled={busy || fillable.length === 0}
+            aria-busy={pending === 'all'}
+          >
             {#if pending === 'all'}<span class="spinner"></span>{/if}
             Replace all
           </button>
@@ -171,7 +177,7 @@
           <input class="input" bind:value={spelling} required maxlength="60" autocomplete="off" spellcheck="false" disabled={busy} />
         </label>
         <div class="actions">
-          <button type="submit" class="btn btn-primary" disabled={busy} aria-busy={pending === 'word'}>
+          <button type="submit" class="btn" disabled={busy} aria-busy={pending === 'word'}>
             {#if pending === 'word'}<span class="spinner"></span>{/if}
             Replace
           </button>
