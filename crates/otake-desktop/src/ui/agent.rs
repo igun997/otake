@@ -108,11 +108,11 @@ fn text_block(text: &str, palette: &Palette) -> Div {
         .child(SharedString::from(text.to_owned()))
 }
 
-/// Up to four figures in a row: the label small above, the value 22px, the note beside it.
+/// Up to four figures in a row: the label small above, the value 22px, the note under it.
 fn stats_block(items: &[crate::api::StatItem], palette: &Palette) -> Div {
     let mut row = div().flex().flex_wrap().gap(px(20.));
     for item in items.iter().take(4) {
-        let mut value = div().flex().items_baseline().gap(px(6.)).child(
+        let mut value = div().min_w_0().flex().flex_col().gap(px(2.)).child(
             div()
                 .text_size(theme::TEXT_TITLE)
                 .font_weight(FontWeight::SEMIBOLD)
@@ -122,6 +122,7 @@ fn stats_block(items: &[crate::api::StatItem], palette: &Palette) -> Div {
         if let Some(note) = item.note.as_ref().filter(|note| !note.is_empty()) {
             value = value.child(
                 div()
+                    .min_w_0()
                     .text_size(theme::TEXT_SMALL)
                     .text_color(palette.text_muted)
                     .child(SharedString::from(note.clone())),
@@ -131,6 +132,7 @@ fn stats_block(items: &[crate::api::StatItem], palette: &Palette) -> Div {
             div()
                 .min_w(px(96.))
                 .flex_1()
+                .overflow_hidden()
                 .flex()
                 .flex_col()
                 .gap(px(2.))
