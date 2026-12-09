@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::adapter::{
-    AdapterContext, AdapterFactory, AdapterState, KnowledgeAdapter, SearchHit, SearchMode,
+    AdapterContext, AdapterFactory, AdapterState, KnowledgeAdapter, Memory, SearchHit, SearchMode,
 };
 use crate::diarize::SpeakerView;
 use crate::history::{self, current, Edited, Hint, Journal};
@@ -23,6 +23,7 @@ use crate::markdown::{self, ParsedNote};
 use crate::media::DerivedStore;
 use crate::recordings::MinutesState;
 use crate::remote::{HashCache, RemoteSync, Server};
+use crate::settings::LlmSettings;
 use crate::settings::{Fixed, MediaMode, Settings};
 use crate::sync::SyncShared;
 use crate::workspace::{Entry, Workspace};
@@ -47,6 +48,8 @@ pub enum Event {
     Status,
     /// The state of the link to a server changed.
     Remote,
+    /// An agent run changed (a step, its answer, a plan item applied).
+    Agent { run: String },
 }
 
 /// Finds the server of a connection by its id.
@@ -304,6 +307,13 @@ impl Session {
         self.emit(Event::Status);
     }
 
+    /// Tell listeners that the agent run `run` changed.
+    pub fn announce_agent(&self, run: &str) {
+        self.emit(Event::Agent {
+            run: run.to_owned(),
+        });
+    }
+
     /// The workspace's id: stable for the folder.
     pub fn id(&self) -> String {
         self.settings().workspace_id
@@ -506,6 +516,39 @@ impl Session {
         }
     }
 
+    /// The chat model the workspace is set to, with what the instance fixes.
+    pub fn chat_model(&self) -> LlmSettings {
+        self.settings().llm.effective()
+    }
+
+    // ----- memory -----------------------------------------------------
+
+    /// Whether the knowledge engine keeps memories at all.
+    pub async fn memory_kept(&self) -> bool {
+        self.adapter().await.capabilities().memory
+    }
+
+    pub async fn remember(
+        &self,
+        fact: &str,
+        sources: &[String],
+        related: &[String],
+    ) -> Result<String> {
+        self.adapter().await.remember(fact, sources, related).await
+    }
+
+    pub async fn recall(&self, query: &str, limit: usize) -> Result<Vec<Memory>> {
+        self.adapter().await.recall(query, limit.clamp(1, 50)).await
+    }
+
+    pub async fn memories(&self, limit: usize) -> Result<Vec<Memory>> {
+        self.adapter().await.memories(limit.clamp(1, 200)).await
+    }
+
+    pub async fn forget(&self, id: &str) -> Result<()> {
+        self.adapter().await.forget(id).await
+    }
+
     // ----- status -----------------------------------------------------
 
     pub async fn status(&self) -> Value {
@@ -521,6 +564,7 @@ impl Session {
             .filter(|e| e.kind != Kind::Folder)
             .count();
         let (queued, processing, progress) = self.sync.job_counts();
+        let (stages, stage) = self.sync.job_stages();
         json!({
             "adapter": {
                 "kind": adapter.kind(),
@@ -542,6 +586,8 @@ impl Session {
                 "queued": queued,
                 "processing": processing,
                 "progress": progress,
+                "stages": stages,
+                "stage": stage,
                 "failed": self.sync.media_failed(&index),
             },
             "ffmpeg": crate::media::ffmpeg_available(),
@@ -811,7 +857,7 @@ impl Session {
         })
     }
 
-    fn media_state(&self, entry: &Entry) -> Option<MediaState> {
+    pub(crate) fn media_state(&self, entry: &Entry) -> Option<MediaState> {
         let settings = self.settings();
         let media = settings.media;
         let (mode, wanted) = match entry.kind {

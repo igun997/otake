@@ -1,0 +1,145 @@
+//! One run of the agent: the rig agent loop over the workspace's model, and
+//! how its outcome is kept. Also applying a plan, which runs the proposed
+//! calls through the MCP executor as the person who applies.
+
+use std::sync::Arc;
+
+use otake_core::history;
+use otake_core::session::Session;
+use rig_agent::agent::AgentBuilder;
+use rig_core::providers::openai::OpenAIConfig;
+use serde_json::Value;
+
+use super::blocks::cut;
+use super::runs::{ItemState, RunState, Runs, Stored};
+use super::tools::{self, Ctx, Steps, MAX_TURNS};
+use crate::mcp::{self, Who};
+use crate::state::AppState;
+
+const TITLE_MAX: usize = 80;
+const ERROR_MAX: usize = 400;
+
+/// What a run needs to go on: the workspace, who asked, and the run's id.
+pub(crate) struct Job {
+    pub(crate) ctx: Ctx,
+    pub(crate) ask: String,
+}
+
+/// Run the agent for `job` and keep what it did. Runs in its own task.
+pub(crate) async fn execute(job: Job) {
+    let actor = job.ctx.who.caller.actor.clone();
+    let ctx = job.ctx.clone();
+    let outcome = history::acting(actor, answer(job)).await;
+    ctx.change(|stored| finish(stored, outcome));
+}
+
+/// Record how the run ended.
+fn finish(stored: &mut Stored, outcome: Result<String, String>) {
+    stored.run.applying = false;
+    match outcome {
+        Ok(text) => {
+            stored.run.state = RunState::Done;
+            if stored.run.blocks.is_empty() {
+                stored.run.blocks = vec![tools::text_block(&text)];
+            }
+            if stored.run.title.is_empty() {
+                stored.run.title = cut(&stored.run.ask, TITLE_MAX);
+            }
+        }
+        Err(message) => {
+            stored.run.state = RunState::Failed;
+            stored.run.error = Some(cut(&message, ERROR_MAX));
+        }
+    }
+}
+
+/// The rig agent loop: the workspace's chat model, the tools, the preamble,
+/// at most [`MAX_TURNS`] model calls. Returns the model's final text.
+async fn answer(job: Job) -> Result<String, String> {
+    let Job { ctx, ask } = job;
+    let llm = ctx.session.chat_model();
+    // The chat completions route: OpenAI-compatible servers often have no Responses API.
+    let model = OpenAIConfig::new(llm.api_key.clone())
+        .with_base_url(llm.base_url.clone())
+        .client()
+        .chat(llm.model.clone());
+    let memories = tools::memories_for(&ctx.session, &ask).await;
+    let preamble = tools::preamble(
+        ctx.session.workspace().name(),
+        &ctx.scope,
+        &chrono::Local::now().format("%Y-%m-%d").to_string(),
+        &memories,
+    );
+    let definitions = tools::build(&ctx)?;
+    let agent = AgentBuilder::new(model)
+        .preamble(preamble)
+        .dynamic_tools(definitions)
+        .build();
+    let response = agent
+        .prompt(ask)
+        .max_turns(MAX_TURNS)
+        .add_hook(Steps(ctx))
+        .await
+        .map_err(|e| cut(&e.to_string(), ERROR_MAX))?;
+    Ok(response.output())
+}
+
+/// What applying a plan needs.
+pub(crate) struct Apply {
+    pub(crate) state: Arc<AppState>,
+    pub(crate) session: Arc<Session>,
+    pub(crate) who: Who,
+    pub(crate) runs: Arc<Runs>,
+    pub(crate) run: String,
+    /// Indexes of the plan items to do, in order.
+    pub(crate) items: Vec<usize>,
+}
+
+/// Apply the listed items of a plan, in order, as the person who applies it.
+/// One failure does not stop the rest.
+pub(crate) async fn apply(job: Apply) {
+    let actor = job.who.caller.actor.clone();
+    history::acting(actor, async move {
+        for index in &job.items {
+            let call = job
+                .runs
+                .get(&job.run)
+                .and_then(|stored| stored.calls.get(*index).cloned());
+            let outcome = match call {
+                Some(call) => perform(&job, call.name, call.args).await,
+                None => Err("there is no change behind this item".to_owned()),
+            };
+            job.runs.update(&job.run, |stored| {
+                if let Some(item) = stored.run.plan.get_mut(*index) {
+                    match outcome {
+                        Ok(()) => {
+                            item.state = ItemState::Done;
+                            item.error = None;
+                        }
+                        Err(message) => {
+                            item.state = ItemState::Failed;
+                            item.error = Some(cut(&message, ERROR_MAX));
+                        }
+                    }
+                }
+            });
+            job.session.announce_agent(&job.run);
+        }
+        job.runs
+            .update(&job.run, |stored| stored.run.applying = false);
+        job.session.announce_agent(&job.run);
+    })
+    .await
+}
+
+async fn perform(job: &Apply, name: String, args: Value) -> Result<(), String> {
+    let Value::Object(map) = args else {
+        return Err("the change is not a set of arguments".to_owned());
+    };
+    let mut invocation = mcp::invocation_of(&name, &map)?;
+    invocation.workspace = Some(job.session.id());
+    mcp::run(&job.state, &job.who, invocation)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.message().to_owned())
+}

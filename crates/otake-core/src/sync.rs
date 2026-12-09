@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, Notify};
 use crate::adapter::{AdapterState, IndexDocument};
 use crate::index::LinkIndex;
 use crate::kind::Kind;
-use crate::media::{self, Derived, Described, MediaProcessor};
+use crate::media::{self, Derived, Described, MediaProcessor, Stage};
 use crate::session::{lock, Event, Session, DOC_MAX_BYTES};
 use crate::settings::{MediaMode, Settings};
 use crate::workspace::Entry;
@@ -103,6 +103,10 @@ pub(crate) struct SyncShared {
     last_health: Mutex<Option<AdapterState>>,
     /// 0..=100 while the running media job reports progress, else [`NO_PROGRESS`].
     progress: AtomicU8,
+    /// The stages the running job runs, in order (empty when none runs).
+    stages: Arc<Mutex<Vec<Stage>>>,
+    /// Index into `stages` of the stage running, else [`NO_STAGE`].
+    stage: Arc<AtomicU8>,
 }
 
 impl SyncShared {
@@ -136,6 +140,8 @@ impl SyncShared {
             requested: AtomicBool::new(false),
             jobs: Mutex::new(HashMap::new()),
             progress: AtomicU8::new(NO_PROGRESS),
+            stages: Arc::new(Mutex::new(Vec::new())),
+            stage: Arc::new(AtomicU8::new(NO_STAGE)),
             media_tx,
             last_health: Mutex::new(None),
         };
@@ -189,6 +195,40 @@ impl SyncShared {
             .map(|(p, _)| p.clone());
         let progress = Some(self.progress.load(Ordering::Relaxed)).filter(|p| *p != NO_PROGRESS);
         (queued, processing, progress)
+    }
+
+    /// The stages of the running job by name, and the index of the one running.
+    pub(crate) fn job_stages(&self) -> (Vec<&'static str>, Option<usize>) {
+        let names = lock(&self.stages)
+            .iter()
+            .map(|stage| stage.name())
+            .collect();
+        let at = Some(self.stage.load(Ordering::Relaxed))
+            .filter(|at| *at != NO_STAGE)
+            .map(usize::from);
+        (names, at)
+    }
+
+    /// A job that runs `stages` starts: none of them has begun yet.
+    fn begin_stages(&self, stages: Vec<Stage>) {
+        *lock(&self.stages) = stages;
+        self.stage.store(NO_STAGE, Ordering::Relaxed);
+    }
+
+    fn end_stages(&self) {
+        self.begin_stages(Vec::new());
+    }
+
+    /// Told a stage has begun: it becomes the running one when the job runs it.
+    fn stage_reporter(&self) -> impl Fn(Stage) + Send + Sync + 'static {
+        let stages = self.stages.clone();
+        let at = self.stage.clone();
+        move |stage| {
+            let found = lock(&stages).iter().position(|listed| *listed == stage);
+            if let Some(index) = found {
+                at.store(index as u8, Ordering::Relaxed);
+            }
+        }
     }
 
     /// Have the next pass send `path` again: what it is indexed as changed
@@ -442,10 +482,16 @@ impl Session {
     /// Extract a PDF's text into the derived store (a failure is stored too,
     /// so a scanned PDF is not parsed again on every pass).
     async fn extract_pdf(&self, entry: &Entry, hash: &str) -> DerivedMark {
+        // Shown as a job while it reads, like a media file.
+        lock(&self.sync.jobs).insert(entry.path.clone(), Job::Processing);
+        self.sync.begin_stages(vec![Stage::Reading]);
+        self.emit(Event::Status);
         let outcome = match self.workspace.abs(&entry.path) {
             Ok(abs) => media::pdf_text(&abs).await,
             Err(e) => Err(e),
         };
+        self.sync.end_stages();
+        lock(&self.sync.jobs).remove(&entry.path);
         let (text, error) = match outcome {
             Ok(text) => (Some(text), None),
             Err(e) => (None, Some(e.to_string())),
@@ -600,6 +646,20 @@ impl Session {
         self.emit(Event::Meta { path: path.clone() });
         self.emit(Event::Status);
 
+        let settings = self.settings();
+        let planned = match self.workspace.abs(&path) {
+            Ok(abs) if !settings.remote.is_linked() => {
+                media::planned_stages(
+                    entry.kind,
+                    &abs,
+                    &settings.llm.effective(),
+                    &settings.stt.effective(),
+                )
+                .await
+            }
+            _ => Vec::new(),
+        };
+        self.sync.begin_stages(planned);
         let later = match self.describe_media(entry, job.force).await {
             Ok(done) => !done,
             Err(e) => {
@@ -609,6 +669,7 @@ impl Session {
         };
 
         self.sync.progress.store(NO_PROGRESS, Ordering::Relaxed);
+        self.sync.end_stages();
         lock(&self.sync.jobs).remove(&path);
         self.sync.save(&self.workspace.data_dir());
         self.emit(Event::Meta { path });
@@ -698,7 +759,8 @@ impl Session {
                             &self.workspace.data_dir().join("transcripts"),
                             &hashed.hash,
                         )
-                        .knowing(self.terms());
+                        .knowing(self.terms())
+                        .reporting_stages(self.sync.stage_reporter());
                 let report = |percent: u8| {
                     if self.sync.progress.swap(percent, Ordering::Relaxed) != percent {
                         self.emit(Event::Status);
@@ -752,6 +814,8 @@ impl Session {
 
 /// Stored in the progress cell while no job reports progress.
 const NO_PROGRESS: u8 = u8::MAX;
+/// Stored in the stage cell while no stage of a job is running.
+const NO_STAGE: u8 = u8::MAX;
 /// How long a media job waits before asking again for something that was not ready.
 const MEDIA_RETRY: Duration = Duration::from_secs(30);
 

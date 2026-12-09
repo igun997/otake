@@ -1359,8 +1359,9 @@ fn whole(description: &str, min: u64, max: u64, default: u64) -> Value {
 // ----- arguments --------------------------------------------------------
 
 /// A tool call with its arguments checked against the schema.
-struct Invocation {
-    workspace: Option<String>,
+pub(crate) struct Invocation {
+    /// The workspace to work in; `None` for the one that is registered alone.
+    pub(crate) workspace: Option<String>,
     call: Call,
     /// What the tool needs in the workspace it works in.
     needs: Access,
@@ -1639,6 +1640,29 @@ fn parse_call(name: &str, args: &Map<String, Value>) -> Result<Invocation, Strin
     })
 }
 
+/// The call a tool with these arguments makes, checked as `tools/call` checks
+/// it, and the access it needs.
+pub(crate) fn invocation_of(name: &str, args: &Map<String, Value>) -> Result<Invocation, String> {
+    let needs = tools()
+        .iter()
+        .find(|tool| tool.name == name)
+        .map_or(Access::Read, ToolDef::needs);
+    let mut invocation = parse_call(name, args)?;
+    invocation.needs = needs;
+    Ok(invocation)
+}
+
+/// A tool's description and input schema for the agent. The workspace is the
+/// agent's own, so the `workspace` argument is left out.
+pub(crate) fn agent_tool(name: &str) -> Option<(&'static str, Value)> {
+    let tool = tools().into_iter().find(|tool| tool.name == name)?;
+    let mut input = tool.input;
+    if let Some(properties) = input.get_mut("properties").and_then(Value::as_object_mut) {
+        properties.remove("workspace");
+    }
+    Some((tool.description, input))
+}
+
 /// The workspace arm of `parse_call`, with the error type of its other arms.
 fn in_workspace(action: Action) -> Result<Call, String> {
     Ok(Call::Session(action))
@@ -1752,9 +1776,9 @@ fn mode_arg(args: &Map<String, Value>) -> Result<SearchMode, String> {
 // ----- running tools ----------------------------------------------------
 
 /// What a tool answers: text for the model, and the full data where structure helps.
-struct Output {
-    text: String,
-    structured: Option<Value>,
+pub(crate) struct Output {
+    pub(crate) text: String,
+    pub(crate) structured: Option<Value>,
 }
 
 impl Output {
@@ -1773,7 +1797,12 @@ impl Output {
     }
 }
 
-async fn run(state: &Arc<AppState>, who: &Who, invocation: Invocation) -> Result<Output, ApiError> {
+/// Run one tool call as `who`: the same executor a client of `/mcp` reaches.
+pub(crate) async fn run(
+    state: &Arc<AppState>,
+    who: &Who,
+    invocation: Invocation,
+) -> Result<Output, ApiError> {
     let hint = invocation.call.hint();
     let Invocation {
         workspace,

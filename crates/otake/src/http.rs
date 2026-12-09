@@ -78,6 +78,18 @@ impl ApiError {
     pub fn too_large(message: impl Into<String>) -> ApiError {
         ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", message)
     }
+
+    pub fn not_found(message: impl Into<String>) -> ApiError {
+        ApiError::new(StatusCode::NOT_FOUND, "not_found", message)
+    }
+
+    pub fn conflict(message: impl Into<String>) -> ApiError {
+        ApiError::new(StatusCode::CONFLICT, "conflict", message)
+    }
+
+    pub fn unavailable(message: impl Into<String>) -> ApiError {
+        ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", message)
+    }
 }
 
 impl From<Error> for ApiError {
@@ -111,8 +123,8 @@ impl IntoResponse for ApiError {
     }
 }
 
-type Api<T = Json<Value>> = Result<T, ApiError>;
-type App = State<Arc<AppState>>;
+pub(crate) type Api<T = Json<Value>> = Result<T, ApiError>;
+pub(crate) type App = State<Arc<AppState>>;
 
 // ----- authentication ---------------------------------------------------
 
@@ -262,16 +274,20 @@ impl<S: Send + Sync> FromRequestParts<S> for Operator {
 }
 
 /// The session of the workspace a `/api/w/{id}/…` request names.
-struct Ws(Arc<Session>);
+pub(crate) struct Ws(pub(crate) Arc<Session>);
 
 impl FromRequestParts<Arc<AppState>> for Ws {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &Arc<AppState>) -> Result<Ws, ApiError> {
-        let Path(id) = Path::<String>::from_request_parts(parts, state)
+        // Routes below the workspace may name more parameters than its id.
+        let Path(params) = Path::<BTreeMap<String, String>>::from_request_parts(parts, state)
             .await
             .map_err(|_| ApiError::from(Error::not_found("no such workspace")))?;
-        Ok(Ws(state.session(&id).await?))
+        let id = params
+            .get("id")
+            .ok_or_else(|| ApiError::from(Error::not_found("no such workspace")))?;
+        Ok(Ws(state.session(id).await?))
     }
 }
 
@@ -1118,8 +1134,31 @@ async fn tag(Ws(session): Ws, Query(query): Query<TagQuery>) -> Json<Value> {
     Json(session.tag_notes(&query.name))
 }
 
+/// The link graph, with the agent's memories as a third list. A knowledge
+/// engine that keeps none (or is not ready) shows none.
 async fn graph(Ws(session): Ws) -> Json<Value> {
-    Json(json!(session.graph()))
+    let mut value = json!(session.graph());
+    let memories: Vec<Value> = session
+        .memories(200)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|memory| {
+            json!({"id": memory.id, "fact": memory.fact, "sources": memory.sources, "related": memory.related})
+        })
+        .collect();
+    value["memories"] = json!(memories);
+    Json(value)
+}
+
+// ----- folders ------------------------------------------------------------
+
+async fn folder_get(Ws(session): Ws, Query(query): Query<PathQuery>) -> Api {
+    Ok(Json(json!(session.folder(&query.path)?)))
+}
+
+async fn folders_get(Ws(session): Ws) -> Json<Value> {
+    Json(json!(session.top_folders()))
 }
 
 // ----- sync ---------------------------------------------------------------
@@ -1265,6 +1304,7 @@ fn to_sse(event: Event) -> sse::Event {
         Event::Meta { path } => sse_event("meta", json!({"path": path})),
         Event::Status => sse_event("status", json!({})),
         Event::Remote => sse_event("remote", json!({})),
+        Event::Agent { run } => sse_event("agent", json!({"run": run})),
     }
 }
 
@@ -1357,6 +1397,7 @@ fn workspace_messages(event: Result<Event, impl Sized>) -> Vec<Message> {
         Ok(Event::Meta { path }) => vec![named("meta", json!({"path": path}))],
         Ok(Event::Status) => vec![named("status", json!({}))],
         Ok(Event::Remote) => vec![named("remote", json!({}))],
+        Ok(Event::Agent { run }) => vec![named("agent", json!({"run": run}))],
         // The client fell behind and missed events: have it reload everything.
         Err(_) => vec![named("reload", json!({}))],
     }
@@ -1530,6 +1571,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/history/{rev}", get(history_revision))
         .route("/history/{rev}/restore", post(history_restore))
         .route("/activity", get(activity_get))
+        .route("/folder", get(folder_get))
+        .route("/folders", get(folders_get))
+        .merge(crate::agent::routes())
         .merge(crate::members::workspace_routes())
         .merge(crate::storage::workspace_routes())
         .merge(crate::uploads::workspace_routes());

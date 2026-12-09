@@ -320,6 +320,8 @@ type Status = {
     queued: number;
     processing: string | null;         // path
     progress: number | null;           // 0..100 while a transcription reports it
+    stages: string[];                  // the stages of the job on `processing`, in order; [] when none runs
+    stage: number | null;              // index into `stages` of the stage running
     failed: number;
   };
   ffmpeg: boolean;
@@ -331,9 +333,20 @@ type Status = {
 | `GET /api/w/{id}/status` | | `Status` |
 | `POST /api/w/{id}/reindex` | `{"full": bool}` | 202; `full` forgets what was sent and sends everything again |
 
+A media job (and a PDF being read) lists its stages in `media.stages`, and `media.stage` is the one running. Only the stages that will run are listed. Names by kind:
+
+- video: "Watching the video", "Listening", "Telling the speakers apart", "Checking the spelling", "Writing the summary"
+- audio: "Cleaning the audio", "Listening", "Telling the speakers apart", "Checking the spelling", "Writing the summary"
+- image: "Describing the picture"
+- pdf: "Reading the text"
+
+"Telling the speakers apart" is listed only with speakers on, "Checking the spelling" and "Writing the summary" only with a chat model, "Watching the video" only when the model looks at the video. A job with no stages sends `stages: []` and `stage: null`.
+
 `status.storage` (`{"kind", "state", "pending", "last_sync", "message"}`) tells how the sync with a bucket stands; see [Storage](#storage). With local storage it is always `{"kind": "local", "state": "idle", "pending": 0, "last_sync": null, "message": null}`.
 
 ## Files
+
+Folders and their pages: see [Folders](#folders).
 
 ```ts
 type Kind = "folder" | "note" | "image" | "pdf" | "audio" | "video" | "other";
@@ -556,7 +569,30 @@ type Hit = { path: string; title: string; kind: Kind; snippet: string; heading: 
 | `GET /api/w/{id}/similar?path=&limit=` | | `{"hits": Hit[]}`; empty when the adapter cannot do it |
 | `GET /api/w/{id}/tags` | | `[{"tag": string, "count": number}]`, most used first |
 | `GET /api/w/{id}/tag?name=` | | `[{"path", "title"}]`: notes with that tag or a nested tag below it |
-| `GET /api/w/{id}/graph` | | `{"nodes": [{"id": string, "title": string, "kind": Kind, "exists": bool}], "edges": [{"source": id, "target": id, "embed": bool}]}`; `id` is the workspace path, or `?<target>` for a link to a note that does not exist. Attachments appear only when something links to them |
+| `GET /api/w/{id}/graph` | | `{"nodes": [{"id": string, "title": string, "kind": Kind, "exists": bool}], "edges": [{"source": id, "target": id, "embed": bool}], "memories": [{"id": string, "fact": string, "sources": string[], "related": string[]}]}`; `id` is the workspace path, or `?<target>` for a link to a note that does not exist. Attachments appear only when something links to them. `memories` (at most 200) are the agent's memories: draw each as a node of its own kind with an edge to every source that is a node and to every related memory. A knowledge engine that keeps no memories gives an empty `memories` |
+
+## Folders
+
+```ts
+type Counts = { notes: number; recordings: number; minutes: number; files: number };
+// everything under the folder, at any depth; recordings = audio and video;
+// minutes = notes written as minutes (front matter `type: minutes`); files = all files
+type FolderPage = {
+  path: string;
+  name: string;
+  note: string | null;      // the folder's own note: a note directly in it named like the folder, else index.md or README.md (any case)
+  summary: string;          // the first paragraph of that note as plain text, at most 400 characters; "" without a note
+  status: string | null;    // the `status` property of that note's front matter
+  counts: Counts;
+  recent: Revision[];       // the latest 8 changes under the folder, newest first
+};
+type FolderSummary = { path: string; name: string; status: string | null; counts: Counts };
+```
+
+| Route | Query | Answer |
+|---|---|---|
+| `GET /api/w/{id}/folder?path=<folder>` | `path` is required | `FolderPage`; `path` empty is 400, a path that is not a folder is 404 |
+| `GET /api/w/{id}/folders` | | `FolderSummary[]`: one per top-level folder, sorted by name, with the same `status` and `counts` as the folder's page |
 
 ## Events
 
@@ -569,6 +605,7 @@ type Hit = { path: string; title: string; kind: Kind; snippet: string; heading: 
 | `meta` | `{"path"}` | derived data changed (media processed, minutes, backlinks of that file) |
 | `status` | `{}` | reload `status` |
 | `remote` | `{}` | reload `remote` |
+| `agent` | `{"run": string}` | an agent run changed (a step, its answer, a plan item applied, pinned, deleted): fetch `GET /agent/runs/{run}` |
 
 `GET /api/live` is the same over one WebSocket, for pages: a browser allows a page six HTTP
 connections to a server and every event stream holds one, so the web UI uses this instead.
@@ -577,6 +614,83 @@ server sends `{"scope": "app" | "workspace", "event": string, "data": object}` w
 of both tables (`/api/events` and the one above), plus `following`, `unavailable`, `closed`
 and `reload` (events were dropped: reload everything) for the workspace. Authenticated by the
 session cookie; a request with a foreign `Origin` is refused.
+
+## Agent
+
+Each workspace has an agent. It reads the workspace with the tools of the MCP server, as the person who asked, and answers with blocks: text, figures, bars, a table and the files the answer rests on. It changes the workspace only through a **plan**: each change it proposes is a line a person can untick, nothing happens before *Apply*, and what is removed goes to the workspace trash (`.otake/trash`). Runs are kept in `.otake/agent/runs.json` (the latest 50, pinned ones always kept). One run goes at a time per workspace, and a run that was going when the server stopped is failed ("the server restarted").
+
+The model is the workspace's chat model (`llm` in [Settings](#settings)), spoken to on the Chat Completions route. It must support tool calling; a model that refuses the request fails the run with its message. A run makes at most 12 model calls.
+
+```ts
+type Block =
+  | { type: "text"; text: string }                                   // a paragraph; at most 4000 characters
+  | { type: "stats"; items: { label: string; value: string; note?: string }[] }   // 1 to 4 figures
+  | { type: "bars"; title: string; rows: { label: string; value: number }[] }     // at most 8 rows
+  | { type: "table"; title: string; columns: string[]; rows: string[][] }         // at most 6 columns, 30 rows; each row as many cells as columns
+  | { type: "sources"; items: { title: string; path: string }[] };                // files the answer rests on
+
+type PlanItem = {
+  verb: string;        // one word shown in bold: "Move", "Rename", "Remove", "Write", "Append", "Edit", "Transcribe", "Describe", "Minutes", "Create"
+  what: string;        // the path or thing it acts on
+  to?: string;         // where it goes, for a move or rename
+  why: string;         // one short line
+  state: "proposed" | "done" | "skipped" | "failed";
+  error?: string;      // when failed
+};
+
+type Run = {
+  id: string;
+  ask: string;                     // what the person wrote
+  scope: string;                   // "" for the whole workspace, else a folder path
+  by: Actor | null;                // the history Actor of the person who started it
+  started: number;                 // unix ms
+  state: "running" | "done" | "failed";
+  steps: string[];                 // what the agent is doing, in order; grows while running (at most 60)
+  title: string;                   // "" until done; without a `show`, the request
+  blocks: Block[];                 // the answer; without a `show`, one text block with the model's final words
+  plan: PlanItem[];                // [] when the answer changes nothing
+  applying: boolean;               // a plan is being applied
+  error: string | null;            // when failed
+  pinned: boolean;                 // shown on home
+};
+```
+
+Runs can be limited to a folder with `scope`. A limited run reads and proposes only inside that folder: its paths outside it are refused as tool errors. Search results are not filtered by the folder; the model is told the limit.
+
+The agent's tools: `search`, `read`, `list`, `tags`, `similar`, `history` and `recall` read at once; `show` gives the answer; `remember` keeps a fact; `write_note`, `append_note`, `edit_note`, `move`, `delete`, `process_media`, `create_minutes` and `daily_note` only add a line to the plan.
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /api/w/{id}/agent` | | `{"runs": Run[], "busy": bool, "ready": bool, "suggestions": string[]}`: the latest 50 runs, oldest first. `ready` is false without a chat model. `suggestions`: three or four short requests that fit the workspace |
+| `POST /api/w/{id}/agent/runs` | `{"ask": string, "scope"?: string}` | 202 with the `Run` in state `running`; the run goes on in the background. 400 for an empty ask or one over 2000 characters, 404 for a `scope` that is not a folder, 409 `conflict` while a run of this workspace is going, 503 `unavailable` without a chat model. Needs write access |
+| `GET /api/w/{id}/agent/runs/{run}` | | `Run`, 404 |
+| `POST /api/w/{id}/agent/runs/{run}/apply` | `{"items": number[]}` (indexes of the plan items to do) | 202 with the `Run` (`applying: true`). Items not listed become `skipped`. The listed items run in order as the caller of this request, each becoming `done` or `failed`; one failure does not stop the rest. 409 when the plan was applied before or the run is not `done`; 400 for an index that is not in the plan. Needs write access |
+| `PUT /api/w/{id}/agent/runs/{run}/pin` | `{"pinned": bool}` | `Run`, 404 |
+| `DELETE /api/w/{id}/agent/runs/{run}` | | 204; 409 while it is going or its plan is being applied |
+| `GET /api/w/{id}/agent/memory` | | `Memory[]`, newest first, at most 200 |
+| `DELETE /api/w/{id}/agent/memory/{memory}` | | 204. Forgetting a memory that is not there is not an error |
+
+```ts
+type Memory = { id: string; fact: string; sources: string[]; related: string[]; time: number };
+// related: the ids of the memories this one is linked to, either way
+```
+
+Memories belong to the workspace and live in its knowledge engine: uteke keeps them with the `otake-agent` tag and links them in its memory graph (a link joins two memories; the notes a memory rests on are in `sources`). The built-in engine keeps them in `.otake/agent/memory.json`, and finds them by shared words. Without a knowledge engine that keeps memories, `GET /agent/memory` answers 503.
+
+### Briefing
+
+| Route | Answer |
+|---|---|
+| `GET /api/w/{id}/briefing` | `{"figures": Figure[], "waiting": Waiting[], "since": Revision[], "recent": bool, "views": Run[]}` |
+
+```ts
+type Figure = { label: string; value: number };   // exactly "Action items" (rows of the action table of minutes), "Spellings to check", "Not transcribed" (audio and video without a transcript), in this order
+type Waiting = { title: string; path: string; act: "review" | "transcribe" };
+// one per file with spellings to check ("7 spellings to check") or not transcribed ("Not transcribed"),
+// newest file first, at most 10
+```
+
+`since` holds the workspace's changes of the last 24 hours, newest first, at most 8; with none, the 3 latest changes, and `recent` is then false. `views` are the pinned runs, newest first.
 
 ## Sync
 
