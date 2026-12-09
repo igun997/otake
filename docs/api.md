@@ -366,6 +366,17 @@ type MediaState = {
   model: string | null;      // what produced it, e.g. "whisper small", the chat model, "… + names from the video"
   processed_at: number | null;
   speakers: Speaker[] | null;  // audio and video transcribed with `stt.speakers`
+  suggestions: Suggestion[];   // spellings of a transcript left for a person to check
+};
+type Suggestion = {
+  heard: string;             // the word as it stands in the transcript
+  meant: string;             // the spelling the chat model proposed without being sure
+  count: number;             // how often the word is in the transcript
+  context: string;           // one passage it is in
+};
+type Term = {
+  term: string;              // a name, product or abbreviation as it is spelled
+  heard: string[];           // ways speech recognition misheard it
 };
 type Speaker = {
   id: string;                // "S1", "S2", …: stable for this file's content
@@ -406,6 +417,9 @@ type FileMeta = {
 | `POST /api/w/{id}/resolve` | `{"from": path, "links": string[]}` | `{"resolved": {"<link>": {"path": string, "kind": Kind} \| null}}`; the same resolver as `Link.resolved` |
 | `POST /api/w/{id}/media/process` | `{"path": path}` | 202; processes one image, audio or video file now, whatever its mode |
 | `PUT /api/w/{id}/speakers?path=` | `{"names": {"S1": "Budi", "S2": ""}}` | `FileMeta`; names the voices of one recording (`""` removes a name). The transcript, search and minutes written afterwards use the names; unnamed voices read `Speaker 1`, `Speaker 2`, … |
+| `POST /api/w/{id}/spelling?path=` | `{"replace": [{"heard": "MUM", "meant": "MOM"}], "dismiss": ["Kinetic"], "remember": true}` | `FileMeta`; corrects the transcript of one recording. Each word of `replace` (2 to 40 characters) is replaced through the whole transcript, as a whole word whatever its case, and a line under the transcript lists the corrections. The suggestions answered by `replace` or named in `dismiss` go. With `remember` the corrections become terms of the workspace. 400 when a correction cannot be made or there is no transcript yet |
+| `GET /api/w/{id}/terms` | | `{"terms": Term[]}`; the terms of the workspace |
+| `PUT /api/w/{id}/terms` | `{"terms": Term[]}` | the terms as stored. Whisper is told them before it listens (Otake's own build), the chat model spells by them, and every `heard` is replaced by its `term` in later transcripts |
 | `POST /api/w/{id}/minutes` | `{"path": path}` | 202; writes meeting minutes of an audio or video file as a note in `minutes.folder`. Transcribes the file first when that has not happened. Follow `FileMeta.minutes` through the `meta` event. 409 while it is running for that file; 503 when no chat model is configured |
 | `POST /api/w/{id}/daily` | | `{"path": string, "created": bool}`; today's daily note, created when missing |
 
@@ -417,8 +431,10 @@ candidates the one in the linking note's folder wins, then the shortest path.
 
 A transcript leaves out what speech recognition was not sure of, and with a chat model has the
 names and terms it misspelled put right and the sentences speech recognition made up taken
-out; quoted lines under it say how much was left out and list the corrections. The speakers
-of a recorded call carry the names its video showed.
+out; quoted lines under it say how much was left out and list the corrections. A correction
+is made only when a second reading of the passages it would change is sure of it; the others
+are `FileMeta.media.suggestions`, for a person to accept, change or dismiss through
+`/spelling`. The speakers of a recorded call carry the names its video showed.
 
 Minutes are a Markdown note: front matter (`type: minutes`, `source`, `date`), a header table,
 agenda, summary, discussion per topic, numbered decisions, an action-item table, risks, open
@@ -616,7 +632,7 @@ Routes the other side answers:
 | `PUT /api/w/{id}/sync/file?path=&base=` | raw bytes | `{"hash", "mtime"}`; `base` is the hash the sender believes is there (`""`: no file). 409 `conflict` when it is something else |
 | `PUT /api/w/{id}/sync/file?path=&base=&upload=<id>` | none | the same, with the content taken from an [upload session](#uploads) of the caller whose parts are all in place. The desktop app sends every file over 8 MiB this way, so no request is larger than a part and an interrupted upload resumes. Against a server without upload sessions, or for a file over 300 MB, it sends the file in one request as above |
 | `DELETE /api/w/{id}/sync/file?path=&base=` | | 204; 409 `conflict` when the content is not `base` |
-| `GET /api/w/{id}/sync/derived?hash=` | | the stored transcript or description of the file with that content: `{"status": "done" \| "failed" \| "pending" \| "none", "text": string \| null, "model": string \| null, "error": string \| null, "processed_at": number \| null, "template": string \| null, "speakers": [{"id", "seconds"}], "names": {"S1": "Budi"}}`; `none`: nothing is stored and this side is not going to produce it. `template` is `text` with `{{S1}}` in place of the speakers' names |
+| `GET /api/w/{id}/sync/derived?hash=` | | the stored transcript or description of the file with that content: `{"status": "done" \| "failed" \| "pending" \| "none", "text": string \| null, "model": string \| null, "error": string \| null, "processed_at": number \| null, "template": string \| null, "speakers": [{"id", "seconds"}], "names": {"S1": "Budi"}, "suggestions": Suggestion[]}`; `none`: nothing is stored and this side is not going to produce it. `template` is `text` with `{{S1}}` in place of the speakers' names |
 
 ## Updates
 

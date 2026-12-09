@@ -68,6 +68,25 @@ pub struct WorkspaceInfo {
     pub exists: bool,
     pub last_opened: i64,
     pub remote: Option<RemoteRef>,
+    /// What the caller may do here. An older server does not say, so the server decides.
+    #[serde(default)]
+    pub access: Option<Access>,
+}
+
+/// What a caller may do in a workspace, least first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Access {
+    Read,
+    Write,
+    Admin,
+}
+
+impl WorkspaceInfo {
+    /// Whether the actions that change the workspace are shown.
+    pub fn can_write(&self) -> bool {
+        self.access != Some(Access::Read)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -272,6 +291,39 @@ pub struct Speaker {
     pub seconds: u64,
 }
 
+/// A word the model is not sure of, with the spelling it proposes.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Suggestion {
+    /// The word as it stands in the transcript.
+    pub heard: String,
+    /// The spelling the model proposes.
+    pub meant: String,
+    /// How often `heard` is in the transcript.
+    pub count: u64,
+    /// One passage it is in, cut to about 150 characters.
+    pub context: String,
+}
+
+/// A word of the transcript to replace, through the whole transcript.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Replacement {
+    pub heard: String,
+    pub meant: String,
+}
+
+/// A term of the workspace: its spelling and the ways it was misheard.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Term {
+    pub term: String,
+    pub heard: Vec<String>,
+}
+
+/// The terms of a workspace, as the server keeps them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Terms {
+    pub terms: Vec<Term>,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct MediaState {
     /// `reference`, `advanced` or `text`.
@@ -283,6 +335,9 @@ pub struct MediaState {
     pub model: Option<String>,
     pub processed_at: Option<i64>,
     pub speakers: Option<Vec<Speaker>>,
+    /// The words the model is not sure of, for a person to check.
+    #[serde(default)]
+    pub suggestions: Vec<Suggestion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -1435,6 +1490,32 @@ impl Api {
             Self::at(path),
             Body::Json(json!({"names": names})),
         )
+    }
+
+    /// Accepts, dismisses and replaces spellings in a recording's transcript; answers its new meta.
+    pub fn correct_spelling(
+        &self,
+        ws: &str,
+        path: &str,
+        replace: &[Replacement],
+        dismiss: &[String],
+        remember: bool,
+    ) -> Call<FileMeta> {
+        self.call(
+            Method::POST,
+            Self::of(ws, "/spelling"),
+            Self::at(path),
+            Body::Json(json!({"replace": replace, "dismiss": dismiss, "remember": remember})),
+        )
+    }
+
+    pub fn terms(&self, ws: &str) -> Call<Terms> {
+        self.get(Self::of(ws, "/terms"))
+    }
+
+    /// Stores the terms of the workspace; answers them as they are stored.
+    pub fn set_terms(&self, ws: &str, terms: &[Term]) -> Call<Terms> {
+        self.put(Self::of(ws, "/terms"), json!({"terms": terms}))
     }
 
     pub fn minutes(&self, ws: &str, path: &str) -> Call<()> {

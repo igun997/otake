@@ -618,4 +618,71 @@ mod tests {
         );
         assert_eq!(note(&corrections, &[0; 5], "a model"), "");
     }
+
+    #[test]
+    fn a_proposed_correction_is_checked_with_how_the_transcript_uses_the_word() {
+        let text = "[00:01:10] {{S1}}: Kita review MUM kemarin, isi mum itu action item. \
+                    MOM yang lama sudah benar. Mumpung ingat, BPR juga.";
+        let proposed = [
+            correction("MUM", "MOM"),
+            correction("DPR", "BPR"),
+            correction("bpr", "BPR"),
+        ];
+        let candidates = candidates(text, &proposed);
+        // DPR is not in the text, and BPR is already spelled as meant.
+        assert_eq!(candidates.len(), 1);
+        let mum = &candidates[0];
+        assert_eq!((mum.heard, mum.meant), (2, 1));
+        assert_eq!(mum.passages.len(), 2);
+        assert!(mum.passages[0].starts_with("…[00:01:10]"));
+        assert!(mum.passages[0].contains("review MUM kemarin"));
+        let suggestion = mum.suggestion();
+        assert_eq!(
+            (
+                suggestion.heard.as_str(),
+                suggestion.meant.as_str(),
+                suggestion.count
+            ),
+            ("MUM", "MOM", 2)
+        );
+    }
+
+    #[test]
+    fn only_a_clear_verdict_corrects_and_everything_else_is_left_to_a_person() {
+        let text = "MUM dan DPR di Kinetic, lalu Etikor.";
+        let candidates = candidates(
+            text,
+            &[
+                correction("MUM", "MOM"),
+                correction("DPR", "BPR"),
+                correction("Kinetic", "Kinetik"),
+                correction("Etikor", "Epicor"),
+            ],
+        );
+        let answer = "```json\n[{\"heard\":\"MUM\",\"verdict\":\"Typo\"},{\"heard\":\"dpr\",\"verdict\":\"unsure\"},\
+                      {\"heard\":\"Kinetic\",\"verdict\":\"term\"},{\"heard\":\"Etikor\",\"verdict\":\"probably\"}]\n```";
+        assert_eq!(
+            parse_verdicts(answer, &candidates),
+            [
+                Verdict::Typo,
+                Verdict::Unsure,
+                Verdict::Term,
+                Verdict::Unsure
+            ]
+        );
+        // An answer that skips candidates is matched by the word, not by its place.
+        assert_eq!(
+            parse_verdicts(r#"[{"heard":"Kinetic","verdict":"typo"}]"#, &candidates),
+            [
+                Verdict::Unsure,
+                Verdict::Unsure,
+                Verdict::Typo,
+                Verdict::Unsure
+            ]
+        );
+        assert_eq!(
+            parse_verdicts("I cannot tell.", &candidates),
+            [Verdict::Unsure; 4]
+        );
+    }
 }

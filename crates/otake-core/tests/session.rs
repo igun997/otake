@@ -216,3 +216,94 @@ async fn failed_reprocessing_keeps_the_earlier_text() {
     assert_eq!(media.status, "done");
     session.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reviewer_replaces_a_word_through_the_transcript_and_the_workspace_remembers() {
+    use otake_core::kind::Kind;
+    use otake_core::media::{Derived, DerivedStore};
+    use otake_core::spelling::{Correction, Suggestion};
+
+    let (dir, session) = open(&[("call.mp3", "call bytes")]).await;
+    let suggestion = |heard: &str, meant: &str| Suggestion {
+        heard: heard.into(),
+        meant: meant.into(),
+        count: 1,
+        context: String::new(),
+    };
+    let derived = Derived {
+        hash: otake_core::sha256_hex(b"call bytes"),
+        kind: Kind::Audio,
+        text: Some("[00:00:01] Kirim MUM ke DPR, mum yang kemarin. Lalu Kinetic.".into()),
+        error: None,
+        model: Some("whisper".into()),
+        config: String::new(),
+        processed_at: 1,
+        speakers: Vec::new(),
+        names: Default::default(),
+        suggestions: vec![
+            suggestion("MUM", "MOM"),
+            suggestion("DPR", "BPR"),
+            suggestion("Kinetic", "Kinetik"),
+        ],
+    };
+    DerivedStore::new(&dir.path().join(".otake"))
+        .put(&derived)
+        .unwrap();
+    // The session learns the content of a file when it processes it: a run
+    // that fails at once keeps the transcript above.
+    let mut settings = session.settings_view();
+    settings["llm"]["base_url"] = "not-a-url".into();
+    session.update_settings(settings).await.unwrap();
+    session.process_media("call.mp3").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while session
+        .meta("call.mp3")
+        .unwrap()
+        .media
+        .unwrap()
+        .error
+        .is_none()
+    {
+        assert!(Instant::now() < deadline, "the job did not finish");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let correction = |heard: &str, meant: &str| Correction {
+        heard: heard.into(),
+        meant: meant.into(),
+    };
+    // A correction that cannot be made changes nothing.
+    let refused = session
+        .correct_transcript("call.mp3", vec![correction("M", "MOM")], &[], true)
+        .await;
+    assert!(matches!(refused, Err(Error::Invalid(_))));
+
+    let meta = session
+        .correct_transcript(
+            "call.mp3",
+            vec![correction("MUM", "MOM"), correction("DPR", "BPR")],
+            &["kinetic".to_owned()],
+            true,
+        )
+        .await
+        .unwrap();
+    let media = meta.media.unwrap();
+    let text = media.text.unwrap();
+    assert!(text.starts_with("[00:00:01] Kirim MOM ke BPR, MOM yang kemarin. Lalu Kinetic."));
+    assert!(text.ends_with("> Spellings corrected by a reviewer: MUM → MOM (2), DPR → BPR (1)."));
+    assert!(media.suggestions.is_empty());
+
+    let terms = session.terms();
+    let known: Vec<(&str, &[String])> = terms
+        .iter()
+        .map(|term| (term.term.as_str(), term.heard.as_slice()))
+        .collect();
+    assert_eq!(
+        known,
+        [
+            ("MOM", &["MUM".to_owned()][..]),
+            ("BPR", &["DPR".to_owned()][..])
+        ]
+    );
+    session.close().await;
+}

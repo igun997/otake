@@ -18,7 +18,8 @@ notes) to a pluggable knowledge engine. The default engine is
   (OpenAI-compatible API) whose description or transcript becomes searchable.
 - **Meetings**: recordings are transcribed on your own machine (whisper.cpp, Silero VAD), noise
   is left out, the speakers are named from the recorded call's own screen or told apart by
-  voice (sherpa-onnx), and one click writes structured minutes with decisions, action items,
+  voice (sherpa-onnx), misheard names and terms are corrected or left for you to review and
+  replace in one go, and one click writes structured minutes with decisions, action items,
   process diagrams and, for a video, pictures of the screens that were discussed, in the
   language of the meeting.
 - **Documents**: a note becomes a Word or PDF file with its diagrams drawn, its tables an
@@ -246,7 +247,8 @@ endpoint of its own, or the multimodal chat model. Local speech to text computes
 where whisper.cpp can be built for it: Metal on Apple silicon, CUDA on a machine with an
 NVIDIA card and the CUDA toolkit (`nvcc`). Requirements says which it is. Without a GPU it is
 slow: budget one to two times the length of the recording for `large-v3-turbo` on a server
-CPU, and less for `small`. `OTAKE_WHISPER_THREADS` overrides the number of threads.
+CPU, and less for `small`. `large-v3` spells names and terms best and takes about twice as
+long as `large-v3-turbo`. `OTAKE_WHISPER_THREADS` overrides the number of threads.
 
 Before whisper listens, a recording is cut to the band of speech (100 Hz to 7.5 kHz), and
 what whisper was not sure of afterwards (words made up from murmur, a cough, a door) is left
@@ -255,9 +257,18 @@ speech recognition spelled by ear are put right, and sentences it made up from t
 the microphone are taken out: the model only names them, Otake changes the transcript word for
 word, and lines under the transcript list every correction and count what was taken out.
 
+A model can also take a company's own abbreviation for a misspelling, so a correction is
+made only when a second reading of the passages it would change is sure. What it is not sure
+of is listed in the file's side panel: you accept a spelling, change it or dismiss it, or
+replace any word of your own through the whole transcript. What you accept can be remembered
+as terms of the workspace (Settings, Speech to text): whisper is told the terms before it
+listens, and the ways they were misheard are corrected in every later transcript.
+
 A video of a call (Google Meet and the like) shows the name of whoever speaks. With a chat
 model that reads pictures, Otake reads those names off the key frames and the speakers come
-out named; a name is an account, so a meeting room's account may be several people. A video
+out named; a name is an account, so a meeting room's account may be several people. The
+name on screen changes a few seconds after the voice does, so where the speaker changes a
+sentence goes to whoever that voice belongs to, when the voice tool is installed. A video
 that names nobody, and audio, fall back to telling the speakers apart by voice: they are
 numbered (`Speaker 1`, …) until you name them in the file's side panel. Either way the
 transcript, search and later minutes use the names. A voice is recognized within one
