@@ -27,6 +27,46 @@ struct Picture {
     data: Vec<u8>,
 }
 
+/// A picture this small is a participant's tile, not something shared.
+const SHARED_MIN: (u32, u32) = (480, 270);
+
+/// The part of the frame at `at` (seconds) that is not border, as
+/// `w:h:x:y`. A recorded call shows what is shared in a band with the app's
+/// near-black background around it (luma 31 in Google Meet; the background
+/// of a dark editor starts at about 42). The speaker's tile beside it falls
+/// away too: a row or column through a tile is mostly background.
+/// `None`: take the whole frame.
+async fn shared_area(
+    video: &std::path::Path,
+    at: &str,
+    scratch: &std::path::Path,
+) -> Option<String> {
+    let listing = scratch.join("crop.txt");
+    let _ = tokio::fs::remove_file(&listing).await;
+    // The first frames are not judged; the fourth is.
+    crate::media::run(
+        Command::new("ffmpeg")
+            .current_dir(scratch)
+            .args(["-v", "error", "-y", "-ss", at, "-i"])
+            .arg(video)
+            .args(["-frames:v", "4", "-vf"])
+            .arg("cropdetect=limit=36:round=2:reset=0,metadata=mode=print:file=crop.txt")
+            .args(["-f", "null", "-"]),
+    )
+    .await
+    .ok()?;
+    let found = tokio::fs::read_to_string(&listing).await.ok()?;
+    let last = |key: &str| {
+        found
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix(key)?.trim().parse::<u32>().ok())
+    };
+    let (w, h) = (last("lavfi.cropdetect.w=")?, last("lavfi.cropdetect.h=")?);
+    let (x, y) = (last("lavfi.cropdetect.x=")?, last("lavfi.cropdetect.y=")?);
+    (w >= SHARED_MIN.0 && h >= SHARED_MIN.1).then(|| format!("{w}:{h}:{x}:{y}"))
+}
+
 /// How often a linked workspace asks its server how the minutes are doing.
 const REMOTE_POLL: Duration = Duration::from_secs(5);
 /// How long a transcript still in the making is waited for.
@@ -424,13 +464,16 @@ impl Session {
             let at_ms = screens[index].at_ms;
             let name = format!("screen-{}.jpg", whisper::clock(at_ms).replace(':', "-"));
             let file = scratch.path().join(&name);
+            let at = format!("{:.3}", at_ms as f64 / 1000.0);
+            let filter = match shared_area(&video, &at, scratch.path()).await {
+                Some(area) => format!("crop={area},scale='min(1600,iw)':-2"),
+                None => "scale='min(1600,iw)':-2".to_owned(),
+            };
             let taken = crate::media::run(
                 Command::new("ffmpeg")
-                    .args(["-v", "error", "-y", "-ss"])
-                    .arg(format!("{:.3}", at_ms as f64 / 1000.0))
-                    .arg("-i")
+                    .args(["-v", "error", "-y", "-ss", &at, "-i"])
                     .arg(&video)
-                    .args(["-frames:v", "1", "-vf", "scale='min(1600,iw)':-2"])
+                    .args(["-frames:v", "1", "-vf", &filter])
                     .args(["-q:v", "3"])
                     .arg(&file),
             )

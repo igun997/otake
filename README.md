@@ -251,7 +251,9 @@ CPU, and less for `small`. `OTAKE_WHISPER_THREADS` overrides the number of threa
 Before whisper listens, a recording is cut to the band of speech (100 Hz to 7.5 kHz), and
 what whisper was not sure of afterwards (words made up from murmur, a cough, a door) is left
 out; a line under the transcript says how much. With a chat model, names and terms that
-speech recognition spelled by ear are put right, and the same line lists every correction.
+speech recognition spelled by ear are put right, and sentences it made up from talk far from
+the microphone are taken out: the model only names them, Otake changes the transcript word for
+word, and lines under the transcript list every correction and count what was taken out.
 
 A video of a call (Google Meet and the like) shows the name of whoever speaks. With a chat
 model that reads pictures, Otake reads those names off the key frames and the speakers come

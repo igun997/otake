@@ -416,8 +416,9 @@ path, (2) that path plus `.md`, (3) the same two relative to the linking note's 
 candidates the one in the linking note's folder wins, then the shortest path.
 
 A transcript leaves out what speech recognition was not sure of, and with a chat model has the
-names and terms it misspelled put right; a quoted line under it says how much was left out and
-lists the corrections. The speakers of a recorded call carry the names its video showed.
+names and terms it misspelled put right and the sentences speech recognition made up taken
+out; quoted lines under it say how much was left out and list the corrections. The speakers
+of a recorded call carry the names its video showed.
 
 Minutes are a Markdown note: front matter (`type: minutes`, `source`, `date`), a header table,
 agenda, summary, discussion per topic, numbered decisions, an action-item table, risks, open

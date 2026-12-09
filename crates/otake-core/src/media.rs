@@ -745,8 +745,13 @@ impl MediaProcessor {
                 return spoken;
             }
         };
+        let made_up = spelling::parse_noise(&answer);
+        let (text, taken) = spelling::without(&spoken.text, &made_up);
+        spoken
+            .note
+            .push_str(&spelling::noise_note(taken, &self.llm.model));
         let corrections = spelling::parse(&answer);
-        let (text, made) = spelling::apply(&spoken.text, &corrections);
+        let (text, made) = spelling::apply(&text, &corrections);
         spoken.text = text;
         spoken
             .note
