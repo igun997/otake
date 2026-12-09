@@ -4,6 +4,7 @@
 //! `otake` program is this crate alone; the native desktop app hosts it and
 //! talks to the same API.
 
+mod agent;
 mod assets;
 pub mod cli;
 mod http;

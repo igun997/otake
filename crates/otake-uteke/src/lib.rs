@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use otake_core::adapter::{
     AdapterContext, AdapterHealth, AdapterState, Capabilities, IndexDocument, KnowledgeAdapter,
-    SearchHit, SearchMode, UnavailableAdapter,
+    Memory, SearchHit, SearchMode, UnavailableAdapter,
 };
 use otake_core::settings::{UtekeMode, UtekeSettings};
 use otake_core::{Error, Result};
@@ -26,6 +26,8 @@ use install::{Version, MIN_VERSION};
 use process::ManagedServer;
 
 const KIND: &str = "uteke";
+/// The tag every memory of the agent carries; only memories with it are read back.
+const MEMORY_TAG: &str = "otake-agent";
 /// uteke refuses longer queries.
 const MAX_QUERY_CHARS: usize = 2000;
 /// uteke's own cap on search results.
@@ -152,6 +154,69 @@ impl UtekeAdapter {
             Target::External { token, .. } => token,
             Target::Managed(server) => &server.token,
         }
+    }
+
+    /// uteke's namespace for this workspace's memories: the prefix the documents share, without its dash.
+    fn namespace(&self) -> &str {
+        self.prefix.trim_end_matches('-')
+    }
+
+    /// A memory of uteke's, when it is one the agent wrote. Its links are filled in afterwards.
+    fn memory_of(memory: &Value) -> Option<Memory> {
+        let tags = memory["tags"].as_array()?;
+        if !tags.iter().any(|tag| tag.as_str() == Some(MEMORY_TAG)) {
+            return None;
+        }
+        Some(Memory {
+            id: memory["id"].as_str()?.to_string(),
+            fact: memory["content"].as_str().unwrap_or_default().to_string(),
+            sources: memory["metadata"]["sources"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|source| source.as_str().map(str::to_string))
+                .collect(),
+            related: Vec::new(),
+            time: memory["created_at"]
+                .as_str()
+                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                .map_or(0, |at| at.timestamp_millis()),
+        })
+    }
+
+    /// The links of uteke's memory graph, by memory id, either way: the ones
+    /// `remember` made and the ones uteke makes between memories that belong together.
+    async fn links(&self) -> Result<HashMap<String, Vec<String>>> {
+        let (status, answer) = self
+            .call(Method::GET, "/graph", &[], None, READ_TIMEOUT)
+            .await?;
+        Self::check("/graph", status, &answer)?;
+        let mut links: HashMap<String, Vec<String>> = HashMap::new();
+        for edge in answer["edges"].as_array().into_iter().flatten() {
+            let (Some(source), Some(target)) = (edge["source"].as_str(), edge["target"].as_str())
+            else {
+                continue;
+            };
+            for (from, to) in [(source, target), (target, source)] {
+                let known = links.entry(from.to_string()).or_default();
+                if !known.iter().any(|id| id == to) {
+                    known.push(to.to_string());
+                }
+            }
+        }
+        Ok(links)
+    }
+
+    /// Fill in the links of memories read from uteke.
+    async fn with_links(&self, mut memories: Vec<Memory>) -> Result<Vec<Memory>> {
+        if memories.is_empty() {
+            return Ok(memories);
+        }
+        let links = self.links().await?;
+        for memory in &mut memories {
+            memory.related = links.get(&memory.id).cloned().unwrap_or_default();
+        }
+        Ok(memories)
     }
 
     /// The slug of a workspace path: this workspace's prefix, a readable tail and a
@@ -366,6 +431,7 @@ impl KnowledgeAdapter for UtekeAdapter {
             semantic: true,
             similar: true,
             persistent: true,
+            memory: true,
         }
     }
 
@@ -504,6 +570,66 @@ impl KnowledgeAdapter for UtekeAdapter {
                 .unwrap_or_default(),
             limit,
         ))
+    }
+
+    async fn remember(&self, fact: &str, sources: &[String], related: &[String]) -> Result<String> {
+        // The notes a memory rests on go into its metadata: an edge joins two
+        // memories only, so no edge links a memory to a note.
+        let body = json!({
+            "content": fact,
+            "tags": [MEMORY_TAG],
+            "metadata": {"sources": sources},
+            "namespace": self.namespace(),
+        });
+        let answer = self.post("/remember", &body, WRITE_TIMEOUT).await?;
+        let id = answer["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| Error::internal("uteke did not return the id of the memory"))?;
+        for other in related {
+            let edge = json!({"source": id, "target": other, "relation": "related"});
+            self.post("/graph/edge", &edge, READ_TIMEOUT).await?;
+        }
+        Ok(id)
+    }
+
+    async fn recall(&self, query: &str, limit: usize) -> Result<Vec<Memory>> {
+        let query: String = query.chars().take(MAX_QUERY_CHARS).collect();
+        let body = json!({
+            "query": query,
+            "limit": (limit * 3).min(MAX_SEARCH_LIMIT),
+            "namespace": self.namespace(),
+        });
+        let answer = self.post("/recall", &body, READ_TIMEOUT).await?;
+        let memories: Vec<Memory> = answer
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| Self::memory_of(&row["memory"]))
+            .take(limit)
+            .collect();
+        self.with_links(memories).await
+    }
+
+    async fn memories(&self, limit: usize) -> Result<Vec<Memory>> {
+        let body = json!({"tag": MEMORY_TAG, "limit": limit, "namespace": self.namespace()});
+        let answer = self.post("/list", &body, READ_TIMEOUT).await?;
+        let mut memories: Vec<Memory> = answer
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Self::memory_of)
+            .collect();
+        memories.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| a.id.cmp(&b.id)));
+        memories.truncate(limit);
+        self.with_links(memories).await
+    }
+
+    async fn forget(&self, id: &str) -> Result<()> {
+        let (status, answer) = self
+            .call(Method::DELETE, "/forget", &[("id", id)], None, READ_TIMEOUT)
+            .await?;
+        Self::check("/forget", status, &answer)
     }
 
     async fn shutdown(&self) {

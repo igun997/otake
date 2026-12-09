@@ -1,0 +1,470 @@
+//! The agent end to end over HTTP: a scripted Chat Completions server stands
+//! in for the model, and the routes, the rig loop, the plan and its apply run
+//! for real on a workspace in a temporary folder.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use axum::routing::post;
+use axum::{Json, Router};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+use crate::http;
+use crate::state::testing::served;
+
+/// One answer of the scripted model.
+enum Reply {
+    /// A Chat Completions answer.
+    Answer(Value),
+    /// The server refuses the request with this message.
+    Refuse(String),
+}
+
+#[derive(Default)]
+struct Script {
+    replies: Mutex<VecDeque<Reply>>,
+}
+
+/// Tool calls need ids the model made up: any unique text will do.
+static CALL_IDS: AtomicUsize = AtomicUsize::new(0);
+
+async fn chat(
+    axum::extract::State(script): axum::extract::State<Arc<Script>>,
+    Json(_request): Json<Value>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let reply = script.replies.lock().unwrap().pop_front();
+    match reply {
+        Some(Reply::Answer(answer)) => Json(answer).into_response(),
+        Some(Reply::Refuse(message)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": {"message": message}})),
+        )
+            .into_response(),
+        None => (StatusCode::INTERNAL_SERVER_ERROR, "the script is over").into_response(),
+    }
+}
+
+/// A scripted model on a local port: its base URL, and its script.
+async fn scripted_model(replies: Vec<Reply>) -> (String, Arc<Script>) {
+    let script = Arc::new(Script {
+        replies: Mutex::new(replies.into()),
+    });
+    let app = Router::new()
+        .route("/v1/chat/completions", post(chat))
+        .with_state(script.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.ok();
+    });
+    (format!("http://{address}/v1"), script)
+}
+
+/// A model turn that calls one tool.
+fn calls(tool: &str, arguments: Value) -> Reply {
+    Reply::Answer(json!({
+        "id": "turn",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "scripted",
+        "choices": [{
+            "index": 0,
+            "finish_reason": "tool_calls",
+            "message": {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "id": format!("call_{}", CALL_IDS.fetch_add(1, Ordering::Relaxed)),
+                    "type": "function",
+                    "function": {"name": tool, "arguments": arguments.to_string()},
+                }],
+            },
+        }],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    }))
+}
+
+/// A model turn that answers in text.
+fn says(text: &str) -> Reply {
+    Reply::Answer(json!({
+        "id": "turn",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "scripted",
+        "choices": [{
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {"role": "assistant", "content": text},
+        }],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    }))
+}
+
+async fn send(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    token: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    let body = match body {
+        Some(value) => {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+            Body::from(value.to_string())
+        }
+        None => Body::empty(),
+    };
+    let response = app
+        .clone()
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// A workspace with a built-in knowledge engine and a scripted model, served over HTTP.
+struct Harness {
+    app: Router,
+    state: Arc<crate::state::AppState>,
+    id: String,
+    token: String,
+    root: tempfile::TempDir,
+}
+
+impl Harness {
+    async fn new(replies: Vec<Reply>) -> Harness {
+        let root = tempfile::tempdir().unwrap();
+        let (state, id, token) = served(root.path()).await;
+        let session = state.session(&id).await.unwrap();
+        let (base_url, _) = scripted_model(replies).await;
+        session
+            .update_settings(json!({
+                "adapter": {"kind": "builtin"},
+                "llm": {"base_url": base_url, "api_key": "test-key", "model": "scripted"},
+            }))
+            .await
+            .unwrap();
+        Harness {
+            app: http::router(state.clone()),
+            state,
+            id,
+            token,
+            root,
+        }
+    }
+
+    fn uri(&self, rest: &str) -> String {
+        format!("/api/w/{}{rest}", self.id)
+    }
+
+    async fn send(&self, method: Method, rest: &str, body: Option<Value>) -> (StatusCode, Value) {
+        send(&self.app, method, &self.uri(rest), &self.token, body).await
+    }
+
+    /// Wait until the run is no longer going, and return it.
+    async fn settled(&self, run: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let (status, value) = self
+                .send(Method::GET, &format!("/agent/runs/{run}"), None)
+                .await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+            if value["state"] != "running" {
+                return value;
+            }
+            assert!(Instant::now() < deadline, "the run did not end: {value}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Wait until no plan is being applied, and return the run.
+    async fn applied(&self, run: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let (_, value) = self
+                .send(Method::GET, &format!("/agent/runs/{run}"), None)
+                .await;
+            if value["applying"] == false {
+                return value;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the plan did not finish: {value}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn file(&self, path: &str) -> std::path::PathBuf {
+        self.root.path().join("Notes").join(path)
+    }
+}
+
+#[tokio::test]
+async fn a_scripted_run_reads_shows_and_proposes_and_only_the_ticked_items_are_applied() {
+    let harness = Harness::new(vec![
+        calls("read", json!({"path": "Plan.md"})),
+        calls(
+            "delete",
+            json!({"path": "Untitled.md", "why": "An empty note with no name"}),
+        ),
+        calls(
+            "delete",
+            json!({"path": "Missing.md", "why": "A file that is not there"}),
+        ),
+        calls(
+            "write_note",
+            json!({"path": "Extra.md", "content": "# Extra\n", "why": "A note nobody asked for"}),
+        ),
+        calls(
+            "show",
+            json!({
+                "title": "Tidy",
+                "blocks": [
+                    {"type": "text", "text": "Three changes are proposed."},
+                    {"type": "sources", "items": [{"title": "Plan", "path": "Plan.md"}]},
+                ],
+            }),
+        ),
+        says("Done."),
+    ])
+    .await;
+    let session = harness.state.session(&harness.id).await.unwrap();
+    session
+        .create_note("Plan.md", "# Plan\n\nShip on Friday.\n")
+        .await
+        .unwrap();
+    session.create_note("Untitled.md", "").await.unwrap();
+    let mut events = session.subscribe();
+
+    let (status, started) = harness
+        .send(
+            Method::POST,
+            "/agent/runs",
+            Some(json!({"ask": "Tidy this workspace"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    assert_eq!(started["state"], "running");
+    let run = started["id"].as_str().unwrap().to_owned();
+
+    let done = harness.settled(&run).await;
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["title"], "Tidy");
+    assert_eq!(done["blocks"].as_array().unwrap().len(), 2);
+    assert_eq!(done["blocks"][1]["type"], "sources");
+    let steps: Vec<&str> = done["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap())
+        .collect();
+    assert!(steps.contains(&"Reading Plan.md"), "{steps:?}");
+    assert!(
+        steps.contains(&"Planning a change to Untitled.md"),
+        "{steps:?}"
+    );
+    let plan = done["plan"].as_array().unwrap();
+    assert_eq!(plan.len(), 3, "{done}");
+    assert_eq!(plan[0]["verb"], "Remove");
+    assert_eq!(plan[2]["verb"], "Write");
+    assert!(plan.iter().all(|item| item["state"] == "proposed"));
+    // Nothing changes before a person applies the plan.
+    assert!(harness.file("Untitled.md").is_file());
+    assert!(!harness.file("Extra.md").exists());
+
+    let mut saw_agent_event = false;
+    while let Ok(event) = events.try_recv() {
+        if matches!(&event, otake_core::session::Event::Agent { run: id } if *id == run) {
+            saw_agent_event = true;
+        }
+    }
+    assert!(
+        saw_agent_event,
+        "the agent event reached the workspace's listeners"
+    );
+
+    // Tick the first two items; the third stays unticked and is skipped.
+    let (status, applying) = harness
+        .send(
+            Method::POST,
+            &format!("/agent/runs/{run}/apply"),
+            Some(json!({"items": [0, 1]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{applying}");
+    let applied = harness.applied(&run).await;
+    let plan = applied["plan"].as_array().unwrap();
+    assert_eq!(plan[0]["state"], "done", "{applied}");
+    assert_eq!(plan[1]["state"], "failed", "{applied}");
+    assert!(
+        plan[1]["error"].as_str().unwrap().contains("Missing.md"),
+        "{applied}"
+    );
+    assert_eq!(plan[2]["state"], "skipped", "{applied}");
+
+    assert!(
+        !harness.file("Untitled.md").exists(),
+        "the removed file is gone from the workspace"
+    );
+    let trash: Vec<String> = std::fs::read_dir(harness.root.path().join("Notes/.otake/trash"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        trash.iter().any(|name| name.ends_with("-Untitled.md")),
+        "{trash:?}"
+    );
+    assert!(!harness.file("Extra.md").exists());
+
+    let (status, _) = harness
+        .send(
+            Method::POST,
+            &format!("/agent/runs/{run}/apply"),
+            Some(json!({"items": [0]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "a plan is applied once");
+
+    let (status, listed) = harness.send(Method::GET, "/agent", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed["ready"], true);
+    assert_eq!(listed["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["busy"], false);
+    assert!(listed["suggestions"].as_array().unwrap().len() >= 3);
+
+    let (status, _) = harness
+        .send(
+            Method::PUT,
+            &format!("/agent/runs/{run}/pin"),
+            Some(json!({"pinned": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, briefing) = harness.send(Method::GET, "/briefing", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(briefing["views"][0]["id"], run.as_str());
+
+    let (status, _) = harness
+        .send(Method::DELETE, &format!("/agent/runs/{run}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = harness
+        .send(Method::GET, &format!("/agent/runs/{run}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_request_is_refused_without_a_model_or_when_empty() {
+    let root = tempfile::tempdir().unwrap();
+    let (state, id, token) = served(root.path()).await;
+    let app = http::router(state.clone());
+    let uri = format!("/api/w/{id}/agent/runs");
+
+    let (status, body) = send(&app, Method::POST, &uri, &token, Some(json!({"ask": "  "}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        &uri,
+        &token,
+        Some(json!({"ask": "Tidy"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+
+    let (status, listed) = send(
+        &app,
+        Method::GET,
+        &format!("/api/w/{id}/agent"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed["ready"], false);
+}
+
+#[tokio::test]
+async fn a_model_that_refuses_the_request_fails_the_run_in_plain_words() {
+    let harness = Harness::new(vec![Reply::Refuse(
+        "this model does not support tools".into(),
+    )])
+    .await;
+    let (status, started) = harness
+        .send(
+            Method::POST,
+            "/agent/runs",
+            Some(json!({"ask": "What is in the workspace?"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    let failed = harness.settled(started["id"].as_str().unwrap()).await;
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert!(
+        failed["error"]
+            .as_str()
+            .unwrap()
+            .contains("does not support tools"),
+        "{failed}"
+    );
+}
+
+#[tokio::test]
+async fn a_run_limited_to_a_folder_proposes_nothing_outside_it() {
+    let harness = Harness::new(vec![
+        calls(
+            "write_note",
+            json!({"path": "Plan2.md", "content": "x", "why": "outside"}),
+        ),
+        says("Nothing to change in that folder."),
+    ])
+    .await;
+    let session = harness.state.session(&harness.id).await.unwrap();
+    session.create_folder("Projects").await.unwrap();
+    session
+        .create_note("Projects/Plan.md", "# Plan\n")
+        .await
+        .unwrap();
+
+    let (status, _) = harness
+        .send(
+            Method::POST,
+            "/agent/runs",
+            Some(json!({"ask": "Tidy", "scope": "Missing"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, started) = harness
+        .send(
+            Method::POST,
+            "/agent/runs",
+            Some(json!({"ask": "Tidy", "scope": "Projects"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    let done = harness.settled(started["id"].as_str().unwrap()).await;
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["plan"], json!([]), "{done}");
+    assert_eq!(done["blocks"][0]["type"], "text");
+}

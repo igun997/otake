@@ -1,0 +1,567 @@
+//! The tools the agent's model is given. Reading tools call the MCP executor
+//! (`mcp.rs`) as the person who started the run; proposing tools only add a
+//! line to the plan; `show`, `remember` and `recall` are the agent's own. The
+//! hook tells the run what the agent is doing as each tool is called.
+
+use std::future::Future;
+use std::sync::Arc;
+
+use otake_core::kind::Kind;
+use otake_core::paths;
+use otake_core::session::Session;
+use rig_agent::agent::{AgentHook, DispatchAction, DispatchEvent, HookContext};
+use rig_agent::tool::{DynamicTool, ToolErrorKind, ToolExecutionError, ToolOutput};
+use rig_core::message::ToolName;
+use rig_core::wasm_compat::WasmCompatSend;
+use serde_json::{json, Map, Value};
+
+use super::blocks::{self, cut, Block, TEXT_MAX};
+use super::runs::{Call, ItemState, PlanItem, Runs, Stored, PLAN_MAX, STEPS_MAX};
+use crate::mcp::{self, Who};
+use crate::state::AppState;
+
+/// Longest result of a reading tool given to the model, in characters.
+const RESULT_MAX: usize = 6000;
+const TITLE_MAX: usize = 160;
+const FACT_MAX: usize = 500;
+const WHY_MAX: usize = 300;
+const MEMORIES_IN_PROMPT: usize = 8;
+const SOURCES_MAX: usize = 10;
+const READ_TOOLS: [&str; 6] = ["search", "read", "list", "tags", "similar", "history"];
+const PROPOSING: [&str; 8] = [
+    "write_note",
+    "append_note",
+    "edit_note",
+    "move",
+    "delete",
+    "process_media",
+    "create_minutes",
+    "daily_note",
+];
+
+type Outcome = Result<ToolOutput, ToolExecutionError>;
+
+/// Most model calls one run may make, counting the first and those after tool results.
+pub(crate) const MAX_TURNS: usize = 12;
+
+/// What a run's tools work with: the executor, the workspace, who asked, and the run itself.
+#[derive(Clone)]
+pub(crate) struct Ctx {
+    pub(crate) state: Arc<AppState>,
+    pub(crate) session: Arc<Session>,
+    pub(crate) who: Who,
+    pub(crate) runs: Arc<Runs>,
+    pub(crate) run: String,
+    /// A folder the run is limited to; "" for the whole workspace.
+    pub(crate) scope: String,
+}
+
+fn invalid(message: impl Into<String>) -> ToolExecutionError {
+    ToolExecutionError::new(ToolErrorKind::InvalidArgs, message)
+}
+
+fn failed(error: impl std::fmt::Display) -> ToolExecutionError {
+    ToolExecutionError::new(ToolErrorKind::Other, error.to_string())
+}
+
+fn refused(message: impl Into<String>) -> ToolExecutionError {
+    ToolExecutionError::refused(message)
+}
+
+/// A string argument that must be present and not blank.
+fn text_of(map: &Map<String, Value>, key: &str) -> Result<String, ToolExecutionError> {
+    match map.get(key) {
+        Some(Value::String(text)) if !text.trim().is_empty() => Ok(text.trim().to_owned()),
+        _ => Err(invalid(format!("`{key}` is required"))),
+    }
+}
+
+/// A list of strings argument (at most `SOURCES_MAX` items), each checked by `check`.
+fn string_list(
+    map: &Map<String, Value>,
+    key: &str,
+    check: impl Fn(&str) -> Result<String, ToolExecutionError>,
+) -> Result<Vec<String>, ToolExecutionError> {
+    let Some(list) = map.get(key) else {
+        return Ok(Vec::new());
+    };
+    let list = list
+        .as_array()
+        .ok_or_else(|| invalid(format!("`{key}` must be a list of strings")))?;
+    if list.len() > SOURCES_MAX {
+        return Err(invalid(format!("at most {SOURCES_MAX} items in `{key}`")));
+    }
+    list.iter()
+        .map(|item| {
+            let text = item
+                .as_str()
+                .ok_or_else(|| invalid(format!("`{key}` must be a list of strings")))?;
+            check(text)
+        })
+        .collect()
+}
+
+fn optional_text(map: &Map<String, Value>, key: &str) -> Option<String> {
+    map.get(key)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .filter(|text| !text.is_empty())
+}
+
+impl Ctx {
+    /// Whether `path` is inside the folder the run is limited to.
+    fn in_scope(&self, path: &str) -> bool {
+        self.scope.is_empty() || path == self.scope || path.starts_with(&format!("{}/", self.scope))
+    }
+
+    fn check_scope(&self, path: &str) -> Result<(), ToolExecutionError> {
+        if self.in_scope(path) {
+            Ok(())
+        } else {
+            Err(refused(format!(
+                "{path} is outside the folder this run is limited to ({})",
+                self.scope
+            )))
+        }
+    }
+
+    /// Change this run, and tell listeners it changed.
+    pub(crate) fn change(&self, change: impl FnOnce(&mut Stored)) {
+        self.runs.update(&self.run, change);
+        self.session.announce_agent(&self.run);
+    }
+
+    /// Add a line to the run's steps.
+    pub(crate) fn step(&self, line: String) {
+        self.change(|stored| {
+            if stored.run.steps.len() < STEPS_MAX {
+                stored.run.steps.push(line);
+            }
+        });
+    }
+
+    /// Dispatch one tool call the model made.
+    async fn call(self, name: &'static str, args: Value) -> Outcome {
+        let Value::Object(map) = args else {
+            return Err(invalid("the arguments must be a JSON object"));
+        };
+        match name {
+            "show" => self.show(&map),
+            "remember" => self.remember(&map).await,
+            "recall" => self.recall(&map).await,
+            _ if READ_TOOLS.contains(&name) => self.read(name, map).await,
+            _ if PROPOSING.contains(&name) => self.propose(name, map),
+            _ => Err(invalid(format!("unknown tool: {name}"))),
+        }
+    }
+
+    /// A reading tool: the MCP tool, run as the person who started the run.
+    async fn read(&self, name: &str, mut map: Map<String, Value>) -> Outcome {
+        if name == "list" {
+            let folder = optional_text(&map, "folder").unwrap_or_else(|| self.scope.clone());
+            self.check_scope(&folder)?;
+            map.insert("folder".into(), Value::String(folder));
+        } else {
+            if let Some(path) = optional_text(&map, "path") {
+                self.check_scope(&path)?;
+            }
+        }
+        let mut invocation = mcp::invocation_of(name, &map).map_err(invalid)?;
+        // Whatever workspace the model names, this run's is the one it reads.
+        invocation.workspace = Some(self.session.id());
+        let output = mcp::run(&self.state, &self.who, invocation)
+            .await
+            .map_err(|e| failed(e.message()))?;
+        Ok(ToolOutput::text(cut(&output.text, RESULT_MAX)))
+    }
+
+    /// A proposing tool: validated as the MCP tool validates it, then added to the plan.
+    fn propose(&self, name: &str, mut map: Map<String, Value>) -> Outcome {
+        let why = match map.remove("why") {
+            Some(Value::String(why)) if !why.trim().is_empty() => cut(why.trim(), WHY_MAX),
+            _ => return Err(invalid("`why` is required: one short line saying why")),
+        };
+        mcp::invocation_of(name, &map).map_err(invalid)?;
+        let item = self.plan_item(name, &map, why)?;
+        let call = Call {
+            name: name.to_owned(),
+            args: Value::Object(map),
+        };
+        let mut full = false;
+        self.change(|stored| {
+            if stored.run.plan.len() >= PLAN_MAX {
+                full = true;
+            } else {
+                stored.run.plan.push(item);
+                stored.calls.push(call);
+            }
+        });
+        if full {
+            return Err(refused(format!(
+                "the plan is full ({PLAN_MAX} changes): leave the rest for another run"
+            )));
+        }
+        Ok(ToolOutput::text(
+            "Added to the plan. A person applies it; nothing has changed yet.",
+        ))
+    }
+
+    fn plan_item(
+        &self,
+        name: &str,
+        map: &Map<String, Value>,
+        why: String,
+    ) -> Result<PlanItem, ToolExecutionError> {
+        let (verb, what, to) = match name {
+            "write_note" => ("Write", text_of(map, "path")?, None),
+            "append_note" => ("Append", text_of(map, "path")?, None),
+            "edit_note" => ("Edit", text_of(map, "path")?, None),
+            "delete" => ("Remove", text_of(map, "path")?, None),
+            "create_minutes" => ("Minutes", text_of(map, "path")?, None),
+            "process_media" => {
+                let path = text_of(map, "path")?;
+                let verb = match Kind::of(&path) {
+                    Kind::Image => "Describe",
+                    _ => "Transcribe",
+                };
+                (verb, path, None)
+            }
+            "move" => {
+                let from = text_of(map, "from")?;
+                let to = text_of(map, "to")?;
+                self.check_scope(&to)?;
+                let verb = if paths::parent(&from) == paths::parent(&to) {
+                    "Rename"
+                } else {
+                    "Move"
+                };
+                (verb, from, Some(to))
+            }
+            "daily_note" => {
+                if !self.scope.is_empty() {
+                    return Err(refused(
+                        "the daily note is not in the folder this run is limited to",
+                    ));
+                }
+                ("Create", "Today's daily note".to_owned(), None)
+            }
+            _ => return Err(invalid(format!("unknown tool: {name}"))),
+        };
+        if name != "daily_note" {
+            self.check_scope(&what)?;
+        }
+        Ok(PlanItem {
+            verb: verb.to_owned(),
+            what,
+            to,
+            why,
+            state: ItemState::Proposed,
+            error: None,
+        })
+    }
+
+    /// `show`: the answer the person sees. The last call wins.
+    fn show(&self, map: &Map<String, Value>) -> Outcome {
+        let title = cut(&text_of(map, "title")?, TITLE_MAX);
+        let blocks: Vec<Block> =
+            blocks::parse(map.get("blocks").unwrap_or(&Value::Null)).map_err(invalid)?;
+        self.change(|stored| {
+            stored.run.title = title;
+            stored.run.blocks = blocks;
+        });
+        Ok(ToolOutput::text("Shown to the person."))
+    }
+
+    /// `remember`: a fact kept for later runs, with the paths it comes from and the
+    /// memories it belongs with.
+    async fn remember(&self, map: &Map<String, Value>) -> Outcome {
+        let fact = text_of(map, "fact")?;
+        if fact.chars().count() > FACT_MAX {
+            return Err(invalid(format!("a fact is at most {FACT_MAX} characters")));
+        }
+        let sources = string_list(map, "sources", |path| {
+            paths::normalize_entry(path).map_err(|e| invalid(e.to_string()))
+        })?;
+        let related = string_list(map, "related", |id| Ok(id.to_owned()))?;
+        if !self.session.memory_kept().await {
+            return Err(refused(
+                "the knowledge engine keeps no memory, so nothing was remembered",
+            ));
+        }
+        let id = self
+            .session
+            .remember(&fact, &sources, &related)
+            .await
+            .map_err(failed)?;
+        Ok(ToolOutput::text(format!("Remembered as {id}.")))
+    }
+
+    /// `recall`: what earlier runs remembered about a question.
+    async fn recall(&self, map: &Map<String, Value>) -> Outcome {
+        let query = text_of(map, "query")?;
+        let limit = map
+            .get("limit")
+            .and_then(Value::as_u64)
+            .map_or(MEMORIES_IN_PROMPT, |limit| limit.clamp(1, 20) as usize);
+        let found = self.session.recall(&query, limit).await.map_err(failed)?;
+        if found.is_empty() {
+            return Ok(ToolOutput::text("Nothing is remembered about that."));
+        }
+        let lines: Vec<String> = found.iter().map(memory_line).collect();
+        Ok(ToolOutput::text(cut(&lines.join("\n"), RESULT_MAX)))
+    }
+}
+
+/// One memory as a line of the prompt or of a tool result: its id, which
+/// `remember` takes as `related`, then its fact and the paths it rests on.
+pub(crate) fn memory_line(memory: &otake_core::adapter::Memory) -> String {
+    let sources = if memory.sources.is_empty() {
+        String::new()
+    } else {
+        format!(", from {}", memory.sources.join(", "))
+    };
+    format!("- [{}] {}{sources}", memory.id, memory.fact)
+}
+
+/// The step a tool call adds to the run's progress, if it adds one.
+fn step_line(name: &str, args: &Value) -> Option<String> {
+    let text = |key: &str| args[key].as_str().unwrap_or_default().to_owned();
+    Some(match name {
+        "search" => format!("Searching for \"{}\"", cut(&text("query"), 80)),
+        "read" => format!("Reading {}", text("path")),
+        "history" => format!("Reading the history of {}", text("path")),
+        "similar" => format!("Looking for notes like {}", text("path")),
+        "list" => match text("folder").as_str() {
+            "" => "Listing the workspace".to_owned(),
+            folder => format!("Listing {folder}"),
+        },
+        "tags" => "Looking at the tags".to_owned(),
+        "recall" => format!(
+            "Recalling what is remembered about \"{}\"",
+            cut(&text("query"), 80)
+        ),
+        "remember" => "Remembering a fact".to_owned(),
+        "show" => "Writing the answer".to_owned(),
+        _ if PROPOSING.contains(&name) => {
+            let path = match name {
+                "move" => text("from"),
+                "daily_note" => "today's daily note".to_owned(),
+                _ => text("path"),
+            };
+            format!("Planning a change to {path}")
+        }
+        _ => return None,
+    })
+}
+
+/// The hook that shows each tool call as a step of the run.
+pub(crate) struct Steps(pub(crate) Ctx);
+
+impl AgentHook for Steps {
+    fn on_dispatch(
+        &self,
+        _ctx: &HookContext,
+        event: DispatchEvent<'_>,
+    ) -> impl Future<Output = DispatchAction> + WasmCompatSend {
+        if let Some(name) = event.tool_name() {
+            let args: Value = event
+                .tool_args()
+                .and_then(|args| serde_json::from_str(args).ok())
+                .unwrap_or(Value::Null);
+            if let Some(line) = step_line(name, &args) {
+                self.0.step(line);
+            }
+        }
+        std::future::ready(DispatchAction::Proceed)
+    }
+}
+
+/// The tool names the agent is given, with their descriptions and schemas.
+fn definitions(names: &[&'static str]) -> Vec<(&'static str, String, Value)> {
+    names
+        .iter()
+        .filter_map(|name| {
+            let (description, schema) = mcp::agent_tool(name)?;
+            Some((*name, description.to_owned(), schema))
+        })
+        .collect()
+}
+
+/// A proposing tool's schema: the MCP schema with the reason it asks for.
+fn with_why(mut schema: Value) -> Value {
+    if let Some(object) = schema.as_object_mut() {
+        if let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) {
+            properties.insert(
+                "why".into(),
+                json!({"type": "string", "minLength": 1, "maxLength": WHY_MAX,
+                       "description": "One short line: why this change is proposed."}),
+            );
+        }
+        let required = object.entry("required").or_insert_with(|| json!([]));
+        if let Some(list) = required.as_array_mut() {
+            list.push(json!("why"));
+        }
+    }
+    schema
+}
+
+fn tool(
+    name: &'static str,
+    description: String,
+    parameters: Value,
+    ctx: &Ctx,
+) -> Result<DynamicTool, String> {
+    let tool_name = ToolName::new(name).map_err(|_| format!("tool {name} has no name"))?;
+    let ctx = ctx.clone();
+    Ok(DynamicTool::new(
+        tool_name,
+        description,
+        parameters,
+        move |args: Value| {
+            let ctx = ctx.clone();
+            Box::pin(async move { ctx.call(name, args).await })
+        },
+    ))
+}
+
+/// Every tool the agent's model is given, for one run.
+pub(crate) fn build(ctx: &Ctx) -> Result<Vec<DynamicTool>, String> {
+    let mut tools = Vec::new();
+    for (name, description, schema) in definitions(&READ_TOOLS) {
+        tools.push(tool(name, description, schema, ctx)?);
+    }
+    for (name, description, schema) in definitions(&PROPOSING) {
+        let description = format!(
+            "{description} Proposing only: the change joins the plan a person applies. Give a `why`."
+        );
+        tools.push(tool(name, description, with_why(schema), ctx)?);
+    }
+    tools.push(tool(
+        "show",
+        "Show the answer to the person: a title and blocks. Call it once you have the answer; a later call replaces it.".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["title", "blocks"],
+            "properties": {
+                "title": {"type": "string", "description": "A short title for the answer."},
+                "blocks": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": blocks::MAX_BLOCKS,
+                    "description": "The parts of the answer, in order. Each has a `type`: \
+\"text\" with `text`; \"stats\" with `items` of {label, value, note?} (1 to 4); \"bars\" with `title` and `rows` of {label, value} (at most 8); \"table\" with `title`, `columns` (at most 6) and `rows` (at most 30, each as many cells as columns); \"sources\" with `items` of {title, path}.",
+                    "items": {"type": "object", "required": ["type"]},
+                },
+            },
+        }),
+        ctx,
+    )?);
+    tools.push(tool(
+        "remember",
+        "Keep a fact for later runs of this workspace, with the workspace paths it comes from and the ids \
+of the remembered facts it belongs with (the ids that recall gives)."
+            .into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["fact"],
+            "properties": {
+                "fact": {"type": "string", "minLength": 1, "maxLength": FACT_MAX},
+                "sources": {"type": "array", "maxItems": SOURCES_MAX, "items": {"type": "string"}},
+                "related": {
+                    "type": "array",
+                    "maxItems": SOURCES_MAX,
+                    "items": {"type": "string"},
+                    "description": "Ids of remembered facts this one belongs with.",
+                },
+            },
+        }),
+        ctx,
+    )?);
+    tools.push(tool(
+        "recall",
+        "Find what earlier runs remembered that is close in meaning to a question. Each fact comes with its id.".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["query"],
+            "properties": {
+                "query": {"type": "string", "minLength": 1},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": MEMORIES_IN_PROMPT},
+            },
+        }),
+        ctx,
+    )?);
+    Ok(tools)
+}
+
+/// The system prompt of a run: what Otake is, the workspace and scope, the
+/// block formats and the rules, and the memories closest to the request.
+pub(crate) fn preamble(
+    workspace: &str,
+    scope: &str,
+    date: &str,
+    memories: &[otake_core::adapter::Memory],
+) -> String {
+    let scope_line = if scope.is_empty() {
+        "The whole workspace is in scope.".to_owned()
+    } else {
+        format!("This run is limited to the folder {scope}: read and propose only inside it.")
+    };
+    let mut prompt = format!(
+        "You are the agent of the workspace \"{workspace}\" in Otake, a knowledge base of Markdown \
+notes and attachments (recordings, pictures, PDFs, documents), each kept as a file in the workspace's \
+folder. Today is {date}. {scope_line}\n\n\
+Read the workspace with the tools first (search, read, list, tags, similar, history, recall). Then \
+answer with `show`: a title and blocks. Blocks: text (a paragraph); stats (one to four figures); bars \
+(at most eight rows); table (at most six columns and thirty rows); sources (the files the answer rests \
+on). A reply without `show` is shown as plain text.\n\n\
+Rules:\n\
+- Answer in the language of the request.\n\
+- Never state what the files do not say. Say so when the workspace does not hold the answer.\n\
+- Name the files an answer rests on in a sources block.\n\
+- Change the workspace only through the proposing tools (write_note, append_note, edit_note, move, \
+delete, process_media, create_minutes, daily_note). They add a line to a plan that a person applies; \
+nothing changes before that. Never claim a change was made.\n\
+- Removing a file moves it to the trash.\n\
+- For a request to tidy the workspace, look for empty folders, empty notes, notes named Untitled, and \
+files kept beside the folder their kind lives in, and propose the moves and removals.\n\
+- Keep a fact worth having for later with remember, with the paths it comes from.\n\
+- Keep the answer short.\n"
+    );
+    if !memories.is_empty() {
+        prompt.push_str("\nRemembered earlier about this workspace (it may be out of date):\n");
+        for memory in memories {
+            prompt.push_str(&memory_line(memory));
+            prompt.push('\n');
+        }
+    }
+    prompt
+}
+
+/// Whether the knowledge engine has memories for this workspace, and the ones close to `request`.
+pub(crate) async fn memories_for(
+    session: &Session,
+    request: &str,
+) -> Vec<otake_core::adapter::Memory> {
+    if !session.memory_kept().await {
+        return Vec::new();
+    }
+    session
+        .recall(request, MEMORIES_IN_PROMPT)
+        .await
+        .unwrap_or_default()
+}
+
+/// A run's text block when the model gave no `show`.
+pub(crate) fn text_block(text: &str) -> Block {
+    let text = text.trim();
+    Block::Text {
+        text: if text.is_empty() {
+            "The agent gave no answer.".to_owned()
+        } else {
+            cut(text, TEXT_MAX)
+        },
+    }
+}

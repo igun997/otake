@@ -1,0 +1,351 @@
+//! The runs of a workspace's agent: what it was asked, what it did, what it
+//! proposes. They are kept in `.otake/agent/runs.json`, written whole and
+//! atomically, and a run that was still going when the server stopped is failed.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use otake_core::history::Actor;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::blocks::Block;
+use crate::http::ApiError;
+
+/// Runs kept besides the pinned ones and the one going.
+const KEPT: usize = 50;
+/// Lines of progress kept per run.
+pub const STEPS_MAX: usize = 60;
+/// Items one plan may hold.
+pub const PLAN_MAX: usize = 50;
+const FILE: &str = "runs.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunState {
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ItemState {
+    Proposed,
+    Done,
+    Skipped,
+    Failed,
+}
+
+/// One change the agent proposes; a person decides whether it happens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanItem {
+    /// One word shown in bold: "Move", "Remove", "Write".
+    pub verb: String,
+    /// The path or thing it acts on.
+    pub what: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    pub why: String,
+    pub state: ItemState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// What the API shows of a run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Run {
+    pub id: String,
+    /// What the person wrote.
+    pub ask: String,
+    /// A folder the run is limited to, "" for the whole workspace.
+    pub scope: String,
+    pub by: Option<Actor>,
+    /// Unix milliseconds.
+    pub started: i64,
+    pub state: RunState,
+    /// What the agent says it is doing, in order.
+    #[serde(default)]
+    pub steps: Vec<String>,
+    /// "" until the run is done.
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub blocks: Vec<Block>,
+    #[serde(default)]
+    pub plan: Vec<PlanItem>,
+    #[serde(default)]
+    pub applying: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+/// A change as the model proposed it: the tool and the arguments it was given.
+/// Applying runs them through the same tool, as the person who applies.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Call {
+    pub name: String,
+    pub args: Value,
+}
+
+/// A run as it is kept: the run, the calls behind its plan (one per item) and
+/// whether its plan was applied already.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Stored {
+    pub run: Run,
+    #[serde(default)]
+    pub calls: Vec<Call>,
+    #[serde(default)]
+    pub applied: bool,
+}
+
+/// The runs of one workspace.
+pub struct Runs {
+    path: PathBuf,
+    runs: Mutex<Vec<Stored>>,
+}
+
+impl Runs {
+    /// The runs kept in `dir`. A run that was running when the server stopped
+    /// is failed: nothing is going on for it any more.
+    pub fn open(dir: &Path) -> Runs {
+        let path = dir.join(FILE);
+        let mut runs: Vec<Stored> = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let mut changed = false;
+        for stored in runs.iter_mut().filter(|s| s.run.state == RunState::Running) {
+            stored.run.state = RunState::Failed;
+            stored.run.applying = false;
+            stored.run.error = Some("the server restarted".into());
+            changed = true;
+        }
+        let runs = Runs {
+            path,
+            runs: Mutex::new(runs),
+        };
+        if changed {
+            runs.save(&runs.lock());
+        }
+        runs
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<Stored>> {
+        self.runs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A run is going.
+    pub fn busy(&self) -> bool {
+        self.lock().iter().any(|s| s.run.state == RunState::Running)
+    }
+
+    /// The latest runs, oldest first.
+    pub fn recent(&self) -> Vec<Run> {
+        let runs = self.lock();
+        let skip = runs.len().saturating_sub(KEPT);
+        runs.iter().skip(skip).map(|s| s.run.clone()).collect()
+    }
+
+    /// The pinned runs, newest first.
+    pub fn pinned(&self) -> Vec<Run> {
+        self.lock()
+            .iter()
+            .rev()
+            .filter(|s| s.run.pinned)
+            .map(|s| s.run.clone())
+            .collect()
+    }
+
+    pub fn get(&self, id: &str) -> Option<Stored> {
+        self.lock().iter().find(|s| s.run.id == id).cloned()
+    }
+
+    /// Keep a new run, unless one is going.
+    pub fn start(&self, stored: Stored) -> Result<(), ApiError> {
+        let mut runs = self.lock();
+        if runs.iter().any(|s| s.run.state == RunState::Running) {
+            return Err(ApiError::conflict(
+                "a run of this workspace is still going: wait for it to finish",
+            ));
+        }
+        runs.push(stored);
+        prune(&mut runs);
+        self.save(&runs);
+        Ok(())
+    }
+
+    /// Change the run `id`, keep it and return it. `None` when there is no such run.
+    pub fn update(&self, id: &str, change: impl FnOnce(&mut Stored)) -> Option<Run> {
+        let mut runs = self.lock();
+        let stored = runs.iter_mut().find(|s| s.run.id == id)?;
+        change(stored);
+        let run = stored.run.clone();
+        prune(&mut runs);
+        self.save(&runs);
+        Some(run)
+    }
+
+    /// Start applying the plan items `items` of run `id`: the others are skipped.
+    /// Refused unless the run is done and its plan was not applied before.
+    pub fn begin_apply(&self, id: &str, items: &[usize]) -> Result<Run, ApiError> {
+        let mut runs = self.lock();
+        let stored = runs
+            .iter_mut()
+            .find(|s| s.run.id == id)
+            .ok_or_else(|| ApiError::not_found("no such run"))?;
+        if stored.run.state != RunState::Done {
+            return Err(ApiError::conflict(
+                "the run is not done: its plan can be applied once it is",
+            ));
+        }
+        if stored.applied {
+            return Err(ApiError::conflict(
+                "the plan of this run was applied before",
+            ));
+        }
+        if let Some(bad) = items.iter().find(|i| **i >= stored.run.plan.len()) {
+            return Err(ApiError::invalid(format!("item {bad} is not in the plan")));
+        }
+        stored.applied = true;
+        stored.run.applying = true;
+        for (index, item) in stored.run.plan.iter_mut().enumerate() {
+            if !items.contains(&index) {
+                item.state = ItemState::Skipped;
+            }
+        }
+        let run = stored.run.clone();
+        self.save(&runs);
+        Ok(run)
+    }
+
+    /// Delete a run that is not going and whose plan is not being applied.
+    pub fn remove(&self, id: &str) -> Result<(), ApiError> {
+        let mut runs = self.lock();
+        let index = runs
+            .iter()
+            .position(|s| s.run.id == id)
+            .ok_or_else(|| ApiError::not_found("no such run"))?;
+        if runs[index].run.state == RunState::Running || runs[index].run.applying {
+            return Err(ApiError::conflict(
+                "this run is still going: it can be deleted when it has finished",
+            ));
+        }
+        runs.remove(index);
+        self.save(&runs);
+        Ok(())
+    }
+
+    /// Write the runs to the file: through a temporary one, so that a crash
+    /// keeps the file as it was. A failure is logged; the runs stay in memory.
+    fn save(&self, runs: &[Stored]) {
+        let write = || -> std::io::Result<()> {
+            if let Some(dir) = self.path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let tmp = self.path.with_extension("json.tmp");
+            let bytes = serde_json::to_vec_pretty(runs).unwrap_or_default();
+            std::fs::write(&tmp, bytes)?;
+            std::fs::rename(&tmp, &self.path)
+        };
+        if let Err(e) = write() {
+            tracing::warn!("could not save the runs of the agent: {e}");
+        }
+    }
+}
+
+/// Keep the latest runs, every pinned one and the one going.
+fn prune(runs: &mut Vec<Stored>) {
+    let mut kept_unpinned = 0;
+    let mut keep = vec![false; runs.len()];
+    for (index, stored) in runs.iter().enumerate().rev() {
+        keep[index] = if stored.run.pinned || stored.run.state == RunState::Running {
+            true
+        } else if kept_unpinned < KEPT {
+            kept_unpinned += 1;
+            true
+        } else {
+            false
+        };
+    }
+    let mut keep = keep.into_iter();
+    runs.retain(|_| keep.next().unwrap_or(false));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stored(id: &str, started: i64, state: RunState) -> Stored {
+        Stored {
+            run: Run {
+                id: id.into(),
+                ask: "a question".into(),
+                scope: String::new(),
+                by: None,
+                started,
+                state,
+                steps: Vec::new(),
+                title: String::new(),
+                blocks: Vec::new(),
+                plan: Vec::new(),
+                applying: false,
+                error: None,
+                pinned: false,
+            },
+            calls: Vec::new(),
+            applied: false,
+        }
+    }
+
+    #[test]
+    fn a_run_left_running_by_a_stopped_server_is_failed_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let runs = Runs::open(dir.path());
+        runs.start(stored("a", 1, RunState::Done)).unwrap();
+        runs.start(stored("b", 2, RunState::Running)).unwrap();
+        drop(runs);
+
+        let reopened = Runs::open(dir.path());
+        let recent = reopened.recent();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].state, RunState::Done);
+        assert_eq!(recent[1].state, RunState::Failed);
+        assert_eq!(recent[1].error.as_deref(), Some("the server restarted"));
+        assert!(!reopened.busy());
+    }
+
+    #[test]
+    fn only_one_run_goes_at_a_time_and_a_going_run_cannot_be_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let runs = Runs::open(dir.path());
+        runs.start(stored("a", 1, RunState::Running)).unwrap();
+        assert!(runs.start(stored("b", 2, RunState::Running)).is_err());
+        assert!(runs.remove("a").is_err());
+        runs.update("a", |s| s.run.state = RunState::Done);
+        runs.remove("a").unwrap();
+        assert!(runs.get("a").is_none());
+    }
+
+    #[test]
+    fn the_latest_runs_and_every_pinned_one_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let runs = Runs::open(dir.path());
+        runs.start(stored("old", 0, RunState::Done)).unwrap();
+        runs.update("old", |s| s.run.pinned = true);
+        for i in 1..=(KEPT as i64 + 5) {
+            runs.start(stored(&format!("r{i}"), i, RunState::Done))
+                .unwrap();
+        }
+        assert!(runs.get("old").is_some(), "a pinned run is never dropped");
+        assert!(
+            runs.get("r1").is_none(),
+            "the oldest unpinned runs are dropped"
+        );
+        assert!(runs.get(&format!("r{}", KEPT + 5)).is_some());
+        assert_eq!(runs.recent().len(), KEPT);
+        assert_eq!(runs.pinned()[0].id, "old");
+    }
+}

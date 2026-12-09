@@ -2,6 +2,7 @@
 //! (`title`, `tags`, `aliases`), headings, `#tags`, wikilinks and relative
 //! links. Rendering is the UI's job.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +41,8 @@ pub struct ParsedNote {
     pub links: Vec<RawLink>,
     /// Tables written in GFM form, outside code.
     pub tables: usize,
+    /// Scalar front matter values by lowercased key (`type`, `status`, ...), the first item of a list.
+    pub properties: BTreeMap<String, String>,
 }
 
 const CONTEXT_MAX: usize = 240;
@@ -142,7 +145,11 @@ fn front_matter(src: &str, note: &mut ParsedNote) -> (usize, usize) {
                 note.aliases
                     .extend(items.into_iter().filter(|a| !a.is_empty()));
             }
-            _ => {}
+            _ => {
+                if let Some(first) = items.into_iter().next().filter(|v| !v.is_empty()) {
+                    note.properties.insert(key.clone(), first);
+                }
+            }
         }
     }
     (offset, lines + 1)

@@ -15,8 +15,8 @@ struct Builtin;
 
 #[async_trait]
 impl AdapterFactory for Builtin {
-    async fn create(&self, _: &AdapterSettings, _: &AdapterContext) -> Arc<dyn KnowledgeAdapter> {
-        Arc::new(BuiltinAdapter::new())
+    async fn create(&self, _: &AdapterSettings, ctx: &AdapterContext) -> Arc<dyn KnowledgeAdapter> {
+        Arc::new(BuiltinAdapter::new(&ctx.data_dir))
     }
 
     fn store_id(&self, _: &AdapterSettings, _: &AdapterContext) -> String {

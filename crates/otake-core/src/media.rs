@@ -269,6 +269,101 @@ pub struct MediaProcessor {
     watched: Option<PathBuf>,
     /// The terms of the workspace.
     terms: Vec<Term>,
+    /// Told each stage of the job as it starts (see [`Stage`]).
+    stage_report: Option<Box<dyn Fn(Stage) + Send + Sync>>,
+}
+
+/// A step of a media job, as the job reports it while it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// The model looks at the pictures of a video.
+    Watching,
+    /// Audio is converted for the speech recognizer.
+    Cleaning,
+    /// Speech is turned into words.
+    Listening,
+    /// Voices are told apart.
+    Telling,
+    /// The words are checked against the terms and the picture.
+    Checking,
+    /// The model writes the description or summary.
+    Summary,
+    /// The model describes a picture.
+    Describing,
+    /// The text of a PDF is read.
+    Reading,
+}
+
+impl Stage {
+    /// What the person sees for this stage.
+    pub fn name(self) -> &'static str {
+        match self {
+            Stage::Watching => "Watching the video",
+            Stage::Cleaning => "Cleaning the audio",
+            Stage::Listening => "Listening",
+            Stage::Telling => "Telling the speakers apart",
+            Stage::Checking => "Checking the spelling",
+            Stage::Summary => "Writing the summary",
+            Stage::Describing => "Describing the picture",
+            Stage::Reading => "Reading the text",
+        }
+    }
+}
+
+/// The stages a media job of `kind` runs, in order, for these settings. Only
+/// the stages that will run are listed: no speakers without speaker
+/// telling, no spelling or summary without a chat model, no watching of a
+/// video the model does not look at.
+pub(crate) async fn planned_stages(
+    kind: Kind,
+    path: &Path,
+    llm: &LlmSettings,
+    stt: &SttSettings,
+) -> Vec<Stage> {
+    let chat = llm.usable();
+    let speech = stt.mode != SttMode::Chat;
+    let local_speakers = stt.mode == SttMode::Local && stt.speakers;
+    let mut stages = Vec::new();
+    match kind {
+        Kind::Image => stages.push(Stage::Describing),
+        Kind::Pdf => stages.push(Stage::Reading),
+        Kind::Audio if !speech => stages.push(Stage::Listening),
+        Kind::Audio => {
+            stages.extend([Stage::Cleaning, Stage::Listening]);
+            if local_speakers {
+                stages.push(Stage::Telling);
+            }
+            if chat {
+                stages.extend([Stage::Checking, Stage::Summary]);
+            }
+        }
+        Kind::Video => match llm.video_strategy {
+            VideoStrategy::VideoUrl => {
+                if chat {
+                    stages.push(Stage::Watching);
+                }
+            }
+            VideoStrategy::Frames => {
+                if chat {
+                    stages.push(Stage::Watching);
+                }
+                if speech && has_audio_stream(path).await {
+                    stages.push(Stage::Listening);
+                    if local_speakers {
+                        stages.push(Stage::Telling);
+                    }
+                    if chat {
+                        stages.push(Stage::Checking);
+                    }
+                }
+                if chat {
+                    stages.push(Stage::Summary);
+                }
+            }
+        },
+        _ => {}
+    }
+    stages
 }
 
 /// Audio ready to be sent: the bytes, their container, and how much of the
@@ -383,6 +478,22 @@ impl MediaProcessor {
             kept_in: None,
             watched: None,
             terms: Vec::new(),
+            stage_report: None,
+        }
+    }
+
+    /// Be told each stage as the job reaches it. Stages the job does not run are never reported.
+    pub fn reporting_stages(
+        mut self,
+        report: impl Fn(Stage) + Send + Sync + 'static,
+    ) -> MediaProcessor {
+        self.stage_report = Some(Box::new(report));
+        self
+    }
+
+    fn stage(&self, stage: Stage) {
+        if let Some(report) = &self.stage_report {
+            report(stage);
         }
     }
 
@@ -488,7 +599,10 @@ impl MediaProcessor {
             .unwrap_or_default();
         let mut described = match kind {
             Kind::Image => Described {
-                text: self.image(path, &name).await?,
+                text: {
+                    self.stage(Stage::Describing);
+                    self.image(path, &name).await?
+                },
                 model: self.llm.model.clone(),
                 speakers: Vec::new(),
                 names: BTreeMap::new(),
@@ -661,14 +775,19 @@ impl MediaProcessor {
     ) -> Result<Option<Spoken>> {
         match self.stt.mode {
             SttMode::Chat => Ok(None),
-            SttMode::Remote => Ok(Some(Spoken {
-                text: self.remote_transcript(path).await?,
-                model: self.stt.remote.model.clone(),
-                speakers: Vec::new(),
-                names: BTreeMap::new(),
-                note: String::new(),
-            })),
+            SttMode::Remote => {
+                self.stage(Stage::Cleaning);
+                self.stage(Stage::Listening);
+                Ok(Some(Spoken {
+                    text: self.remote_transcript(path).await?,
+                    model: self.stt.remote.model.clone(),
+                    speakers: Vec::new(),
+                    names: BTreeMap::new(),
+                    note: String::new(),
+                }))
+            }
             SttMode::Local => {
+                self.stage(Stage::Cleaning);
                 let model = &self.stt.local.model;
                 let mut model_label = format!("whisper {model}");
 
@@ -706,6 +825,7 @@ impl MediaProcessor {
                 let listening = |percent: u8| {
                     progress((from + u16::from(percent) * (upto - from) / 100) as u8);
                 };
+                self.stage(Stage::Listening);
                 let (transcript, noise) =
                     self.heard(path, &told, &listening).await?.without_noise();
                 let mut note = noise_note(noise);
@@ -718,6 +838,7 @@ impl MediaProcessor {
                         note,
                     }));
                 }
+                self.stage(Stage::Telling);
                 let telling = |percent: u8| progress(80 + percent / 5);
 
                 if let Some(named) = named {
@@ -793,6 +914,7 @@ impl MediaProcessor {
         let Some(chat) = self.chat.as_ref() else {
             return (spoken, Vec::new());
         };
+        self.stage(Stage::Checking);
         // A video's own screen spells its people and what they talk about.
         let shots = match &self.watched {
             Some(kept) => callvideo::kept(kept).await.unwrap_or_default(),
@@ -869,6 +991,7 @@ impl MediaProcessor {
     /// A summary and keywords of a transcript, when a chat model is there.
     async fn summary(&self, name: &str, spoken: &Spoken) -> Option<String> {
         let chat = self.chat.as_ref()?;
+        self.stage(Stage::Summary);
         let readable = diarize::render(&spoken.text, &spoken.speakers, &spoken.names);
         let (cut_note, excerpt) = summary_input(&readable);
         let prompt = format!(
@@ -917,6 +1040,7 @@ impl MediaProcessor {
 
     async fn audio_by_chat(&self, path: &Path, name: &str) -> Result<Described> {
         let chat = self.chat()?;
+        self.stage(Stage::Listening);
         let audio = self.prepare_audio(path, &["mp3", "wav"]).await?;
         let note = Self::truncation_note(audio.truncated_at);
         let prompt = format!(
@@ -974,6 +1098,7 @@ impl MediaProcessor {
 
     async fn video_whole(&self, path: &Path, name: &str) -> Result<String> {
         let chat = self.chat()?;
+        self.stage(Stage::Watching);
         let size = tokio::fs::metadata(path).await?.len();
         if size > self.max_bytes() {
             return Err(Error::invalid(format!(
@@ -1043,6 +1168,9 @@ impl MediaProcessor {
         progress: &(dyn Fn(u8) + Send + Sync),
     ) -> Result<Described> {
         need_ffmpeg("Processing a video")?;
+        if self.chat.is_some() {
+            self.stage(Stage::Watching);
+        }
         let duration = duration_secs(path).await?;
         let spoken = if has_audio_stream(path).await {
             self.spoken(path, Some(duration), progress).await?
@@ -1068,6 +1196,7 @@ impl MediaProcessor {
             });
         };
         let frames = self.frames(path, duration).await?;
+        self.stage(Stage::Summary);
         let intro = format!(
             "These are {} frames taken at regular intervals, in order, from a video (file name: {name}, duration {}).",
             frames.len(),
@@ -1247,5 +1376,65 @@ mod tests {
         assert_eq!(format_duration(3725.4), "1:02:05");
         let capped = cap_text("é".repeat(MAX_TEXT_CHARS));
         assert!(capped.len() <= MAX_TEXT_CHARS);
+    }
+
+    #[tokio::test]
+    async fn a_job_lists_only_the_stages_that_will_run() {
+        use crate::settings::{SttMode, SttSettings};
+        let chat = LlmSettings {
+            base_url: "http://127.0.0.1:9/v1".into(),
+            model: "vision".into(),
+            ..LlmSettings::default()
+        };
+        let no_chat = LlmSettings {
+            base_url: String::new(),
+            ..chat.clone()
+        };
+        let local = SttSettings {
+            mode: SttMode::Local,
+            speakers: true,
+            ..SttSettings::default()
+        };
+        let nowhere = Path::new("/nonexistent/recording.mp3");
+        assert_eq!(
+            planned_stages(Kind::Audio, nowhere, &chat, &local).await,
+            [
+                Stage::Cleaning,
+                Stage::Listening,
+                Stage::Telling,
+                Stage::Checking,
+                Stage::Summary
+            ]
+        );
+        // Without speakers and without a chat model: transcript only.
+        let plain = SttSettings {
+            speakers: false,
+            ..local.clone()
+        };
+        assert_eq!(
+            planned_stages(Kind::Audio, nowhere, &no_chat, &plain).await,
+            [Stage::Cleaning, Stage::Listening]
+        );
+        // Chat mode: the model listens itself.
+        let by_chat = SttSettings {
+            mode: SttMode::Chat,
+            ..local.clone()
+        };
+        assert_eq!(
+            planned_stages(Kind::Audio, nowhere, &chat, &by_chat).await,
+            [Stage::Listening]
+        );
+        assert_eq!(
+            planned_stages(Kind::Image, nowhere, &chat, &local).await,
+            [Stage::Describing]
+        );
+        assert_eq!(
+            planned_stages(Kind::Pdf, nowhere, &chat, &local).await,
+            [Stage::Reading]
+        );
+        // A video without audio that the model does not look at runs nothing.
+        assert!(planned_stages(Kind::Video, nowhere, &no_chat, &local)
+            .await
+            .is_empty());
     }
 }

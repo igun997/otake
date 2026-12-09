@@ -47,7 +47,7 @@ impl AdapterFactory for Adapters {
     ) -> Arc<dyn KnowledgeAdapter> {
         match settings.kind {
             AdapterKind::Uteke => otake_uteke::create(&settings.uteke, ctx).await,
-            AdapterKind::Builtin => Arc::new(BuiltinAdapter::new()),
+            AdapterKind::Builtin => Arc::new(BuiltinAdapter::new(&ctx.data_dir)),
         }
     }
 
@@ -217,6 +217,8 @@ pub struct AppState {
     pub uploads: crate::uploads::Uploads,
     /// The bucket sync of each open workspace (`storage.rs`).
     pub storage: crate::storage::Runtime,
+    /// The runs of each workspace's agent (`agent/`).
+    pub agents: crate::agent::Agents,
     host: Host,
 }
 
@@ -335,6 +337,7 @@ impl AppState {
             seen_origin: Mutex::new(None),
             uploads: crate::uploads::Uploads::default(),
             storage: crate::storage::Runtime::default(),
+            agents: crate::agent::Agents::default(),
             host: Host {
                 factory: Arc::new(Adapters),
                 defaults,

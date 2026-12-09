@@ -8,11 +8,13 @@
 
 pub mod adapter;
 pub mod app;
+pub mod briefing;
 pub mod callvideo;
 pub mod diagram;
 pub mod diarize;
 pub mod error;
 pub mod export;
+pub mod folder;
 pub mod history;
 pub mod index;
 pub mod kind;
