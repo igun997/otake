@@ -2,4 +2,5 @@
 
 pub mod ai;
 mod model;
+mod spelling;
 mod text;

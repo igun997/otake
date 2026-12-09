@@ -20,6 +20,7 @@ mod requirements;
 mod server;
 mod speech;
 mod storage;
+mod terms;
 
 use std::collections::HashMap;
 
@@ -292,7 +293,14 @@ impl SettingsDialog {
         });
         let media = cx.new(|_| media::MediaForm::new(draft.clone(), editable));
         let speech = cx.new(|cx| {
-            speech::SpeechForm::new(draft.clone(), requirements.clone(), editable, window, cx)
+            speech::SpeechForm::new(
+                draft.clone(),
+                requirements.clone(),
+                editable,
+                workspace.clone(),
+                window,
+                cx,
+            )
         });
         let chat = cx.new(|cx| {
             chat::ChatForm::new(draft.clone(), workspace, workspace_id, editable, window, cx)

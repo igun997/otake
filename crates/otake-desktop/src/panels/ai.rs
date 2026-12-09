@@ -18,6 +18,7 @@ use super::model::{
     active_line, format_processed, is_busy, minutes_label, mode_label, process_label, progress_for,
     share_of, speaker_label, split, stamp_label, status_label, status_tone, Generated, Line,
 };
+use super::spelling::Spelling;
 use super::text;
 use crate::api::{FileMeta, Kind, MediaState, MinutesState, Speaker};
 use crate::markdown::{self, Block};
@@ -40,8 +41,8 @@ struct Rename {
 }
 
 pub struct AiPanel {
-    workspace: Entity<Workspace>,
-    path: String,
+    pub(super) workspace: Entity<Workspace>,
+    pub(super) path: String,
     player: Option<Entity<Player>>,
     /// The file's meta as the server last sent it; `None` until it came.
     meta: Option<FileMeta>,
@@ -56,8 +57,10 @@ pub struct AiPanel {
     started: bool,
     processing: bool,
     minutes_busy: bool,
-    /// A name was saved in this session: the minutes need writing again.
-    renamed: bool,
+    /// A name or spelling was saved in this session: the minutes need writing again.
+    pub(super) changed: bool,
+    /// The suggestions to check, and the form for a word of the reviewer's own.
+    pub(super) spelling: Option<Spelling>,
     rename: Option<Rename>,
     transcript: ScrollHandle,
     /// The transcript paragraph marked as playing, and last kept in view.
@@ -89,7 +92,8 @@ impl AiPanel {
             started: false,
             processing: false,
             minutes_busy: false,
-            renamed: false,
+            changed: false,
+            spelling: None,
             rename: None,
             transcript: ScrollHandle::new(),
             marked: None,
@@ -135,7 +139,7 @@ impl AiPanel {
                         return;
                     }
                     match answer {
-                        Ok(meta) => this.apply(meta, cx),
+                        Ok(meta) => this.apply(meta, window, cx),
                         // The file is gone: its tab says so.
                         Err(err) if err.status == 404 => {}
                         Err(err) => ui::show_toast(window, cx, ToastKind::Error, err.message),
@@ -147,7 +151,7 @@ impl AiPanel {
     }
 
     /// Takes meta from the server: the generated text is cut and shown.
-    fn apply(&mut self, meta: FileMeta, cx: &mut Context<Self>) {
+    pub(super) fn apply(&mut self, meta: FileMeta, window: &mut Window, cx: &mut Context<Self>) {
         let labels: Vec<String> = meta
             .media
             .as_ref()
@@ -164,6 +168,11 @@ impl AiPanel {
         self.generated = split(text, &labels);
         self.head = markdown::parse(&self.generated.head).blocks;
         self.tail = markdown::parse(&self.generated.tail).blocks;
+        let suggestions = meta
+            .media
+            .as_ref()
+            .map_or(&[][..], |media| media.suggestions.as_slice());
+        self.sync_spelling(suggestions, window, cx);
         self.meta = Some(meta);
         cx.notify();
     }
@@ -328,8 +337,8 @@ impl AiPanel {
                 let _ = this.update_in(cx, |this, window, cx| {
                     match answer {
                         Ok(meta) => {
-                            this.apply(meta, cx);
-                            this.renamed = true;
+                            this.apply(meta, window, cx);
+                            this.changed = true;
                         }
                         Err(err) => ui::show_toast(window, cx, ToastKind::Error, err.message),
                     }
@@ -427,11 +436,14 @@ impl AiPanel {
         if let Some(error) = &media.error {
             body = body.child(ui::notice(error.clone(), Tone::Danger, None, cx).w_full());
         }
-        if matches!(meta.kind, Kind::Audio | Kind::Video) {
-            body = body.child(self.minutes_block(meta.minutes.as_ref(), palette, cx));
-        }
         if let Some(speakers) = media.speakers.as_deref().filter(|s| !s.is_empty()) {
             body = body.child(self.speakers_block(speakers, palette, cx));
+        }
+        if matches!(meta.kind, Kind::Audio | Kind::Video) && status == "done" {
+            body = body.children(self.spelling_block(palette, cx));
+        }
+        if matches!(meta.kind, Kind::Audio | Kind::Video) {
+            body = body.child(self.minutes_block(meta.minutes.as_ref(), palette, cx));
         }
         if media.text.is_some() {
             body = body.child(self.generated_block(palette));
@@ -501,8 +513,11 @@ impl AiPanel {
                             .on_click(again),
                     ),
             );
-            if self.renamed {
-                block = block.child(hint("Create again will use the new names.", palette));
+            if self.changed {
+                block = block.child(hint(
+                    "Create again will use the new names and spellings.",
+                    palette,
+                ));
             }
         } else {
             let label = if state == "failed" {
@@ -599,20 +614,9 @@ impl AiPanel {
                     ),
             );
         }
-        let mut block = section(palette)
+        section(palette)
             .child(heading("Speakers", palette))
-            .child(list);
-        if self.renamed && self.minutes_note() {
-            block = block.child(hint("Create again will use the new names.", palette));
-        }
-        block
-    }
-
-    fn minutes_note(&self) -> bool {
-        self.meta
-            .as_ref()
-            .and_then(|meta| meta.minutes.as_ref())
-            .is_some_and(|minutes| minutes.note.is_some())
+            .child(list)
     }
 
     /// The summary, then the transcript with its paragraphs, then the rest.
@@ -734,7 +738,7 @@ impl AiPanel {
 }
 
 /// The label over a block: 12 px, medium, muted.
-fn heading(text: &str, palette: &Palette) -> Div {
+pub(super) fn heading(text: &str, palette: &Palette) -> Div {
     div()
         .text_size(theme::TEXT_SMALL)
         .font_weight(FontWeight::MEDIUM)
@@ -744,7 +748,7 @@ fn heading(text: &str, palette: &Palette) -> Div {
 }
 
 /// A block of the panel: a hairline above, 8 px between its parts.
-fn section(palette: &Palette) -> Div {
+pub(super) fn section(palette: &Palette) -> Div {
     div()
         .flex()
         .flex_col()
@@ -808,7 +812,7 @@ fn progress_row(percent: u8, palette: &Palette) -> Div {
         .child(small(&format!("{percent}%"), palette))
 }
 
-fn small(text: &str, palette: &Palette) -> Div {
+pub(super) fn small(text: &str, palette: &Palette) -> Div {
     div()
         .flex_none()
         .text_size(theme::TEXT_SMALL)
@@ -816,7 +820,7 @@ fn small(text: &str, palette: &Palette) -> Div {
         .child(text.to_owned())
 }
 
-fn hint(text: &str, palette: &Palette) -> Div {
+pub(super) fn hint(text: &str, palette: &Palette) -> Div {
     div()
         .text_size(theme::TEXT_SMALL)
         .text_color(palette.text_muted)

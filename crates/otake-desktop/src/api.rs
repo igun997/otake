@@ -1693,12 +1693,17 @@ mod tests {
             "links": [{"target": "B", "display": null, "embed": false, "line": 3, "resolved": "B.md", "kind": "note"}],
             "backlinks": [],
             "media": {"mode": "advanced", "status": "done", "text": "x", "error": null, "model": "whisper",
-                      "processed_at": 7, "speakers": [{"id": "S1", "name": "", "seconds": 12}]},
+                      "processed_at": 7, "speakers": [{"id": "S1", "name": "", "seconds": 12}],
+                      "suggestions": [{"heard": "MUM", "meant": "MOM", "count": 4, "context": "…the MUM said…"}]},
             "minutes": {"status": "none", "step": "", "note": null, "error": null}
         }))
         .unwrap();
         assert_eq!(meta.kind, Kind::Audio);
         assert_eq!(meta.links[0].kind, Some(Kind::Note));
-        assert_eq!(meta.media.unwrap().speakers.unwrap()[0].seconds, 12);
+        let media = meta.media.unwrap();
+        assert_eq!(media.speakers.unwrap()[0].seconds, 12);
+        assert_eq!(media.suggestions[0].heard, "MUM");
+        assert_eq!(media.suggestions[0].meant, "MOM");
+        assert_eq!(media.suggestions[0].count, 4);
     }
 }

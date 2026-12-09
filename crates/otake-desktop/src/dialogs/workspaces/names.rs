@@ -137,6 +137,7 @@ mod tests {
             exists: true,
             last_opened: 0,
             remote: None,
+            access: None,
         }
     }
 

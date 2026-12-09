@@ -7,6 +7,7 @@ use gpui_kit::{div, px, App, Context, Entity, Subscription, Window};
 
 use super::draft::SettingsDraft;
 use super::requirements::Requirements;
+use super::terms::TermsEditor;
 use super::text_input;
 use crate::api::RequirementStatus;
 use crate::assets::IconName;
@@ -15,6 +16,7 @@ use crate::ui::{
     field_error, icon, notice, setting, setting_with, stack, Select, SelectOption, Switch,
     TextField, Tone,
 };
+use crate::workspace::Workspace;
 
 /// The modes: value, label and what the mode does.
 const MODES: [(&str, &str, &str); 3] = [
@@ -45,6 +47,7 @@ pub struct SpeechForm {
     base_url: Entity<InputState>,
     api_key: Entity<InputState>,
     model: Entity<InputState>,
+    terms: Entity<TermsEditor>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -53,6 +56,7 @@ impl SpeechForm {
         draft: Entity<SettingsDraft>,
         requirements: Entity<Requirements>,
         editable: bool,
+        workspace: Entity<Workspace>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> SpeechForm {
@@ -109,6 +113,7 @@ impl SpeechForm {
             window,
             cx,
         );
+        let terms = cx.new(|cx| TermsEditor::new(workspace, window, cx));
         let observing = cx.observe(&requirements, |_, _, cx| cx.notify());
         SpeechForm {
             draft,
@@ -118,6 +123,7 @@ impl SpeechForm {
             base_url,
             api_key,
             model,
+            terms,
             _subscriptions: vec![language_sub, url_sub, key_sub, model_sub, observing],
         }
     }
@@ -339,7 +345,7 @@ impl Render for SpeechForm {
                 ));
             }
         }
-        stack
+        stack.child(self.terms.clone())
     }
 }
 

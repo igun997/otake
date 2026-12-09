@@ -348,6 +348,7 @@ mod tests {
                 connection: "c".into(),
                 name: name.into(),
             }),
+            access: None,
         }
     }
 
