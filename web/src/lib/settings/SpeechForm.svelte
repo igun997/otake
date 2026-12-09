@@ -2,6 +2,7 @@
   import { TriangleAlert } from '@lucide/svelte';
   import { type EndpointField, type SttMode } from '../api';
   import { requirements } from '../stores/requirements.svelte';
+  import TermsEditor from './TermsEditor.svelte';
   import type { SettingsDraft } from './draft.svelte';
 
   let { draft }: { draft: SettingsDraft } = $props();
@@ -181,4 +182,6 @@
       The audio goes to the chat model set under Chat model. Its audio input must be supported by that model.
     </p>
   {/if}
+
+  <TermsEditor />
 </div>

@@ -155,7 +155,26 @@ export type MediaState = {
   model: string | null;
   processed_at: number | null;
   speakers: Speaker[] | null;
+  /** Spellings the model is not sure of, for a person to check. Empty when there are none. */
+  suggestions: Suggestion[];
 };
+/** A word the speech recognition may have misspelled, with the spelling the model proposes. */
+export type Suggestion = {
+  /** The word as it stands in the transcript. */
+  heard: string;
+  /** The spelling the model proposes. */
+  meant: string;
+  /** How often `heard` is in the transcript. */
+  count: number;
+  /** One passage it is in, cut to about 150 characters. */
+  context: string;
+};
+/** A spelling replaced through the whole transcript. */
+export type Correction = { heard: string; meant: string };
+/** The body of POST /spelling. */
+export type SpellingChanges = { replace: Correction[]; dismiss: string[]; remember: boolean };
+/** A term of the workspace: its spelling, and the ways it was misheard. */
+export type Term = { term: string; heard: string[] };
 export type Speaker = { id: string; name: string; seconds: number };
 
 export type MinutesState = {
@@ -387,6 +406,10 @@ export const api = {
   // Settings
   settings: () => request<Settings>(wsUrl('/settings')),
   saveSettings: (settings: Settings) => request<Settings>(wsUrl('/settings'), { method: 'PUT', json: settings }),
+  getTerms: () => request<{ terms: Term[] }>(wsUrl('/terms')),
+  setTerms: (terms: Term[]) => request<{ terms: Term[] }>(wsUrl('/terms'), { method: 'PUT', json: { terms } }),
+  correctSpelling: (path: string, review: SpellingChanges) =>
+    request<FileMeta>(wsUrl(`/spelling${qs({ path })}`), { json: review }),
   testLlm: (body?: { base_url?: string; api_key?: string; model?: string }) =>
     request<LlmTest>(wsUrl('/llm/test'), { json: body ?? {} }),
 

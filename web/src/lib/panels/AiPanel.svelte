@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, ApiError, type Kind, type MediaState, type MinutesState, type Speaker } from '../api';
+  import SpellingReview from './SpellingReview.svelte';
   import { openPath } from '../actions';
   import { mountDiagrams } from '../diagram/mount';
   import { renderNote } from '../markdown/render';
@@ -238,30 +239,6 @@
       <p class="notice notice-error" role="alert">{media.error}</p>
     {/if}
 
-    {#if hasMinutes}
-      <div class="block" aria-labelledby="minutes-heading">
-        <h2 id="minutes-heading">Meeting minutes</h2>
-        {#if minutesState === 'failed' && !minutesRunning}
-          <p class="notice notice-error" role="alert">{minutes?.error ?? 'The minutes could not be created.'}</p>
-        {/if}
-        {#if minutesRunning}
-          <button class="btn" disabled aria-busy="true">
-            <span class="spinner"></span>
-            {minutesLabel}
-          </button>
-        {:else if minutesState === 'done' && minutesNote}
-          <div class="actions">
-            <button class="btn btn-primary" onclick={() => openMinutes(minutesNote)}>Open minutes</button>
-            {#if session.canWrite}<button class="btn" onclick={createMinutes}>Create again</button>{/if}
-          </div>
-        {:else if session.canWrite}
-          <button class="btn btn-primary" onclick={createMinutes}>
-            {minutesState === 'failed' ? 'Try again' : 'Create meeting minutes'}
-          </button>
-        {/if}
-      </div>
-    {/if}
-
     {#if speakers.length > 0}
       <div class="block" aria-labelledby="speakers-heading">
         <h2 id="speakers-heading">Speakers</h2>
@@ -297,6 +274,34 @@
         </ul>
         {#if renamed && minutesNote}
           <p class="hint">Create again will use the new names.</p>
+        {/if}
+      </div>
+    {/if}
+
+    {#if media.status === 'done'}
+      <SpellingReview path={path} suggestions={media.suggestions} minutesNote={minutesNote} />
+    {/if}
+
+    {#if hasMinutes}
+      <div class="block" aria-labelledby="minutes-heading">
+        <h2 id="minutes-heading">Meeting minutes</h2>
+        {#if minutesState === 'failed' && !minutesRunning}
+          <p class="notice notice-error" role="alert">{minutes?.error ?? 'The minutes could not be created.'}</p>
+        {/if}
+        {#if minutesRunning}
+          <button class="btn" disabled aria-busy="true">
+            <span class="spinner"></span>
+            {minutesLabel}
+          </button>
+        {:else if minutesState === 'done' && minutesNote}
+          <div class="actions">
+            <button class="btn btn-primary" onclick={() => openMinutes(minutesNote)}>Open minutes</button>
+            {#if session.canWrite}<button class="btn" onclick={createMinutes}>Create again</button>{/if}
+          </div>
+        {:else if session.canWrite}
+          <button class="btn btn-primary" onclick={createMinutes}>
+            {minutesState === 'failed' ? 'Try again' : 'Create meeting minutes'}
+          </button>
         {/if}
       </div>
     {/if}
