@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/otake-core", "crates/otake-uteke", "crates/otake", "crates/otake-desktop"]
 
 [workspace.package]
-version = "0.5.3"
+version = "0.5.4"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/igun997/otake"
