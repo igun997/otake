@@ -155,7 +155,15 @@
     width: min(640px, 100%);
     min-height: 100%;
     margin: 0 auto;
-    padding: 80px 24px 40px;
+    padding: 80px max(24px, env(safe-area-inset-right)) 40px max(24px, env(safe-area-inset-left));
+  }
+
+  /* A phone has no room for the 80 px above the heading, and its edges need the safe area. */
+  @media (max-width: 767px) {
+    .column {
+      padding: max(40px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+        max(24px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+    }
   }
 
   .head {
@@ -183,6 +191,7 @@
 
   .foot {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
@@ -192,6 +201,7 @@
 
   .nav {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
   }
 </style>

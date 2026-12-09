@@ -80,8 +80,11 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
+    /* With a long message in a short window, the top stays reachable: "safe" falls back to the start. */
+    justify-content: safe center;
     gap: 10px;
-    padding: 24px;
+    padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right))
+      max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
     text-align: center;
   }
 
@@ -106,6 +109,8 @@
 
   .splash-actions {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
     gap: 8px;
     margin-top: 12px;
   }
@@ -113,5 +118,12 @@
   .splash .btn {
     height: 36px;
     padding: 0 14px;
+  }
+
+  /* A touch screen: the buttons are as tall as a fingertip needs. */
+  @media (pointer: coarse) {
+    .splash .btn {
+      height: var(--target-size);
+    }
   }
 </style>
