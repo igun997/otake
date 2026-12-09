@@ -186,7 +186,7 @@
 
 <style>
   .tags {
-    max-height: 40vh;
+    max-height: 40dvh;
     overflow: auto;
     margin: 0 -8px;
     padding: 0 8px;
@@ -315,5 +315,21 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* A touch screen: a tag row, its disclosure and a note link are a finger high. */
+  @media (pointer: coarse) {
+    .tag-row {
+      min-height: var(--target-size);
+    }
+
+    .chev-btn {
+      width: var(--target-size);
+      height: var(--target-size);
+    }
+
+    .note-link {
+      min-height: var(--target-size);
+    }
   }
 </style>

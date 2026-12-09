@@ -158,7 +158,7 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    height: min(72vh, 720px);
+    height: min(72dvh, 720px);
     min-height: 0;
     background: var(--bg);
   }
@@ -214,5 +214,20 @@
   .stage :global(svg) {
     display: block;
     max-width: none;
+  }
+
+  /* A phone: the diagram takes the rest of the window. A touch screen: the zoom buttons are 44 px
+     targets, so they keep 8 px apart. */
+  @media (max-width: 767px) {
+    .diagram-dialog {
+      flex: 1 1 auto;
+      height: auto;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .controls {
+      gap: 8px;
+    }
   }
 </style>

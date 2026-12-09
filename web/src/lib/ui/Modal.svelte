@@ -15,12 +15,19 @@
   }: {
     open?: boolean;
     title: string;
-    /** sm 400px (prompts), md 520px (forms), lg 760px (diagram), search 620px, settings 1150 by 715px. */
+    /**
+     * sm 400px (prompts), md 520px (forms and lists), lg 760px (diagram), search 620px at the top,
+     * settings 1150 by 715px. On a phone md, lg and settings fill the window; search takes its full width.
+     */
     width?: 'sm' | 'md' | 'lg' | 'search' | 'settings';
     align?: 'center' | 'top';
     /** No header: the content draws its own layout. The title is still read by screen readers. */
     bare?: boolean;
-    /** Shows the close button. Bare dialogs place it in their top right corner. */
+    /**
+     * Shows the close button. Bare dialogs place it in their top right corner. A bare dialog with
+     * closable false shows it anyway where there is a finger instead of a mouse: a touch screen has
+     * no Escape key to leave by.
+     */
     closable?: boolean;
     onclose?: () => void;
     children: Snippet;
@@ -65,6 +72,7 @@
   bind:this={dialog}
   class="modal modal-{width} modal-{align}"
   class:modal-bare={bare}
+  class:modal-fill={width === 'md' || width === 'lg' || width === 'settings'}
   aria-labelledby={titleId}
   onclose={handleClose}
   onclick={handleBackdrop}
@@ -86,8 +94,13 @@
       <div class="modal-body">
         {@render children()}
       </div>
-      {#if bare && closable}
-        <button class="icon-btn modal-close" aria-label="Close" onclick={() => dialog?.close()}>
+      {#if bare}
+        <button
+          class="icon-btn modal-close"
+          class:modal-close-touch={!closable}
+          aria-label="Close"
+          onclick={() => dialog?.close()}
+        >
           <X size={16} aria-hidden="true" />
         </button>
       {/if}
@@ -99,39 +112,34 @@
   .modal {
     width: 100%;
     max-width: none;
+    /* Dialogs use the dynamic viewport: a phone's address bar comes and goes. */
+    max-height: calc(100dvh - 48px);
     padding: 0;
   }
 
   .modal-sm {
-    width: min(400px, calc(100vw - 32px));
+    width: min(400px, calc(100dvw - 32px));
   }
 
   .modal-md {
-    width: min(520px, calc(100vw - 32px));
+    width: min(520px, calc(100dvw - 32px));
   }
 
   .modal-lg {
-    width: min(760px, calc(100vw - 32px));
+    width: min(760px, calc(100dvw - 32px));
   }
 
   .modal-search {
-    width: min(620px, calc(100vw - 32px));
+    width: min(620px, calc(100dvw - 32px));
   }
 
   .modal-settings {
-    width: min(1150px, calc(100vw - 96px));
-    height: min(715px, calc(100vh - 96px));
-  }
-
-  @media (max-width: 720px) {
-    .modal-settings {
-      width: calc(100vw - 24px);
-      height: calc(100vh - 24px);
-    }
+    width: min(1150px, calc(100dvw - 96px));
+    height: min(715px, calc(100dvh - 96px));
   }
 
   .modal-top {
-    margin-block: 12vh auto;
+    margin-block: 12dvh auto;
   }
 
   .modal-inner {
@@ -178,5 +186,55 @@
     z-index: 1;
     background: var(--bg-elev);
     box-shadow: var(--shadow);
+  }
+
+  /* Hidden with a mouse, where the Escape key is the way out. */
+  .modal-close-touch {
+    display: none;
+  }
+
+  /* A phone's window, or a short landscape one. Large dialogs fill it; the page under them is not
+     shown. The edges stay clear of the notch and the home bar, so the padding is the safe area. */
+  @media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
+    .modal-fill {
+      inset: 0;
+      width: 100dvw;
+      height: 100dvh;
+      max-width: none;
+      max-height: none;
+      margin: 0;
+      border-radius: 0;
+      padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+        env(safe-area-inset-left);
+    }
+
+    /* The search kinds sit at the top edge of the window, the full width of it. */
+    .modal-search {
+      width: 100dvw;
+      max-width: none;
+      max-height: 100dvh;
+      margin: 0;
+      padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+      border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+    }
+
+    .modal-top {
+      margin-block: 0 auto;
+    }
+
+    /* The query stays put; the results under it scroll. */
+    .modal-search.modal-bare .modal-body {
+      overflow: hidden;
+    }
+
+    .modal-close-touch {
+      display: inline-flex;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .modal-close-touch {
+      display: inline-flex;
+    }
   }
 </style>

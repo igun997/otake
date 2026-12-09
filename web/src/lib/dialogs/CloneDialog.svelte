@@ -180,4 +180,11 @@
     flex: 1;
     min-width: 0;
   }
+
+  /* A touch screen: a remote is a finger high. */
+  @media (pointer: coarse) {
+    .remote {
+      height: var(--target-size);
+    }
+  }
 </style>

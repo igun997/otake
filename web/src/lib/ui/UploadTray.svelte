@@ -4,10 +4,27 @@
   import { formatBytes } from '../util';
 
   const anyDone = $derived(uploads.items.some((item) => item.state === 'done'));
+
+  // The toasts stand over the tray on a phone: the tray tells them how tall it is.
+  let tray = $state<HTMLElement>();
+  $effect(() => {
+    const el = tray;
+    if (!el) return;
+    const report = (): void => {
+      document.documentElement.style.setProperty('--upload-tray-h', `${el.offsetHeight + 8}px`);
+    };
+    report();
+    const observer = new ResizeObserver(report);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      document.documentElement.style.removeProperty('--upload-tray-h');
+    };
+  });
 </script>
 
 {#if uploads.items.length > 0}
-  <section class="tray" aria-label="Uploads">
+  <section class="tray" aria-label="Uploads" bind:this={tray}>
     <header class="head">
       <span class="title">Uploads</span>
       {#if anyDone}
@@ -175,5 +192,23 @@
     border-radius: 2px;
     background: var(--accent);
     transition: inline-size 0.3s;
+  }
+
+  /* A phone: the tray spans the window's width above the bottom edge, clear of the home bar. */
+  @media (max-width: 767px) {
+    .tray {
+      right: 8px;
+      bottom: calc(8px + env(safe-area-inset-bottom));
+      left: 8px;
+      width: auto;
+      max-height: min(45dvh, 360px);
+    }
+  }
+
+  /* A finger needs 44 px buttons; the icon buttons already are. */
+  @media (pointer: coarse) {
+    .tray .btn-sm {
+      height: var(--target-size);
+    }
   }
 </style>

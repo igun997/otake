@@ -109,6 +109,9 @@
     inset: auto;
     margin: 0;
     min-width: 220px;
+    max-width: calc(100dvw - 16px);
+    max-height: calc(100dvh - 16px);
+    overflow-y: auto;
     padding: 4px;
     border: 0;
     border-radius: var(--radius-lg);
@@ -156,5 +159,12 @@
     height: 1px;
     margin: 4px 0;
     background: var(--border);
+  }
+
+  /* A touch screen: each row is a finger's height. A mouse keeps the 28 px row. */
+  @media (pointer: coarse) {
+    .menu-item {
+      height: var(--target-size);
+    }
   }
 </style>

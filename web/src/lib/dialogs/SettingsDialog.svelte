@@ -333,8 +333,42 @@
 </Modal>
 
 <style>
+  /* A touch screen: the small buttons of the sections (copy, send again, sign out) are 44 px high. */
+  @media (pointer: coarse) {
+    .content :global(.btn-sm) {
+      height: var(--target-size);
+    }
+  }
+
+  @media (pointer: coarse) {
+    .nav-item {
+      height: var(--target-size);
+    }
+  }
+
+  /* A phone-width dialog: the gutters narrow, the save bar wraps and the loading state takes less room. */
+  @container (max-width: 719px) {
+    .settings {
+      --pad-x: 20px;
+    }
+
+    .pane {
+      padding: 20px var(--pad-x) 24px;
+    }
+
+    .savebar {
+      flex-wrap: wrap;
+    }
+  }
+
   .state {
     padding: 36px 40px;
+  }
+
+  @media (max-width: 767px) {
+    .state {
+      padding: 24px 20px;
+    }
   }
 
   .frame {

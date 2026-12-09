@@ -186,7 +186,7 @@
     display: flex;
     flex-direction: column;
     gap: 1px;
-    max-height: min(52vh, 420px);
+    max-height: min(52dvh, 420px);
     margin: 0;
     padding: 4px;
     list-style: none;
@@ -241,5 +241,21 @@
     font-size: 12px;
     color: var(--text-muted);
     white-space: nowrap;
+  }
+
+  /* A touch screen: the close button of the palette sits over the query's row, so the query stops short
+     of it; rows are a finger high; and the keys it names are not pressed there. */
+  @media (pointer: coarse) {
+    .head {
+      padding-right: 56px;
+    }
+
+    .option {
+      min-height: var(--target-size);
+    }
+
+    .hints {
+      display: none;
+    }
   }
 </style>
