@@ -128,9 +128,12 @@ fn paint_nodes(scene: &Scene, palette: &Palette, window: &mut Window, cx: &mut A
             point(centre.x - px(r as f32), centre.y - px(r as f32)),
             size(px((2.0 * r) as f32), px((2.0 * r) as f32)),
         );
-        // A note that exists is filled; a link to a missing one is a dashed ring.
+        // A note is filled in accent, an attachment in content-tertiary and a memory in warn; a
+        // link to a missing note is a hollow ring.
         if node.exists {
-            let fill = if node.note {
+            let fill = if node.memory {
+                palette.graph_memory
+            } else if node.note {
                 palette.graph_note
             } else {
                 palette.graph_attach

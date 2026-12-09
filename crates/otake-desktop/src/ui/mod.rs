@@ -9,6 +9,7 @@
 //! (modals, prompts, toasts) are shown from a window handle and live in the
 //! window's overlay layer, which [`init`] registers.
 
+pub mod agent;
 mod button;
 mod control;
 mod feedback;
@@ -173,5 +174,5 @@ pub(crate) fn focus_halo(radius: Pixels, palette: &crate::theme::Palette) -> Div
         .bottom(px(-3.))
         .rounded(radius + px(2.))
         .border_2()
-        .border_color(palette.accent.opacity(0.35))
+        .border_color(palette.text)
 }

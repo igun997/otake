@@ -224,6 +224,12 @@ pub struct MediaQueue {
     pub processing: Option<String>,
     pub progress: Option<u8>,
     pub failed: u64,
+    /// The stages of the job on `processing`, in order; empty when nothing is processing.
+    #[serde(default)]
+    pub stages: Vec<String>,
+    /// The index of the running stage in `stages`.
+    #[serde(default)]
+    pub stage: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -388,7 +394,8 @@ pub struct Edited {
 }
 
 /// A saved state of a file. `time` is Unix milliseconds; `text` says whether
-/// its content is kept, so that it can be opened and restored.
+/// its content is kept, so that it can be opened and restored. The lists of
+/// recent changes (home, a folder) also say which file a change is about.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Revision {
     pub id: String,
@@ -397,6 +404,9 @@ pub struct Revision {
     pub action: String,
     pub by: Option<Actor>,
     pub text: bool,
+    /// The file the change is about, in the lists of recent changes.
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 /// A revision with its content, when the content is kept.
@@ -514,6 +524,178 @@ pub struct GraphEdge {
 pub struct Graph {
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<GraphEdge>,
+    /// The agent's memories: each is drawn as a node linked to its sources.
+    #[serde(default)]
+    pub memories: Vec<GraphMemory>,
+}
+
+/// A memory of the agent, as the graph draws it: its fact and the paths it rests on.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct GraphMemory {
+    pub id: String,
+    pub fact: String,
+    pub sources: Vec<String>,
+    /// The ids of other memories this one is linked to.
+    #[serde(default)]
+    pub related: Vec<String>,
+}
+
+// ----- the agent, the briefing and a folder's page -----------------------------
+
+/// One part of what the agent hands back. The same parts everywhere: text, figures, bars,
+/// a table and the files an answer rests on.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Block {
+    Text {
+        text: String,
+    },
+    Stats {
+        items: Vec<StatItem>,
+    },
+    Bars {
+        title: String,
+        rows: Vec<BarRow>,
+    },
+    Table {
+        title: String,
+        columns: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
+    Sources {
+        items: Vec<SourceItem>,
+    },
+    /// A block of a kind this build does not know: it is left out.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct StatItem {
+    pub label: String,
+    pub value: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct BarRow {
+    pub label: String,
+    pub value: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SourceItem {
+    pub title: String,
+    pub path: String,
+}
+
+/// One change the agent proposes. Nothing happens before a person applies the plan.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PlanItem {
+    /// One word shown in bold: "Move", "Remove", "Rename", "Write", "Transcribe", "Minutes".
+    pub verb: String,
+    /// The path or thing it acts on.
+    pub what: String,
+    /// Where it goes, for a move or a rename.
+    #[serde(default)]
+    pub to: Option<String>,
+    /// One short line on why.
+    pub why: String,
+    /// `proposed`, `done`, `skipped` or `failed`.
+    pub state: String,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// A run of the agent: one request and what came of it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Run {
+    pub id: String,
+    /// What the person wrote.
+    pub ask: String,
+    /// "" for the whole workspace, else a folder path.
+    #[serde(default)]
+    pub scope: String,
+    pub by: Option<Actor>,
+    /// Unix milliseconds.
+    pub started: i64,
+    /// `running`, `done` or `failed`.
+    pub state: String,
+    /// What the agent says it is doing, in order; grows while it runs.
+    #[serde(default)]
+    pub steps: Vec<String>,
+    /// "" until the run is done.
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub blocks: Vec<Block>,
+    #[serde(default)]
+    pub plan: Vec<PlanItem>,
+    #[serde(default)]
+    pub applying: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+/// What `GET /agent` answers: the latest runs and whether the agent can answer at all.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AgentState {
+    /// The latest 50 runs, oldest first.
+    pub runs: Vec<Run>,
+    pub busy: bool,
+    /// False when no chat model is configured.
+    pub ready: bool,
+    pub suggestions: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Figure {
+    pub label: String,
+    pub value: u64,
+}
+
+/// What waits for a person, and the action it takes: `review` or `transcribe`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Waiting {
+    pub title: String,
+    pub path: String,
+    pub act: String,
+}
+
+/// What `GET /briefing` answers: the home screen of a workspace.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Briefing {
+    /// Exactly three: action items, spellings to check, not transcribed.
+    pub figures: Vec<Figure>,
+    pub waiting: Vec<Waiting>,
+    pub since: Vec<Revision>,
+    /// False when `since` is the latest changes rather than the last 24 hours.
+    pub recent: bool,
+    pub views: Vec<Run>,
+}
+
+/// What `GET /folder` answers: a folder's page.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FolderPage {
+    pub path: String,
+    pub name: String,
+    /// The folder's own note, when it has one.
+    pub note: Option<String>,
+    pub summary: String,
+    pub status: Option<String>,
+    pub counts: FolderCounts,
+    pub recent: Vec<Revision>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct FolderCounts {
+    pub notes: u64,
+    pub recordings: u64,
+    pub minutes: u64,
+    pub files: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -742,6 +924,8 @@ pub enum Live {
     Status,
     /// The state of the link to a server changed.
     Remote,
+    /// A run of the agent changed: a step, its end, a plan item applied, pinned or deleted.
+    Agent { run: String },
     /// The stream was lost and is back: anything may have changed meanwhile.
     Reconnected,
 }
@@ -759,6 +943,9 @@ impl Live {
             "tree" => Live::Tree,
             "status" => Live::Status,
             "remote" => Live::Remote,
+            "agent" => Live::Agent {
+                run: field("run")?.as_str()?.to_owned(),
+            },
             "meta" => Live::Meta {
                 path: field("path")?.as_str()?.to_owned(),
             },
@@ -1562,6 +1749,45 @@ impl Api {
 
     pub fn graph(&self, ws: &str) -> Call<Graph> {
         self.get(Self::of(ws, "/graph"))
+    }
+
+    /// The page of a folder: its note, its counts and what changed in it lately.
+    pub fn folder(&self, ws: &str, path: &str) -> Call<FolderPage> {
+        self.get_with(Self::of(ws, "/folder"), Self::at(path))
+    }
+
+    /// The home screen of a workspace.
+    pub fn briefing(&self, ws: &str) -> Call<Briefing> {
+        self.get(Self::of(ws, "/briefing"))
+    }
+
+    // ----- the agent ----------------------------------------------------------
+
+    pub fn agent(&self, ws: &str) -> Call<AgentState> {
+        self.get(Self::of(ws, "/agent"))
+    }
+
+    /// Asks the agent. `scope` is "" for the whole workspace, else a folder path.
+    pub fn start_run(&self, ws: &str, ask: &str, scope: &str) -> Call<Run> {
+        self.post(
+            Self::of(ws, "/agent/runs"),
+            json!({"ask": ask, "scope": scope}),
+        )
+    }
+
+    /// Applies the plan items at `items` (their indexes); the others are skipped.
+    pub fn apply_run(&self, ws: &str, run: &str, items: &[usize]) -> Call<Run> {
+        self.post(
+            Self::of(ws, &format!("/agent/runs/{run}/apply")),
+            json!({"items": items}),
+        )
+    }
+
+    pub fn pin_run(&self, ws: &str, run: &str, pinned: bool) -> Call<Run> {
+        self.put(
+            Self::of(ws, &format!("/agent/runs/{run}/pin")),
+            json!({"pinned": pinned}),
+        )
     }
 
     // ----- changes ------------------------------------------------------------

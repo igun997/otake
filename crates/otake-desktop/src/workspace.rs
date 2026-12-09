@@ -17,6 +17,11 @@ use crate::prefs::SavedTab;
 /// The key of the graph's tab. No file has this path.
 pub const GRAPH_KEY: &str = "\u{0}graph";
 
+/// The key of the home tab. No file and no folder has this path.
+pub const HOME_KEY: &str = "\u{0}home";
+/// The prefix of a folder page's key, before the folder's path.
+pub const FOLDER_KEY: &str = "\u{0}folder:";
+
 /// A row of the file tree to show and, with `rename`, to rename in place.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreeRequest {
@@ -27,23 +32,51 @@ pub struct TreeRequest {
 /// What a tab shows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
-    File { path: String, kind: Kind },
+    File {
+        path: String,
+        kind: Kind,
+    },
     Graph,
+    Home,
+    /// A folder's page. `key` is what tells the tab apart, see [`Target::folder`].
+    Folder {
+        path: String,
+        key: String,
+    },
 }
 
 impl Target {
-    /// What tells this tab from the others: the path, or [`GRAPH_KEY`].
+    /// A folder's page. Its key has a prefix no file path has.
+    pub fn folder(path: &str) -> Target {
+        Target::Folder {
+            path: path.to_owned(),
+            key: format!("{FOLDER_KEY}{path}"),
+        }
+    }
+
+    /// What tells this tab from the others: the path, or the key of a view that is not a file.
     pub fn key(&self) -> &str {
         match self {
             Target::File { path, .. } => path,
             Target::Graph => GRAPH_KEY,
+            Target::Home => HOME_KEY,
+            Target::Folder { key, .. } => key,
         }
     }
 
+    /// The path of the file this tab shows. A folder's page is not a file.
     pub fn path(&self) -> Option<&str> {
         match self {
             Target::File { path, .. } => Some(path),
-            Target::Graph => None,
+            Target::Graph | Target::Home | Target::Folder { .. } => None,
+        }
+    }
+
+    /// The path of the folder this tab shows.
+    pub fn folder_path(&self) -> Option<&str> {
+        match self {
+            Target::Folder { path, .. } => Some(path),
+            _ => None,
         }
     }
 
@@ -53,6 +86,8 @@ impl Target {
                 .to_owned()
                 .into(),
             Target::Graph => "Graph view".into(),
+            Target::Home => "Home".into(),
+            Target::Folder { path, .. } => paths::basename(path).to_owned().into(),
         }
     }
 }
@@ -102,6 +137,10 @@ pub enum Changed {
     /// user.
     Failed {
         message: SharedString,
+    },
+    /// The agent of the workspace changed a run: a step, its end, a plan applied, a pin.
+    Agent {
+        run: String,
     },
 }
 
@@ -201,6 +240,7 @@ impl Workspace {
                 cx.emit(Changed::File { path, mtime });
             }
             Live::Meta { path } => cx.emit(Changed::Meta { path }),
+            Live::Agent { run } => cx.emit(Changed::Agent { run }),
             Live::Reconnected => {
                 self.load_tree(cx);
                 self.load_status(cx);
@@ -355,6 +395,15 @@ impl Workspace {
         self.open(Target::Graph, cx);
     }
 
+    pub fn open_home(&mut self, cx: &mut Context<Self>) {
+        self.open(Target::Home, cx);
+    }
+
+    /// Opens a folder's page in a tab, or goes to its tab.
+    pub fn open_folder(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.open(Target::folder(path), cx);
+    }
+
     pub fn open(&mut self, target: Target, cx: &mut Context<Self>) {
         let key = target.key().to_owned();
         if !self.tabs.iter().any(|tab| tab.key() == key) {
@@ -405,12 +454,19 @@ impl Workspace {
     /// open folders follow it. The file list follows by itself.
     pub fn moved(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
         for tab in &mut self.tabs {
-            if let Target::File { path, .. } = tab {
-                *path = paths::remap(path, from, to);
+            match tab {
+                Target::File { path, .. } => *path = paths::remap(path, from, to),
+                Target::Folder { path, key } => {
+                    *path = paths::remap(path, from, to);
+                    *key = format!("{FOLDER_KEY}{path}");
+                }
+                Target::Graph | Target::Home => {}
             }
         }
         if let Some(active) = &mut self.active {
-            if active != GRAPH_KEY {
+            if let Some(folder) = active.strip_prefix(FOLDER_KEY) {
+                *active = format!("{FOLDER_KEY}{}", paths::remap(folder, from, to));
+            } else if active != GRAPH_KEY && active != HOME_KEY {
                 *active = paths::remap(active, from, to);
             }
         }
@@ -483,6 +539,13 @@ impl Workspace {
             for tab in saved {
                 let target = if tab.graph {
                     Target::Graph
+                } else if tab.home {
+                    Target::Home
+                } else if tab.folder {
+                    match self.kind_of(&tab.path) {
+                        Some(Kind::Folder) => Target::folder(&tab.path),
+                        _ => continue,
+                    }
                 } else {
                     match self.kind_of(&tab.path) {
                         Some(kind) if kind != Kind::Folder => Target::File {
@@ -505,9 +568,14 @@ impl Workspace {
         let gone: Vec<String> = self
             .tabs
             .iter()
-            .filter_map(Target::path)
-            .filter(|path| self.entry(path).is_none() && !self.docs.dirty(path, cx))
-            .map(str::to_owned)
+            .filter(|tab| match tab {
+                Target::File { path, .. } => {
+                    self.entry(path).is_none() && !self.docs.dirty(path, cx)
+                }
+                Target::Folder { path, .. } => self.kind_of(path) != Some(Kind::Folder),
+                Target::Graph | Target::Home => false,
+            })
+            .map(|tab| tab.key().to_owned())
             .collect();
         for key in gone {
             self.close(&key, cx);
@@ -520,8 +588,14 @@ impl Workspace {
             .tabs
             .iter()
             .map(|tab| SavedTab {
-                path: tab.path().unwrap_or_default().to_owned(),
+                path: tab
+                    .path()
+                    .or(tab.folder_path())
+                    .unwrap_or_default()
+                    .to_owned(),
                 graph: matches!(tab, Target::Graph),
+                home: matches!(tab, Target::Home),
+                folder: tab.folder_path().is_some(),
             })
             .collect();
         let mut expanded: Vec<String> = self.expanded.iter().cloned().collect();

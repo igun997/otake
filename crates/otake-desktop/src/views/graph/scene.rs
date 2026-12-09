@@ -3,14 +3,14 @@
 //! and geometry; the canvas draws it and the view feeds it events.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::{Hsla, ShapedLine, SharedString};
 
 use super::force::Simulation;
 use super::stepper::{Command, Stepper};
-use crate::api::{Graph, Kind};
+use crate::api::{Graph, GraphEdge, GraphNode, Kind};
 
 pub const MIN_ZOOM: f64 = 0.2;
 pub const MAX_ZOOM: f64 = 4.0;
@@ -40,6 +40,8 @@ pub struct NodeInfo {
     pub note: bool,
     /// False for a link to a note that does not exist yet.
     pub exists: bool,
+    /// A memory of the agent: drawn in the warn color and linked to its sources.
+    pub memory: bool,
     degree: usize,
 }
 
@@ -101,7 +103,10 @@ pub struct Layout {
 }
 
 impl Layout {
-    pub fn compute(graph: Graph) -> Layout {
+    /// The layout of `graph`. With a folder, only the notes under it are kept; memories
+    /// stay when one of their sources does.
+    pub fn compute(graph: Graph, folder: Option<&str>) -> Layout {
+        let graph = scoped(graph, folder);
         let (degree, links) = {
             let index: HashMap<&str, usize> = graph
                 .nodes
@@ -137,6 +142,7 @@ impl Layout {
             .into_iter()
             .zip(degree)
             .map(|(node, degree)| NodeInfo {
+                memory: node.id.starts_with(MEMORY_PREFIX),
                 id: node.id,
                 title: node.title.into(),
                 note: node.kind == Kind::Note,
@@ -168,6 +174,66 @@ impl Layout {
 
 /// Graphs with more notes than this are drawn thinner while they move (see `Scene::thinned`).
 const THIN_NODES: usize = 800;
+
+/// The prefix of a memory's node id: no file has it.
+pub const MEMORY_PREFIX: &str = "\u{1}memory:";
+
+/// The graph as it is drawn: limited to the notes under `folder` when there is one, and with
+/// each memory as a node linked to its sources and to the memories it is related to. Under a
+/// folder, a memory with no source in view is left out.
+fn scoped(mut graph: Graph, folder: Option<&str>) -> Graph {
+    let memories = std::mem::take(&mut graph.memories);
+    let under = |id: &str| {
+        folder.is_none_or(|folder| {
+            id.strip_prefix(folder)
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+    };
+    if folder.is_some() {
+        graph.nodes.retain(|node| under(&node.id));
+    }
+    let shown: HashSet<String> = graph.nodes.iter().map(|node| node.id.clone()).collect();
+    let mut linked: HashSet<(&str, &str)> = HashSet::new();
+    for memory in &memories {
+        if folder.is_some() && !memory.sources.iter().any(|source| shown.contains(source)) {
+            continue;
+        }
+        let id = format!("{MEMORY_PREFIX}{}", memory.id);
+        graph.nodes.push(GraphNode {
+            id: id.clone(),
+            title: memory.fact.chars().take(60).collect(),
+            kind: Kind::Other,
+            exists: true,
+        });
+        graph
+            .edges
+            .extend(memory.sources.iter().map(|source| GraphEdge {
+                source: id.clone(),
+                target: source.clone(),
+                embed: false,
+            }));
+        for related in memory
+            .related
+            .iter()
+            .filter(|related| **related != memory.id)
+        {
+            // Both memories may name the link: it is drawn once.
+            let pair = if memory.id <= *related {
+                (memory.id.as_str(), related.as_str())
+            } else {
+                (related.as_str(), memory.id.as_str())
+            };
+            if linked.insert(pair) {
+                graph.edges.push(GraphEdge {
+                    source: id.clone(),
+                    target: format!("{MEMORY_PREFIX}{related}"),
+                    embed: false,
+                });
+            }
+        }
+    }
+    graph
+}
 
 /// A label as shaped for one look (lit or dimmed), with the colour it was shaped in.
 pub type Label = (Hsla, ShapedLine);
@@ -486,9 +552,10 @@ mod tests {
         let graph = Graph {
             nodes: ids.iter().map(|id| note(id)).collect(),
             edges,
+            memories: Vec::new(),
         };
         let mut scene = Scene::default();
-        scene.install(Layout::compute(graph), &Stepper::default());
+        scene.install(Layout::compute(graph, None), &Stepper::default());
         scene.positions = Arc::new(points.to_vec());
         scene.size = size;
         scene
@@ -631,12 +698,36 @@ mod tests {
                 },
             ],
             edges: vec![edge("a", "Courier contract.md"), edge("a", "gone")],
+            memories: Vec::new(),
         };
         let mut scene = Scene::default();
-        scene.install(Layout::compute(graph), &Stepper::default());
+        scene.install(Layout::compute(graph, None), &Stepper::default());
         assert_eq!(scene.links.len(), 1);
         assert_eq!(scene.nodes[0].degree, 2);
         assert_eq!(scene.nodes[1].degree, 1);
         assert!(!scene.nodes[1].exists);
+    }
+
+    #[test]
+    fn a_memory_is_linked_to_each_memory_it_relates_to_once() {
+        let memory = |id: &str, related: &[&str]| crate::api::GraphMemory {
+            id: id.to_owned(),
+            fact: format!("fact {id}"),
+            sources: vec!["a".to_owned()],
+            related: related.iter().map(|id| (*id).to_owned()).collect(),
+        };
+        let graph = Graph {
+            nodes: vec![note("a")],
+            edges: Vec::new(),
+            memories: vec![memory("m1", &["m2"]), memory("m2", &["m1"])],
+        };
+        let mut scene = Scene::default();
+        scene.install(Layout::compute(graph, None), &Stepper::default());
+        let memory_links = scene
+            .links
+            .iter()
+            .filter(|link| scene.nodes[link.source].memory && scene.nodes[link.target].memory)
+            .count();
+        assert_eq!(memory_links, 1);
     }
 }

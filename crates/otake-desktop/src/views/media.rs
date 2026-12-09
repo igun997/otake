@@ -332,32 +332,62 @@ impl Render for MediaView {
             Body::Pdf(pages) => pages.clone().into_any_element(),
         };
 
-        div().size_full().flex().flex_col().child(header).child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .child(viewer),
-                )
-                .child(
-                    div()
-                        .w(theme::RIGHT_W)
-                        .flex_none()
-                        .h_full()
-                        .overflow_hidden()
-                        .border_l_1()
-                        .border_color(palette.border)
-                        .bg(palette.bg)
-                        .child(self.panel.clone()),
-                ),
-        )
+        // The job on this file, when it is being processed: one bar and its stages.
+        let job_row = self
+            .workspace
+            .read(cx)
+            .status
+            .as_ref()
+            .map(|status| status.media.clone())
+            .filter(|media| media.processing.as_deref() == Some(self.path.as_str()))
+            .map(|media| {
+                div()
+                    .flex_none()
+                    .px(px(24.))
+                    .py(px(16.))
+                    .border_b_1()
+                    .border_color(palette.border)
+                    .child(ui::agent::job(
+                        paths::basename(&self.path),
+                        media.progress,
+                        &media.stages,
+                        media.stage,
+                        &palette,
+                    ))
+            });
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .children(job_row)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .child(viewer),
+                    )
+                    .child(
+                        div()
+                            .w(theme::RIGHT_W)
+                            .flex_none()
+                            .h_full()
+                            .overflow_hidden()
+                            .border_l_1()
+                            .border_color(palette.border)
+                            .bg(palette.bg)
+                            .child(self.panel.clone()),
+                    ),
+            )
     }
 }
 

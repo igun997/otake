@@ -18,7 +18,7 @@ use crate::assets::IconName;
 use crate::paths::{self, TreeRow};
 use crate::theme::{self, ActivePalette as _, Palette};
 use crate::ui::{self, Menu, Opens};
-use crate::workspace::Workspace;
+use crate::workspace::{Workspace, GRAPH_KEY, HOME_KEY};
 
 use super::file_menu;
 use super::Frame;
@@ -52,10 +52,12 @@ fn icon_box(icon: IconName, palette: &Palette) -> Div {
         .child(ui::icon(icon, px(16.), palette.icon))
 }
 
+/// A place of the sidebar. The open one is a raised row: surface-raised with the raised elevation.
 fn nav(
     id: &'static str,
     icon: IconName,
     label: &'static str,
+    selected: bool,
     palette: &Palette,
     action: impl Fn(&mut Window, &mut gpui_kit::App) + 'static,
 ) -> Stateful<Div> {
@@ -63,6 +65,11 @@ fn nav(
         .gap_2()
         .pl(px(4.))
         .pr(px(6.))
+        .when(selected, |row| {
+            row.bg(palette.bg_elev)
+                .shadow(palette.shadow())
+                .text_color(palette.text)
+        })
         .child(icon_box(icon, palette))
         .child(div().flex_1().min_w_0().truncate().child(label))
         .on_click(move |_: &ClickEvent, window, cx| action(window, cx))
@@ -357,15 +364,25 @@ fn tree_row(
         .as_ref()
         .filter(|(renamed, _)| *renamed == path)
         .map(|(_, input)| input.clone());
-    let accent = palette.accent;
     let hover = palette.bg_hover;
 
+    // A folder's arrow opens or closes it; its name opens the folder's page.
     let chevron = if folder {
+        let workspace = state.workspace.clone();
+        let arrow_path = path.clone();
         div()
+            .id(("tree-arrow", index))
             .w(px(16.))
+            .h_full()
             .flex_none()
             .flex()
             .justify_center()
+            .items_center()
+            .cursor_pointer()
+            .on_click(move |_: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                workspace.update(cx, |workspace, cx| workspace.toggle_folder(&arrow_path, cx));
+            })
             .child(ui::icon(
                 if item.expanded {
                     IconName::ChevronDown
@@ -375,8 +392,9 @@ fn tree_row(
                 px(12.),
                 palette.icon,
             ))
+            .into_any_element()
     } else {
-        div().w(px(16.)).flex_none()
+        div().w(px(16.)).flex_none().into_any_element()
     };
 
     let mut row = div()
@@ -399,9 +417,7 @@ fn tree_row(
         .when(selected, |row| {
             row.bg(palette.bg_active).text_color(palette.text)
         })
-        .when(cursor, |row| {
-            row.border_1().border_color(accent.opacity(0.57))
-        })
+        .when(cursor, |row| row.border_2().border_color(palette.text))
         .on_click(cx.listener({
             let path = path.clone();
             move |this, _: &ClickEvent, window, cx| this.activate_row(&path, window, cx)
@@ -773,7 +789,11 @@ fn footer(workspace: &Workspace, palette: &Palette) -> Option<Div> {
         .map(|media| match media.processing.as_deref() {
             Some(path) => {
                 let percent = media.progress.map_or(String::new(), |p| format!(" {p}%"));
-                format!("Working on {}{percent}", paths::basename(path))
+                let stage = media
+                    .stage
+                    .and_then(|at| media.stages.get(at))
+                    .map_or(String::new(), |stage| format!(" · {stage}"));
+                format!("Working on {}{percent}{stage}", paths::basename(path))
             }
             None => format!("{} files waiting", media.queued),
         });
@@ -855,7 +875,9 @@ pub(super) fn render(
     let head = head(&name, frame.sidebar_hovered, &palette, window, cx);
     let files = files(frame, &palette, window, cx);
     let workspace = workspace_entity.read(cx);
-    let graph = workspace_entity.clone();
+    let open = workspace.active_key().unwrap_or_default().to_owned();
+    let on = |key: &str| open == key;
+    let (home, graph) = (workspace_entity.clone(), workspace_entity.clone());
 
     div()
         .id("sidebar")
@@ -875,12 +897,21 @@ pub(super) fn render(
                 .flex_none()
                 .flex()
                 .flex_col()
-                .gap(px(1.))
+                .gap(px(2.))
                 .px_2()
+                .child(nav(
+                    "nav-home",
+                    IconName::House,
+                    "Home",
+                    on(HOME_KEY),
+                    &palette,
+                    move |_, cx| home.update(cx, |workspace, cx| workspace.open_home(cx)),
+                ))
                 .child(nav(
                     "nav-search",
                     IconName::Search,
                     "Search",
+                    false,
                     &palette,
                     dispatch(OpenSearch),
                 ))
@@ -888,6 +919,7 @@ pub(super) fn render(
                     "nav-today",
                     IconName::CalendarDays,
                     "Today",
+                    false,
                     &palette,
                     dispatch(OpenToday),
                 ))
@@ -895,6 +927,7 @@ pub(super) fn render(
                     "nav-graph",
                     IconName::Network,
                     "Graph view",
+                    on(GRAPH_KEY),
                     &palette,
                     move |_, cx| graph.update(cx, |workspace, cx| workspace.open_graph(cx)),
                 ))
@@ -902,6 +935,7 @@ pub(super) fn render(
                     "nav-tags",
                     IconName::Tag,
                     "Tags",
+                    false,
                     &palette,
                     dispatch(OpenTags),
                 )),
@@ -919,13 +953,13 @@ pub(super) fn render(
                     "nav-settings",
                     IconName::Settings,
                     "Settings",
+                    false,
                     &palette,
                     dispatch(OpenSettings),
                 )),
         )
         .children(footer(workspace, &palette))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

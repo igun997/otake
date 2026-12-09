@@ -33,6 +33,8 @@ const BUTTONS: [MouseButton; 3] = [MouseButton::Left, MouseButton::Right, MouseB
 
 pub struct GraphView {
     workspace: Entity<Workspace>,
+    /// Limits the graph to the notes under this folder, when it is one.
+    folder: Option<String>,
     /// The window the view is in: errors are toasts over it.
     window: AnyWindowHandle,
     /// Shared with the canvas, which reads it while painting.
@@ -53,6 +55,7 @@ pub struct GraphView {
 impl GraphView {
     pub fn new(
         workspace: Entity<Workspace>,
+        folder: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> GraphView {
@@ -64,6 +67,7 @@ impl GraphView {
         });
         let mut view = GraphView {
             workspace,
+            folder,
             window: window.window_handle(),
             scene: Rc::new(RefCell::new(Scene::default())),
             stepper: Stepper::default(),
@@ -86,6 +90,7 @@ impl GraphView {
             let workspace = self.workspace.read(cx);
             workspace.api().graph(workspace.id())
         };
+        let folder = self.folder.clone();
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let answer = call.await;
             // The layout of a few thousand notes takes seconds: it runs off the UI thread.
@@ -93,7 +98,7 @@ impl GraphView {
                 Ok(graph) => {
                     let empty = graph.nodes.is_empty();
                     let layout = cx
-                        .background_spawn(async move { Layout::compute(graph) })
+                        .background_spawn(async move { Layout::compute(graph, folder.as_deref()) })
                         .await;
                     Ok((empty, layout))
                 }

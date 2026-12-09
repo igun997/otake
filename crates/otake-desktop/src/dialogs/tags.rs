@@ -312,7 +312,7 @@ impl TagsView {
     ) -> Div {
         let active = self.selected.as_deref() == Some(row.full.as_str());
         let hover = p.bg_hover;
-        let edge = p.accent.opacity(0.57);
+        let edge = p.text;
         let mut line = div()
             .flex()
             .items_center()
@@ -423,7 +423,7 @@ impl TagsView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let hover = p.bg_hover;
-        let edge = p.accent.opacity(0.57);
+        let edge = p.text;
         let path = note.path.clone();
         let key_path = path.clone();
         let focus = focus_for(("tag-note", index), window, cx);

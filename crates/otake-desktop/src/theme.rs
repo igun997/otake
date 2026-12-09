@@ -1,9 +1,9 @@
-//! How Otake looks: Notion's interface, in light and dark.
+//! How Otake looks: the roles of `DESIGN.md`, in light and dark.
 //!
-//! The values are the ones of the web UI (`web/src/styles/theme.css` and
-//! `global.css`), so that both front ends are one design. Views take colors
-//! from [`Palette`] through `cx.palette()` and sizes from the constants
-//! here; nothing else in the app names a color.
+//! The values are the ones of the design (`DESIGN.md`, `local://revamp-layout.md`)
+//! and of the web UI (`web/src/styles/theme.css`), so that both front ends are
+//! one design. Views take colors from [`Palette`] through `cx.palette()` and
+//! sizes from the constants here; nothing else in the app names a color.
 
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -13,51 +13,66 @@ use gpui_kit::{px, App, BoxShadow, Global, Hsla, Pixels, Rgba, SharedString, Win
 
 /// The font of the interface and of the page text.
 pub const FONT_UI: &str = "Inter";
-/// The font of code.
+/// The font of code, of what is typed to the agent, of paths and of ids.
 pub const FONT_MONO: &str = "JetBrains Mono";
 
-/// Interface text.
-pub const TEXT_UI: Pixels = px(14.);
-/// Secondary interface text: section labels, hints, counts.
-pub const TEXT_SMALL: Pixels = px(12.);
-/// Page text.
-pub const TEXT_PAGE: Pixels = px(16.);
-/// The title of a page.
-pub const TEXT_TITLE: Pixels = px(40.);
+/// Body text, controls and rows: 15px.
+pub const TEXT_UI: Pixels = px(15.);
+/// Secondary text: section labels, counts, hints: 13px.
+pub const TEXT_SMALL: Pixels = px(13.);
+/// Captions and one-line metadata: 12px.
+pub const TEXT_CAPTION: Pixels = px(12.);
+/// Page text, the same size as the rest of the body.
+pub const TEXT_PAGE: Pixels = px(15.);
+/// A title: 22px, weight 600.
+pub const TEXT_TITLE: Pixels = px(22.);
+/// A figure on a band or on a card: 40px, or 48px on a wide window.
+pub const TEXT_FIGURE: Pixels = px(40.);
 
-/// A row of the sidebar, of a menu's parent list, of a tree.
-pub const ROW_H: Pixels = px(30.);
-/// A row of a menu or of the settings navigation.
-pub const MENU_ROW_H: Pixels = px(28.);
-pub const SIDEBAR_W: Pixels = px(240.);
-pub const RIGHT_W: Pixels = px(320.);
+/// A row of the sidebar, of a tree, of a list: 36px for a mouse.
+pub const ROW_H: Pixels = px(36.);
+/// A row of a menu.
+pub const MENU_ROW_H: Pixels = px(32.);
+/// The sidebar on a wide window.
+pub const SIDEBAR_W: Pixels = px(248.);
+/// The right panel on a wide window.
+pub const RIGHT_W: Pixels = px(400.);
 pub const TOPBAR_H: Pixels = px(44.);
+/// The command line at the foot of a page: 48px.
+pub const COMMAND_H: Pixels = px(48.);
 /// The width of the text column of a page, without its padding.
 pub const PAGE_W: Pixels = px(708.);
+/// The width of a page of cards (home, a folder): at most 760px, centred.
+pub const CARD_PAGE_W: Pixels = px(760.);
 /// The padding left and right of the text column.
 pub const PAGE_PAD: Pixels = px(96.);
 /// The same in a narrow window.
 pub const PAGE_PAD_NARROW: Pixels = px(24.);
 
-/// Chips and inline things.
-pub const RADIUS_SM: Pixels = px(4.);
-/// Controls and rows.
-pub const RADIUS: Pixels = px(6.);
-/// Menus and popovers.
-pub const RADIUS_LG: Pixels = px(10.);
-/// Modals.
-pub const RADIUS_XL: Pixels = px(12.);
+/// Chips, badges and inline things.
+pub const RADIUS_SM: Pixels = px(6.);
+/// Controls and rows: 10px.
+pub const RADIUS: Pixels = px(10.);
+/// Cards and the panels raised off the page: 16px.
+pub const RADIUS_LG: Pixels = px(16.);
+/// Modals, as cards: 16px.
+pub const RADIUS_XL: Pixels = px(16.);
+/// A pill: a status, a count.
+pub const RADIUS_PILL: Pixels = px(999.);
 
-/// Every color of the interface, for one scheme.
+/// Every color of the interface, for one scheme. Each field is a role of
+/// `DESIGN.md`: components take roles, never primitives, and dark mode is the
+/// same roles with other values.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Palette {
     pub dark: bool,
 
-    // Surfaces
+    // Surfaces: surface-page, surface-raised and surface-sunken.
     pub bg: Hsla,
     pub bg_sidebar: Hsla,
     pub bg_elev: Hsla,
     pub bg_modal: Hsla,
+    /// content-primary at 5% (light) or 7% (dark).
     pub bg_hover: Hsla,
     pub bg_active: Hsla,
     pub bg_input: Hsla,
@@ -70,12 +85,12 @@ pub struct Palette {
     pub bg_toast: Hsla,
     pub text_toast: Hsla,
 
-    // Lines
+    // Lines: border and border-strong.
     pub border_table: Hsla,
     pub border: Hsla,
     pub border_strong: Hsla,
 
-    // Text
+    // Text: content-primary, content-secondary and content-tertiary.
     pub text: Hsla,
     pub text_muted: Hsla,
     pub text_faint: Hsla,
@@ -84,34 +99,47 @@ pub struct Palette {
     pub switch_off: Hsla,
     pub code_inline: Hsla,
 
-    // Accent: Notion's blue, the same in both schemes
-    pub accent: Hsla,
+    // Accent: the mark's teal, its ink, and its tints.
+    /// accent-hover: a primary control under the pointer.
     pub accent_strong: Hsla,
+    /// accent: the mark's teal. A primary button is `accent_contrast` ink on it.
+    pub accent: Hsla,
+    /// on-accent: the ink on the accent.
     pub accent_contrast: Hsla,
-    /// The accent as text: readable on the page and on `accent_soft`.
+    /// accent-text: links, the open tab, a status in words. Not for paragraphs.
     pub accent_text: Hsla,
+    /// accent-tint: behind an icon that stands for a folder or the agent.
     pub accent_soft: Hsla,
+    /// accent-tint-strong: behind a short status such as "In progress".
+    pub accent_tint_strong: Hsla,
     pub selection: Hsla,
     pub link_underline: Hsla,
 
-    // States
+    // The band of home and of a folder's page, and the text on it.
+    pub band: Hsla,
+    pub on_band: Hsla,
+    pub on_band_muted: Hsla,
+
+    // States. Success is said with a check mark in ink; `ok` is the accent text.
     pub danger: Hsla,
     pub danger_soft: Hsla,
     pub warn: Hsla,
+    /// warn-tint: behind a warning.
     pub warn_soft: Hsla,
     pub ok: Hsla,
     pub ok_soft: Hsla,
 
     pub scrollbar_thumb: Hsla,
 
-    // Graph
+    // Graph: notes in accent, attachments in content-tertiary, memories in warn.
     pub graph_note: Hsla,
     pub graph_attach: Hsla,
     pub graph_missing: Hsla,
+    pub graph_memory: Hsla,
     pub graph_edge: Hsla,
     pub graph_edge_hot: Hsla,
 
-    // Elevation: the hairline, the near shadow and the far shadow.
+    // Elevation: the hairline, the near shadow and the far shadow. Dark mode keeps the hairline only.
     shadow_line: Hsla,
     shadow_near: Hsla,
     shadow_far: Hsla,
@@ -133,126 +161,140 @@ fn alpha(rgb: u32, a: f32) -> Hsla {
     .into()
 }
 
-const INK: u32 = 0x37352f;
-const WHITE: u32 = 0xffffff;
-const BLUE: u32 = 0x2383e2;
-const NEAR_BLACK: u32 = 0x0f0f0f;
+/// content-primary of the light scheme: the ink of text and of the hover tints.
+const INK: u32 = 0x141b1a;
+/// surface-raised of the light scheme.
+const WHITE: u32 = 0xfcfefd;
+const BLACK: u32 = 0x000000;
 
 impl Palette {
+    /// The light scheme: the roles of `DESIGN.md` at their light values.
     pub fn light() -> Palette {
         Palette {
             dark: false,
-            bg: hex(WHITE),
-            bg_sidebar: hex(0xf7f7f5),
+            bg: hex(0xf4f8f7),
+            bg_sidebar: hex(0xf4f8f7),
             bg_elev: hex(WHITE),
             bg_modal: hex(WHITE),
-            bg_hover: alpha(INK, 0.06),
+            bg_hover: alpha(INK, 0.05),
             bg_active: alpha(INK, 0.1),
-            bg_input: alpha(0xf2f1ee, 0.6),
-            bg_code: hex(0xf7f6f3),
-            bg_code_inline: alpha(0x878378, 0.15),
-            bg_callout: hex(0xf1f1ef),
-            bg_tag: alpha(0xe3e2e0, 0.5),
-            bg_overlay: alpha(NEAR_BLACK, 0.6),
-            bg_table_head: hex(0xf7f6f3),
-            bg_toast: hex(NEAR_BLACK),
+            bg_input: hex(0xedf1f0),
+            bg_code: hex(0xedf1f0),
+            bg_code_inline: alpha(INK, 0.07),
+            bg_callout: hex(0xedf1f0),
+            bg_tag: alpha(INK, 0.07),
+            bg_overlay: alpha(BLACK, 0.4),
+            bg_table_head: hex(0xedf1f0),
+            bg_toast: hex(INK),
             text_toast: hex(WHITE),
-            border_table: hex(0xe9e9e7),
-            border: alpha(INK, 0.09),
-            border_strong: alpha(INK, 0.16),
+            border_table: alpha(BLACK, 0.08),
+            border: alpha(BLACK, 0.08),
+            border_strong: alpha(BLACK, 0.16),
             text: hex(INK),
-            text_muted: alpha(INK, 0.7),
-            text_faint: alpha(INK, 0.5),
-            text_sidebar: hex(0x5f5e5b),
-            icon: hex(0x91918e),
-            switch_off: alpha(0x878378, 0.4),
-            code_inline: hex(0xc4352f),
-            accent: hex(BLUE),
-            accent_strong: hex(0x0077d4),
-            accent_contrast: hex(WHITE),
-            accent_text: hex(0x0a66c2),
-            accent_soft: alpha(BLUE, 0.14),
-            selection: alpha(BLUE, 0.28),
+            text_muted: hex(0x505b59),
+            text_faint: hex(0x646e6d),
+            text_sidebar: hex(0x505b59),
+            icon: hex(0x505b59),
+            switch_off: hex(0xc3cccb),
+            code_inline: hex(INK),
+            accent_strong: hex(0x4cb7ab),
+            accent: hex(0x2e9c91),
+            accent_contrast: hex(0x0c1a19),
+            accent_text: hex(0x11645c),
+            accent_soft: hex(0xeefaf8),
+            accent_tint_strong: hex(0xd6f2ee),
+            selection: alpha(0x2e9c91, 0.28),
             link_underline: alpha(INK, 0.4),
-            danger: hex(0xc4352f),
-            danger_soft: alpha(0xeb5757, 0.1),
-            warn: hex(0x946300),
-            warn_soft: alpha(0xcb912f, 0.12),
-            ok: hex(0x3b7556),
-            ok_soft: alpha(0x448361, 0.12),
-            scrollbar_thumb: hex(0x91918e),
-            graph_note: hex(BLUE),
-            graph_attach: hex(0x9065b0),
-            graph_missing: hex(0xb9b8b4),
-            graph_edge: alpha(INK, 0.16),
-            graph_edge_hot: alpha(BLUE, 0.85),
-            shadow_line: alpha(NEAR_BLACK, 0.05),
-            shadow_near: alpha(NEAR_BLACK, 0.1),
-            shadow_far: alpha(NEAR_BLACK, 0.2),
+            band: hex(0x09332e),
+            on_band: hex(0xedf8f6),
+            on_band_muted: hex(0xa4cec8),
+            danger: hex(0xbe2323),
+            danger_soft: alpha(0xbe2323, 0.1),
+            warn: hex(0x785214),
+            warn_soft: hex(0xfbefd6),
+            ok: hex(0x11645c),
+            ok_soft: hex(0xd6f2ee),
+            scrollbar_thumb: hex(0x646e6d),
+            graph_note: hex(0x2e9c91),
+            graph_attach: hex(0x646e6d),
+            graph_missing: hex(0x646e6d),
+            graph_memory: hex(0x785214),
+            graph_edge: alpha(BLACK, 0.16),
+            graph_edge_hot: alpha(0x2e9c91, 0.85),
+            shadow_line: alpha(BLACK, 0.05),
+            shadow_near: alpha(BLACK, 0.04),
+            shadow_far: alpha(BLACK, 0.06),
         }
     }
 
+    /// The dark scheme: the same roles, with the values of `DESIGN.md`'s dark mode.
     pub fn dark() -> Palette {
         Palette {
             dark: true,
-            bg: hex(0x191919),
-            bg_sidebar: hex(0x202020),
-            bg_elev: hex(0x252525),
-            bg_modal: hex(0x202020),
-            bg_hover: alpha(WHITE, 0.055),
-            bg_active: alpha(WHITE, 0.09),
-            bg_input: alpha(WHITE, 0.055),
-            bg_code: alpha(WHITE, 0.03),
-            bg_code_inline: alpha(0x878378, 0.15),
-            bg_callout: hex(0x252525),
-            bg_tag: alpha(WHITE, 0.094),
-            bg_overlay: alpha(NEAR_BLACK, 0.8),
-            bg_table_head: alpha(WHITE, 0.03),
-            bg_toast: hex(0x2f2f2f),
-            text_toast: alpha(WHITE, 0.9),
-            border_table: hex(0x2f2f2f),
-            border: alpha(WHITE, 0.094),
-            border_strong: alpha(WHITE, 0.13),
-            text: alpha(WHITE, 0.81),
-            text_muted: alpha(WHITE, 0.5),
-            text_faint: alpha(WHITE, 0.282),
-            text_sidebar: hex(0x9b9b9b),
-            icon: hex(0x7f7f7f),
-            switch_off: alpha(WHITE, 0.28),
-            code_inline: hex(0xff7369),
-            accent: hex(BLUE),
-            accent_strong: hex(0x0077d4),
-            accent_contrast: hex(WHITE),
-            accent_text: hex(0x4a9cf0),
-            accent_soft: alpha(BLUE, 0.2),
-            selection: alpha(BLUE, 0.28),
+            bg: hex(0x0a100f),
+            bg_sidebar: hex(0x0a100f),
+            bg_elev: hex(0x141b1a),
+            bg_modal: hex(0x141b1a),
+            bg_hover: alpha(0xedf1f0, 0.07),
+            bg_active: alpha(0xedf1f0, 0.12),
+            bg_input: hex(0x050909),
+            bg_code: hex(0x050909),
+            bg_code_inline: alpha(0xedf1f0, 0.1),
+            bg_callout: hex(0x050909),
+            bg_tag: alpha(0xedf1f0, 0.08),
+            bg_overlay: alpha(BLACK, 0.6),
+            bg_table_head: hex(0x050909),
+            bg_toast: hex(0x1f2827),
+            text_toast: hex(0xedf1f0),
+            border_table: alpha(WHITE, 0.09),
+            border: alpha(WHITE, 0.09),
+            border_strong: alpha(WHITE, 0.16),
+            text: hex(0xedf1f0),
+            text_muted: hex(0xa4adab),
+            text_faint: hex(0x858e8d),
+            text_sidebar: hex(0xa4adab),
+            icon: hex(0xa4adab),
+            switch_off: hex(0x3a4544),
+            code_inline: hex(0xedf1f0),
+            accent_strong: hex(0x4cb7ab),
+            accent: hex(0x2e9c91),
+            accent_contrast: hex(0x0c1a19),
+            accent_text: hex(0x46b3a6),
+            accent_soft: hex(0x072a26),
+            accent_tint_strong: hex(0x083834),
+            selection: alpha(0x2e9c91, 0.3),
             link_underline: alpha(WHITE, 0.4),
-            danger: hex(0xff7369),
-            danger_soft: alpha(0xff7369, 0.15),
-            warn: hex(0xca9849),
-            warn_soft: alpha(0xca9849, 0.16),
-            ok: hex(0x62b384),
-            ok_soft: alpha(0x529e72, 0.16),
-            scrollbar_thumb: hex(0x7f7f7f),
-            graph_note: hex(BLUE),
-            graph_attach: hex(0x9d68d3),
-            graph_missing: hex(0x5a5a5a),
-            graph_edge: alpha(WHITE, 0.13),
-            graph_edge_hot: alpha(BLUE, 0.85),
-            shadow_line: alpha(WHITE, 0.07),
-            shadow_near: alpha(NEAR_BLACK, 0.2),
-            shadow_far: alpha(NEAR_BLACK, 0.4),
+            band: hex(0x09332e),
+            on_band: hex(0xedf8f6),
+            on_band_muted: hex(0xa4cec8),
+            danger: hex(0xf47c70),
+            danger_soft: alpha(0xf47c70, 0.15),
+            warn: hex(0xe0ae57),
+            warn_soft: hex(0x3b2b0d),
+            ok: hex(0x46b3a6),
+            ok_soft: hex(0x083834),
+            scrollbar_thumb: hex(0x858e8d),
+            graph_note: hex(0x2e9c91),
+            graph_attach: hex(0x858e8d),
+            graph_missing: hex(0x858e8d),
+            graph_memory: hex(0xe0ae57),
+            graph_edge: alpha(WHITE, 0.16),
+            graph_edge_hot: alpha(0x2e9c91, 0.85),
+            shadow_line: alpha(WHITE, 0.09),
+            shadow_near: alpha(BLACK, 0.0),
+            shadow_far: alpha(BLACK, 0.0),
         }
     }
 
-    /// The shadow of menus and popovers.
+    /// The shadow of a card, a panel or a menu: `DESIGN.md`'s raised elevation.
+    /// Dark mode keeps only the ring.
     pub fn shadow(&self) -> Vec<BoxShadow> {
-        self.elevation(px(3.), px(6.), px(9.), px(24.))
+        self.elevation(px(1.), px(2.), px(4.), px(10.))
     }
 
-    /// The shadow of modals.
+    /// The shadow of modals: the same stack as a card.
     pub fn shadow_modal(&self) -> Vec<BoxShadow> {
-        self.elevation(px(5.), px(10.), px(15.), px(40.))
+        self.shadow()
     }
 
     fn elevation(
@@ -262,10 +304,16 @@ impl Palette {
         far_y: Pixels,
         far_blur: Pixels,
     ) -> Vec<BoxShadow> {
+        let ring = BoxShadow::new(px(0.), px(0.), self.shadow_line).spread_radius(px(1.));
+        if self.dark {
+            return vec![ring];
+        }
         vec![
-            BoxShadow::new(px(0.), px(0.), self.shadow_line).spread_radius(px(1.)),
+            ring,
             BoxShadow::new(px(0.), near_y, self.shadow_near).blur_radius(near_blur),
-            BoxShadow::new(px(0.), far_y, self.shadow_far).blur_radius(far_blur),
+            BoxShadow::new(px(0.), far_y, self.shadow_far)
+                .blur_radius(far_blur)
+                .spread_radius(px(-4.)),
         ]
     }
 }
@@ -371,11 +419,11 @@ fn component_theme(palette: &Palette) -> ThemeConfig {
         ThemeMode::Light
     };
     config.font_family = Some(FONT_UI.into());
-    config.font_size = Some(14.);
+    config.font_size = Some(15.);
     config.mono_font_family = Some(FONT_MONO.into());
     config.mono_font_size = Some(13.);
-    config.radius = Some(6);
-    config.radius_lg = Some(10);
+    config.radius = Some(10);
+    config.radius_lg = Some(16);
     config.shadow = Some(false);
 
     let colors = &mut config.colors;
@@ -384,7 +432,8 @@ fn component_theme(palette: &Palette) -> ThemeConfig {
     set(&mut colors.foreground, palette.text);
     set(&mut colors.border, palette.border);
     set(&mut colors.input, palette.border_strong);
-    set(&mut colors.ring, palette.accent);
+    // The focus ring is content-primary, never the accent.
+    set(&mut colors.ring, palette.text);
     set(&mut colors.caret, palette.text);
     set(&mut colors.selection, palette.selection);
     set(&mut colors.accent, palette.bg_hover);

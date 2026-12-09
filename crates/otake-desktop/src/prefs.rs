@@ -12,9 +12,11 @@ const FILE: &str = "desktop.json";
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct SavedTab {
-    /// A workspace path, or empty for the graph.
+    /// A workspace path: a file's, or a folder's when `folder` is set. Empty for the graph and home.
     pub path: String,
     pub graph: bool,
+    pub home: bool,
+    pub folder: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
@@ -118,6 +120,7 @@ mod tests {
         prefs.workspace("abc").tabs.push(SavedTab {
             path: "Notes/A.md".into(),
             graph: false,
+            ..Default::default()
         });
         prefs.workspace("abc").expanded.push("Notes".into());
         prefs.save();

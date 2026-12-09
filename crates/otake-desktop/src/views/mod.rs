@@ -1,7 +1,9 @@
 //! What a tab shows: a note, a media file, the graph.
 
 mod editor;
-mod graph;
+mod folder;
+pub mod graph;
+pub mod home;
 mod media;
 mod note;
 mod revision;
@@ -14,6 +16,7 @@ pub mod setup;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyView, App, Entity, Window};
 
+use crate::agent::Agent;
 use crate::api::Kind;
 use crate::workspace::{Target, Workspace};
 
@@ -21,13 +24,20 @@ use crate::workspace::{Target, Workspace};
 pub fn build(
     target: &Target,
     workspace: &Entity<Workspace>,
+    agent: &Entity<Agent>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyView {
     let workspace = workspace.clone();
     match target {
+        Target::Home => cx
+            .new(|cx| home::HomeView::new(workspace, agent.clone(), cx))
+            .into(),
+        Target::Folder { path, .. } => cx
+            .new(|cx| folder::FolderView::new(path.clone(), workspace, agent.clone(), cx))
+            .into(),
         Target::Graph => cx
-            .new(|cx| graph::GraphView::new(workspace, window, cx))
+            .new(|cx| graph::GraphView::new(workspace, None, window, cx))
             .into(),
         Target::File { path, kind } => {
             let path = path.clone();
