@@ -1,7 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import AgentRoom from '../agent/AgentRoom.svelte';
-  import CommandLine from '../agent/CommandLine.svelte';
+  import AgentChat from '../agent/AgentChat.svelte';
+  import AgentDock from '../agent/AgentDock.svelte';
+  import AgentSheet from '../agent/AgentSheet.svelte';
   import CommandPalette from '../dialogs/CommandPalette.svelte';
   import QuickSwitcher from '../dialogs/QuickSwitcher.svelte';
   import SearchDialog from '../dialogs/SearchDialog.svelte';
@@ -33,14 +34,18 @@
 
   const active = $derived(tabs.active);
   /**
-   * What the page column shows. A wide window has the open tab or home; a phone-sized one has a
-   * screen for each place of its bar.
+   * What the page column shows. A wide window has the open tab, the agent's page or home; a
+   * phone-sized one has a screen for each place of its bar.
    */
   const showing = $derived.by(() => {
     if (ui.place === 'view' && active) return 'view';
+    if (ui.place === 'agent') return 'agent';
     if (!viewport.compact) return 'home';
     return ui.place === 'view' ? 'files' : ui.place;
   });
+
+  /** The details of the open file, beside it. */
+  const detailsShown = $derived(ui.rightOpen && showing === 'view' && tabs.activeFile !== null);
 
   // The details panel and the media view show the meta of the file in front.
   $effect(() => {
@@ -72,6 +77,16 @@
   // A drawer left open does not come back when the window narrows again.
   $effect(() => {
     if (!viewport.compact) untrack(() => ui.closeDrawer());
+  });
+
+  // A phone-sized window has the agent as a screen, not as a sheet.
+  $effect(() => {
+    if (viewport.compact) untrack(() => ui.closeAgent());
+  });
+
+  // The dock tells of an answer only until the conversation is looked at.
+  $effect(() => {
+    if (ui.agentShown) untrack(() => (agent.news = false));
   });
 
   function onKey(event: KeyboardEvent): void {
@@ -119,7 +134,7 @@
       {:else if showing === 'files'}
         <FilesScreen />
       {:else if showing === 'agent'}
-        <AgentRoom />
+        <AgentChat layout="page" />
       {:else if showing === 'you'}
         <YouScreen />
       {:else}
@@ -127,8 +142,9 @@
         <HomeView />
       {/if}
     </div>
-    {#if showing !== 'you'}
-      <div class="foot"><CommandLine /></div>
+    <!-- The agent's own page has its composer, and the person's screen is not about the files. -->
+    {#if showing !== 'you' && showing !== 'agent'}
+      <div class="foot"><AgentDock /></div>
     {/if}
   </main>
 
@@ -137,11 +153,12 @@
     <Drawer side="right" label="Details" trigger=".top .open-details" open={ui.drawer === 'right'} onclose={() => ui.closeDrawer()}>
       <RightSidebar />
     </Drawer>
-  {:else if ui.rightOpen}
+  {:else if detailsShown}
     <RightPanel />
   {/if}
 </div>
 
+{#if !viewport.compact}<AgentSheet />{/if}
 <WorkspaceSwitcher open={ui.dialog === 'workspaces'} onclose={() => ui.closeDialog()} />
 <QuickSwitcher open={ui.dialog === 'quick'} onclose={() => ui.closeDialog()} />
 <CommandPalette open={ui.dialog === 'palette'} onclose={() => ui.closeDialog()} />
@@ -184,8 +201,17 @@
     background: var(--bg);
   }
 
+  /* The dock, on the page's own ground. */
   .foot {
     flex: none;
+    padding: 6px 24px 14px;
   }
 
+  .view.file + .foot {
+    background: var(--bg);
+  }
+
+  .compact .foot {
+    padding: 6px 12px 8px;
+  }
 </style>

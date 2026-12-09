@@ -94,6 +94,8 @@
 
   /* Scrollbars: the thumb keeps 3:1 against every surface it sits on. */
   --scrollbar-thumb: light-dark(oklch(0.58 0.012 185), oklch(0.55 0.011 185));
+  /* The thumb while nobody is near it. */
+  --scrollbar-rest: light-dark(oklch(0.58 0.012 185 / 0.35), oklch(0.55 0.011 185 / 0.4));
 
   /* Graph: notes in the accent, what the agent remembers in the warm colour. */
   --graph-note: var(--accent);

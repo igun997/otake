@@ -12,7 +12,7 @@ notes, what the agent remembers) to a pluggable knowledge engine. The default en
 - **Home**: a workspace opens on its day: how many action items are open, what waits for you
   (spellings to check, recordings not transcribed), what changed since yesterday, and the views
   you pinned.
-- **An agent per workspace**: one command line on every screen. Ask about the workspace, or
+- **An agent per workspace**: one prompt at the foot of every screen, and a page of its own. Ask about the workspace, or
   hand it a job: build a view of the action items, tidy the folders, transcribe the new
   recordings. It answers with figures, bars and tables drawn in the app, names the files it
   read, and changes files only through a plan you tick and apply; what it removes goes to the
@@ -346,8 +346,10 @@ itself.
 
 ### The agent
 
-Every workspace has an agent, behind the command line at the foot of each screen (Ctrl+J) and in
-its own room: the right panel of a wide window, the middle button of a phone's bar. It needs a
+Every workspace has an agent. Its prompt is docked at the foot of each screen (Ctrl+J); what you
+send opens the conversation over the page, and the same conversation is a page of its own
+(Agent in the sidebar, the middle button of a phone's bar). While it works, a ring of colour
+circles the prompt, and with the conversation closed a line above it says what it is doing. It needs a
 chat model that can call tools (Settings, Chat model, or the `OTAKE_LLM_*` variables below).
 
 - It reads with the same tools the MCP server gives other agents (`search`, `read`, `list`,
@@ -360,7 +362,7 @@ chat model that can call tools (Settings, Chat model, or the `OTAKE_LLM_*` varia
 - It can be asked about one folder: a folder's page has "Ask about this folder".
 - It remembers per workspace. With uteke the facts are uteke memories, linked in uteke's own
   memory graph; the built-in engine keeps them in a file of the workspace. The brain button of
-  the agent's room lists them and forgets one at a click, and the graph view draws them beside
+  the agent's page lists them and forgets one at a click, and the graph view draws them beside
   the notes they came from.
 
 The loop is [rig](https://rig.rs), an open source Rust SDK, speaking Chat Completions to the
@@ -398,6 +400,7 @@ engine, without uteke.
 | | |
 |---|---|
 | ![Home](docs/screenshots/23-home.png) Home: the day's figures and a view the agent built, pinned | ![A plan](docs/screenshots/24-agent-plan.png) The agent proposes; nothing changes before Apply |
+| ![The agent at work](docs/screenshots/28-agent-working.png) The conversation over the page; a ring of colour circles the prompt while the agent works | ![The agent's page](docs/screenshots/29-agent-page.png) The agent's page: an answer drawn as figures, bars and a table |
 | ![A job](docs/screenshots/25-job.png) A recording being worked on, stage by stage | ![Phone](docs/screenshots/26-phone.png) On a phone: home, the agent, files, a folder's page |
 | ![Workspace picker](docs/screenshots/01-workspace-picker.png) First start: create, open or clone a workspace | ![First-run setup](docs/screenshots/02-setup-requirements.png) First-run setup: what is installed, what is missing |
 | ![Editor](docs/screenshots/04-editor-autocomplete.png) Editing with `[[` completion | ![Diagrams](docs/screenshots/05-diagrams.png) Tables and Mermaid diagrams |

@@ -90,9 +90,11 @@
   --arrive: 220ms;
   /* The least a control measures: 24 px for a mouse, 44 px for a finger. */
   --target-size: 24px;
-  /* What stands at the foot of the window (the command line; on a phone the bar of places
-     too): what floats above the foot stays clear of it. */
-  --foot-h: 56px;
+  /* What stands at the foot of the window (the dock; on a phone the bar of places too): what
+     floats above the foot stays clear of it. */
+  --foot-h: 74px;
+  /* Gradients take their colours through OKLCH where the browser can. */
+  --in-oklch: ;
   /* One scale for what lies over what. */
   --z-bar: 10;
   --z-panel: 20;
@@ -114,7 +116,24 @@
 @media (max-width: 767px) {
   :root {
     --page-pad: 20px;
-    --foot-h: 112px;
+    --foot-h: 124px;
+  }
+}
+
+/* The agent's own page has its composer at the foot, which is taller than the dock. */
+:root:has(.chat-page) {
+  --foot-h: 120px;
+}
+
+@media (max-width: 767px) {
+  :root:has(.chat-page) {
+    --foot-h: 164px;
+  }
+}
+
+@supports (background: linear-gradient(in oklch, white, black)) {
+  :root {
+    --in-oklch: in oklch;
   }
 }
 
@@ -196,9 +215,22 @@ button:disabled {
 }
 
 /* Scrollbars */
+/* Thin, and quiet until the pointer or the keyboard is in the scrolled area. */
 * {
   scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-rest) transparent;
+}
+
+*:hover,
+*:focus-within {
   scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+/* Someone who asked for more contrast sees the thumb at full strength at all times. */
+@media (prefers-contrast: more) {
+  * {
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
 }
 
 /* Browsers with ::-webkit-scrollbar only. */
@@ -503,7 +535,7 @@ dialog[open] {
   flex-direction: column;
 }
 
-/* A phone's keyboard leaves little room: while a note is being written, the command line and
+/* A phone's keyboard leaves little room: while a note is being written, the dock and
    the bar of places give their rows to the note (views/Shell.svelte). */
 .workspace.compact:has(.view.file :is(textarea, input, [contenteditable]):focus) :is(.foot, .places) {
   display: none;

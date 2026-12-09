@@ -36,8 +36,9 @@
       ...(session.canWrite
         ? [{ id: 'ask', label: 'Ask the agent', shortcut: 'Ctrl+J', run: () => void agent.focusSeq++ }]
         : []),
+      { id: 'agent', label: 'Open the agent', run: () => ui.go('agent') },
       { id: 'left', label: 'Toggle left sidebar', run: () => ui.toggleLeft() },
-      { id: 'right', label: 'Toggle right panel', run: () => ui.toggleRight() },
+      { id: 'right', label: 'Toggle details', run: () => ui.toggleRight() },
       { id: 'mode', label: 'Toggle editing and reading', shortcut: 'Ctrl+E', run: () => ui.toggleMode() },
       { id: 'graph', label: 'Open graph view', run: openGraph },
       { id: 'search', label: 'Search the workspace', shortcut: 'Ctrl+K', run: () => ui.focusSearch() },

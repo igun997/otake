@@ -91,13 +91,13 @@
         <Ellipsis size={18} aria-hidden="true" />
       </button>
     {/if}
-    <!-- A phone has the details of a file in a drawer; the agent has its own place in the bar. -->
-    {#if !viewport.compact || tabs.activeFile !== null}
+    <!-- The panel, and on a phone the drawer, hold the details of a file and nothing else. -->
+    {#if ui.place === 'view' && tabs.activeFile !== null}
       <button
         class="icon-btn open-details"
-        aria-label={viewport.compact ? 'Details' : 'Toggle right panel'}
+        aria-label={viewport.compact ? 'Details' : 'Toggle details'}
         aria-pressed={ui.detailsShown}
-        title={viewport.compact ? 'Details' : 'Toggle right panel'}
+        title={viewport.compact ? 'Details' : 'Toggle details'}
         onclick={() => ui.toggleRight()}
       >
         <PanelRight size={18} aria-hidden="true" />

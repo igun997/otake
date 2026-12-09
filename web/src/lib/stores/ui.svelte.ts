@@ -15,15 +15,13 @@ export type ViewMode = 'edit' | 'read';
 /** In a phone-sized window the details panel is a drawer from the right. */
 export type DrawerSide = 'right';
 /**
- * What is in front. A wide window knows `home` and `view` (the open tab); a phone-sized one
- * shows one place at a time, so the file list, the agent and the person have a screen each.
+ * What is in front. A wide window knows `home`, `agent` (the agent's page) and `view` (the open
+ * tab); a phone-sized one shows one place at a time, so the file list and the person have a
+ * screen each too.
  */
 export type Place = 'home' | 'files' | 'agent' | 'you' | 'view';
-/** The right panel holds the agent's room or the details of the open file. */
-export type RightMode = 'agent' | 'details';
 
 const MODE_KEY = 'otake.mode';
-const RIGHT_KEY = 'otake.right';
 
 export type ScrollRequest = { path: string; line: number; seq: number };
 export type TagRequest = { tag: string; seq: number };
@@ -32,9 +30,12 @@ export type TreeRequest = { path: string; expand: boolean; rename: boolean; seq:
 
 class UiStore {
   leftOpen = $state(true);
-  /** The right panel opens by default only where the page keeps room beside it. */
+  /** The details panel opens by default only where the page keeps room beside it. */
   rightOpen = $state(typeof window === 'undefined' || window.innerWidth >= 1100);
-  rightMode = $state<RightMode>(readStorage(RIGHT_KEY) === 'details' ? 'details' : 'agent');
+  /** The agent's sheet is open over the page. */
+  agentSheet = $state(false);
+  /** The sheet was asked for from the keyboard: it comes without its motion. */
+  agentInstant = $state(false);
   place = $state<Place>('home');
   /** The drawer that is open in a phone-sized window; the page is inert under it. */
   drawer = $state<DrawerSide | null>(null);
@@ -99,18 +100,21 @@ class UiStore {
     else this.rightOpen = !this.rightOpen;
   }
 
-  setRightMode(mode: RightMode): void {
-    this.rightMode = mode;
-    writeStorage(RIGHT_KEY, mode);
+  /** Opens the agent's sheet over the page; a phone-sized window goes to its screen. */
+  openAgent(fromKeyboard = false): void {
+    if (viewport.compact) return this.go('agent');
+    this.drawer = null;
+    this.agentInstant = fromKeyboard;
+    this.agentSheet = true;
   }
 
-  /** Brings the agent's room to the front: the right panel, or its screen on a phone. */
-  showAgent(): void {
-    if (viewport.compact) this.go('agent');
-    else {
-      this.rightOpen = true;
-      this.rightMode = 'agent';
-    }
+  closeAgent(): void {
+    this.agentSheet = false;
+  }
+
+  /** The agent's conversation is on screen: its sheet, or its page. */
+  get agentShown(): boolean {
+    return this.agentSheet || this.place === 'agent';
   }
 
   /** Closes the open drawer. */

@@ -49,10 +49,7 @@
   function review(path: string): void {
     openPath(path);
     if (viewport.compact) ui.drawer = 'right';
-    else {
-      ui.rightOpen = true;
-      ui.setRightMode('details');
-    }
+    else ui.rightOpen = true;
   }
 
   function act(item: Briefing['waiting'][number]): void {

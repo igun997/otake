@@ -9,7 +9,8 @@
   import FilesPanel from './FilesPanel.svelte';
   import SidebarFooter from './SidebarFooter.svelte';
 
-  const atHome = $derived(ui.place !== 'view' || tabs.active === null);
+  const atAgent = $derived(ui.place === 'agent');
+  const atHome = $derived(!atAgent && (ui.place !== 'view' || tabs.active === null));
   const atGraph = $derived(!atHome && tabs.active?.kind === 'graph');
 </script>
 
@@ -36,6 +37,10 @@
     <button class="nav-row" aria-current={atHome ? 'page' : undefined} onclick={openHome}>
       <span class="ico" aria-hidden="true"><House size={16} /></span>
       <span>Home</span>
+    </button>
+    <button class="nav-row" aria-current={atAgent ? 'page' : undefined} onclick={() => ui.go('agent')}>
+      <span class="ico" aria-hidden="true"><Logo size={16} /></span>
+      <span>Agent</span>
     </button>
     <button class="nav-row" title="Search (Ctrl+K)" onclick={() => ui.focusSearch()}>
       <span class="ico" aria-hidden="true"><Search size={16} /></span>

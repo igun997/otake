@@ -2,26 +2,29 @@ import { SvelteSet } from 'svelte/reactivity';
 import { api, ApiError, type Run } from '../api';
 import { errorMessage } from '../util';
 import { toasts } from './toasts.svelte';
+import { ui } from './ui.svelte';
 
 /**
- * The agent of the workspace on screen: its runs (oldest first), what the command line holds,
- * and the folder it is asked about. The server tells of every change to a run with an `agent`
+ * The agent of the workspace on screen: its runs (oldest first), what its composer holds, and
+ * the folder it is asked about. The server tells of every change to a run with an `agent`
  * event; this store then fetches that run again.
  */
 class AgentStore {
   runs = $state.raw<Run[]>([]);
-  /** False when no chat model is set up: the command line then says so. */
+  /** False when no chat model is set up: the composer then says so. */
   ready = $state(true);
   suggestions = $state.raw<string[]>([]);
   loaded = $state(false);
   /** Why the runs could not be loaded, or "". */
   error = $state('');
-  /** What the command line holds. */
+  /** What the composer holds: the dock, the sheet and the page share it. */
   draft = $state('');
   /** "" for the whole workspace, else the folder the agent is asked about. */
   scope = $state('');
-  /** Incremented to move focus into the command line. */
+  /** Incremented to move focus into the composer. */
   focusSeq = $state(0);
+  /** A run ended while its conversation was not on screen: the dock says so until it is. */
+  news = $state(false);
   /** Runs that came in or changed while this page was open: their parts arrive one by one. */
   fresh = new SvelteSet<string>();
   /** A request is on its way to the server. */
@@ -44,7 +47,7 @@ class AgentStore {
     }
   }
 
-  /** Hands the agent a request: the draft of the command line, or `ask`. */
+  /** Hands the agent a request: the draft of the composer, or `ask`. */
   async run(ask?: string): Promise<boolean> {
     const text = (ask ?? this.draft).trim();
     if (text === '' || this.busy || !this.ready) return false;
@@ -66,9 +69,11 @@ class AgentStore {
   /** The server said this run changed. */
   async changed(id: string): Promise<void> {
     try {
+      const before = this.runs.find((known) => known.id === id);
       const run = await api.agentRunGet(id);
       // A run that someone else started arrives like one of our own.
-      if (!this.runs.some((known) => known.id === id) || run.state === 'running') this.fresh.add(id);
+      if (!before || run.state === 'running') this.fresh.add(id);
+      if (before?.state === 'running' && run.state !== 'running' && !ui.agentShown) this.news = true;
       this.put(run);
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) this.runs = this.runs.filter((run) => run.id !== id);
@@ -101,7 +106,7 @@ class AgentStore {
     }
   }
 
-  /** Points the agent at a folder ("" for the whole workspace) and puts the cursor in the command line. */
+  /** Points the agent at a folder ("" for the whole workspace) and puts the cursor in the composer. */
   ask(scope: string): void {
     this.scope = scope;
     this.focusSeq++;
@@ -114,6 +119,7 @@ class AgentStore {
     this.loaded = false;
     this.error = '';
     this.draft = '';
+    this.news = false;
     this.scope = '';
     this.fresh.clear();
   }

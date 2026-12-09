@@ -1,7 +1,7 @@
 <script lang="ts">
   // One request to the agent: what was asked, what it is doing, and what came of it: a view
   // drawn from blocks, and a plan a person applies. Nothing in a plan happens before Apply.
-  import { Check, Pin, PinOff, Trash2 } from '@lucide/svelte';
+  import { Check, ChevronRight, Pin, PinOff, Trash2 } from '@lucide/svelte';
   import type { Run } from '../api';
   import { agent } from '../stores/agent.svelte';
   import { session } from '../stores/session.svelte';
@@ -124,8 +124,22 @@
   <li class="run" class:fresh>
     <p class="ask">{run.ask}</p>
 
-    {#if run.steps.length > 0 || running}
-      <ol class="steps" aria-label="What the agent did">
+    <!-- Once a run has ended its steps fold into one line that opens. -->
+    {#if !running && run.steps.length > 0}
+      <details class="worked" open={run.state === 'failed'}>
+        <summary>
+          <Check size={14} aria-hidden="true" />
+          <span>{run.steps.length} {run.steps.length === 1 ? 'step' : 'steps'}</span>
+          <ChevronRight size={14} aria-hidden="true" class="chev" />
+        </summary>
+        <ol class="steps" aria-label="What the agent did">
+          {#each run.steps as step, index (index)}
+            <li class="step"><Check size={14} aria-hidden="true" /><span>{step}</span></li>
+          {/each}
+        </ol>
+      </details>
+    {:else if running}
+      <ol class="steps" aria-label="What the agent is doing">
         {#each run.steps as step, index (index)}
           {@const now = running && index === run.steps.length - 1}
           <li class="step" class:now>
@@ -171,6 +185,43 @@
     border-radius: var(--radius-xl) var(--radius-xl) 4px var(--radius-xl);
     background: var(--accent-soft);
     overflow-wrap: anywhere;
+  }
+
+  .worked > summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 28px;
+    padding: 2px 8px 2px 0;
+    border-radius: var(--radius);
+    color: var(--text-muted);
+    font-size: 13px;
+    list-style: none;
+    cursor: pointer;
+  }
+
+  .worked > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .worked > summary:hover {
+    color: var(--text);
+  }
+
+  .worked > summary > :global(svg:first-child) {
+    color: var(--accent-text);
+  }
+
+  .worked > summary > :global(.chev) {
+    transition: rotate 150ms ease-out;
+  }
+
+  .worked[open] > summary > :global(.chev) {
+    rotate: 90deg;
+  }
+
+  .worked > .steps {
+    margin-top: 6px;
   }
 
   .steps {

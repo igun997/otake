@@ -12,6 +12,7 @@
     align = 'center',
     bare = false,
     closable = true,
+    instant = false,
     onclose,
     children,
   }: {
@@ -21,7 +22,7 @@
      * sm 400px (prompts), md 520px (forms and lists), lg 760px (diagram), search 620px at the top,
      * settings 1150 by 715px. On a phone md, lg and settings fill the window; search takes its full width.
      */
-    width?: 'sm' | 'md' | 'lg' | 'search' | 'settings';
+    width?: 'sm' | 'md' | 'lg' | 'search' | 'settings' | 'agent';
     align?: 'center' | 'top';
     /** No header: the content draws its own layout. The title is still read by screen readers. */
     bare?: boolean;
@@ -31,6 +32,8 @@
      * no Escape key to leave by.
      */
     closable?: boolean;
+    /** Asked for from the keyboard, so it comes without its motion. */
+    instant?: boolean;
     onclose?: () => void;
     children: Snippet;
   } = $props();
@@ -83,7 +86,8 @@
   bind:this={dialog}
   class="modal modal-{width} modal-{align}"
   class:modal-bare={bare}
-  class:modal-fill={width === 'md' || width === 'lg' || width === 'settings'}
+  data-instant={instant ? '' : undefined}
+  class:modal-fill={width === 'md' || width === 'lg' || width === 'settings' || width === 'agent'}
   aria-labelledby={titleId}
   onclose={handleClose}
   onclick={handleBackdrop}
@@ -145,6 +149,52 @@
 
   .modal-search {
     width: min(620px, calc(100dvw - 32px));
+  }
+
+  /* The agent's sheet, most of the window. It arrives from the dock at the foot; asked for
+     from the keyboard it is just there, and it always leaves at once. */
+  .modal-agent {
+    width: min(980px, calc(100dvw - 48px));
+    height: min(880px, calc(100dvh - 64px));
+    border-radius: 24px;
+  }
+
+  .modal-agent[open]:not([data-instant]) {
+    opacity: 1;
+    transform-origin: center bottom;
+    transition-property: opacity, scale, translate;
+    transition-duration: 240ms;
+    transition-timing-function: var(--ease);
+  }
+
+  @starting-style {
+    .modal-agent[open]:not([data-instant]) {
+      opacity: 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .modal-agent[open]:not([data-instant]) {
+      scale: 1;
+      translate: 0 0;
+    }
+
+    @starting-style {
+      .modal-agent[open]:not([data-instant]) {
+        scale: 0.96;
+        translate: 0 12px;
+      }
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .modal-agent[open]:not([data-instant]) {
+      transition-duration: 100ms;
+    }
+  }
+
+  .modal-agent::backdrop {
+    backdrop-filter: blur(3px);
   }
 
   .modal-settings {

@@ -113,19 +113,19 @@ The names in code are older than this file and were kept:
 
 Rooms+ — decided from `web/proto/revamp` (branch `proto-revamp`), mixed from Console and Briefing
 
-- Base: Rooms. Files come first; the agent is a room of its own (the middle button of the bar on
-  a phone, a panel beside the page on a wide window). Soft cards on tinted paper.
+- Base: Rooms. Files come first; the agent has a place of its own (the middle button of the bar
+  on a phone, a page in the sidebar of a wide window). Soft cards on tinted paper.
 - Adopted from Briefing: home. A band on the deepest teal with the day's figures in large
   numerals, then what waits for a person, the views the agent built, and what changed since
   yesterday.
-- Adopted from Console: the command line. One field at the foot of the page on every screen
-  (above the bar of places on a phone): a prompt, mono text, a Run button. What it starts shows
-  in the agent's room, which opens.
-- Left behind from Rooms: the greeting with an "ask" card on home (the command line is that),
-  the folder list on home (Files has it), the agent's button raised out of the bar (it would sit
-  on the command line).
-- Left behind from Console: flat lists without cards, mono capitals for labels, runs as a sheet
-  over the page.
+- Adopted from Console: one field for the agent at the foot of the page on every screen (above
+  the bar of places on a phone). It is now the dock, decided from the prototype
+  `proto/agent-ux` (float, dock or panel: dock).
+- Left behind from Rooms: the greeting with an "ask" card on home (the dock is that), the
+  folder list on home (Files has it), the agent's button raised out of the bar (it would sit on
+  the dock), the agent in the panel beside the page (the panel is the details of a file).
+- Left behind from Console: flat lists without cards, mono capitals for labels, the prompt
+  sign, mono text and the Run button of the command line.
 - Left behind from Briefing: the conversation as the home page, the dark bar of places.
 - Left behind from the reference picture: a Tasks tab (Otake has no tasks), sparkle and emoji,
   a picture behind the greeting, a microphone in the field.
@@ -155,7 +155,8 @@ Rooms+ — decided from `web/proto/revamp` (branch `proto-revamp`), mixed from C
 
 ## Type
 
-- One sans and one mono. Mono is for what is typed to the agent, for paths and for ids.
+- One sans and one mono. Mono is for code, for paths and for ids. What is typed to the agent
+  is in the sans.
 - **figure** (40px, 600, tracking -0.03em, tabular) is only for the numbers on a band and the
   count of a card. Titles are 22px/600 with -0.01em; body is 15px/1.5.
 - Headings balance their lines; paragraphs are at most 65 characters wide.
@@ -179,9 +180,28 @@ Rooms+ — decided from `web/proto/revamp` (branch `proto-revamp`), mixed from C
 - A job on a file (video, audio, image, PDF) shows one bar for the whole job and its stages
   under it: done stages get a check, the running one a spinner.
 - Pressing a button scales it to 0.97. Keyboard actions and switching places do not animate.
+- The agent's sheet rises 12px and fades in over 240ms when a pointer opens it, is just there
+  when the keyboard does, and always leaves at once.
+- A scrollbar is thin and faint until the pointer or the keyboard is in what it scrolls.
 
 ## The agent
 
+- **The dock** is at the foot of every page but the agent's own: a pill, at most 680px wide, a
+  text field that grows to five lines and a round send button. Enter sends, Shift+Enter breaks
+  the line, Ctrl+J puts the cursor in it. A folder asked about is a chip in the pill.
+- What the dock sends opens **the sheet**: the conversation over the page, at most 980 by 880px
+  (a phone goes to the agent's screen instead). With the sheet closed, a chip above the dock
+  says what the agent is doing, then that it answered, until the conversation is looked at.
+- **The agent's page** (sidebar, Agent; the middle button of a phone's bar) is the same
+  conversation in the page column. The thread and the composer share one column of 760px. With
+  nothing asked yet the greeting, the composer and the suggestions stand in the middle.
+- **The composer** of the sheet and the page is a card: the text on top, under it the folder
+  as a chip and the send button. The send button is the accent only when there is something to
+  send; while the agent works it holds a spinner.
+- **While the agent works** a ring of colour circles the composer and the dock: one
+  gradient that turns once in 2.6s, with a soft copy behind it on the web. It is the only place with more
+  than the brand's hues, and it stands still under reduced motion.
+- The steps of a run fold into one line ("5 steps") when it ends; a failed run stays open.
 - What the agent hands back is drawn from data, with the same parts everywhere: text, figures,
   bars, a table, sources. A view can be pinned to home.
 - The agent changes a workspace only through a plan: every change is a line a person can
