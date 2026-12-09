@@ -109,6 +109,8 @@ const editorTheme = EditorView.theme({
     fontWeight: '500',
     color: 'var(--text)',
     backgroundColor: 'transparent',
+    // The editor's own buttons come with a gradient; these are the app's flat ones.
+    backgroundImage: 'none',
     border: '1px solid var(--border-strong)',
     borderRadius: 'var(--radius)',
   },
@@ -163,10 +165,57 @@ const editorTheme = EditorView.theme({
   '@media (pointer: coarse)': {
     '.cm-search input, .cm-panel input': {
       height: '44px',
+      // Below 16 px, iOS zooms the page in when the field takes focus.
+      fontSize: '16px',
     },
     '.cm-panel button': {
       height: '44px',
       padding: '0 16px',
+    },
+    // The find bar on a phone: each field takes a row of its own, the buttons and switches wrap
+    // under it with room between them, and the close button keeps the top right corner.
+    '.cm-panel.cm-search': {
+      position: 'relative',
+      display: 'flex',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: '8px',
+      padding: '8px 52px 8px 8px',
+    },
+    '.cm-panel.cm-search br': {
+      display: 'none',
+    },
+    '.cm-panel.cm-search input.cm-textfield': {
+      flex: '1 1 100%',
+      margin: '0',
+    },
+    '.cm-panel.cm-search .cm-button': {
+      margin: '0',
+    },
+    '.cm-panel.cm-search label': {
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: '8px',
+      minHeight: '44px',
+      margin: '0 4px 0 0',
+      fontSize: '14px',
+    },
+    '.cm-panel.cm-search input[type=checkbox]': {
+      width: '20px',
+      height: '20px',
+      margin: '0',
+      padding: '0',
+    },
+    '.cm-panel.cm-search button[name=close]': {
+      position: 'absolute',
+      top: '8px',
+      right: '4px',
+      width: '44px',
+      height: '44px',
+      padding: '0',
+      border: '0',
+      fontSize: '22px',
+      color: 'var(--text-muted)',
     },
     '.cm-tooltip.cm-tooltip-autocomplete': {
       maxWidth: 'calc(100vw - 16px)',

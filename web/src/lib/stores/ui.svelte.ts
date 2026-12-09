@@ -42,6 +42,8 @@ class UiStore {
   treeRequest = $state<TreeRequest | null>(null);
   /** Incremented to move focus into the search input. */
   searchFocusSeq = $state(0);
+  /** Incremented to open the find bar of the note being edited (a touch screen has no Ctrl+F). */
+  findSeq = $state(0);
   /** Path of the note whose body should take focus: a new note, or a title finished in Editing mode. */
   editorFocusPath = $state<string | null>(null);
 

@@ -166,6 +166,12 @@ is no TLS built in: put a reverse proxy in front on a network you do not trust.
 
 `--token` or `OTAKE_TOKEN` gives an admin token for one run without storing it; `otake serve` accepts it next to the stored tokens. The Docker image is set up this way.
 
+The server's page also works on a phone. There the file list and the details panel are drawers
+opened from the top bar (swipe them away, or tap beside them), dialogs fill the screen, and
+everything is sized for a finger. What a desktop does by dragging or with a shortcut has a
+touch way: Move to in a file's menu, Find in note in the menu of the note on screen, pinch to
+zoom the graph.
+
 To work on a server's workspace from the desktop: Settings, Servers, add the server and sign
 in with the email and password of your account there (admins: with an access token), then link
 a workspace to it or clone one from it. Both sides keep working

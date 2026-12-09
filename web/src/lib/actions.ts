@@ -22,6 +22,8 @@ export function invalidName(name: string): string | null {
 
 /** Opens a file in a tab (folders are only revealed in the tree). */
 export function openPath(path: string): void {
+  // On a phone the file list is a drawer over the page: opening a file, even the one on screen, puts it away.
+  ui.closeDrawer();
   const entry = workspace.entry(path);
   if (!entry) {
     toasts.show('That file no longer exists.', 'error');
@@ -32,6 +34,7 @@ export function openPath(path: string): void {
 }
 
 export function openGraph(): void {
+  ui.closeDrawer();
   tabs.openGraph();
 }
 

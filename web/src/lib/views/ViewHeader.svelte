@@ -8,6 +8,8 @@
   import { viewport } from '../stores/viewport.svelte';
   import { basename, countWords, noteTitle } from '../util';
   import { fileMenu } from './fileMenu';
+  import type { MenuEntry } from '../stores/menu.svelte';
+  import { session } from '../stores/session.svelte';
 
   // The top bar of the editor column. A file shows its path as breadcrumbs; the graph view passes its title.
   // Views pass their own controls as `actions`. Without a file open it shows only the sidebar and right panel toggles.
@@ -29,6 +31,13 @@
 
   const note = $derived(active?.kind === 'note' ? docs.get(active.path) : undefined);
   const text = $derived(note?.text ?? '');
+
+  /** The More menu of the open file. A note being edited also offers its find bar, which only Ctrl+F opened. */
+  function moreMenu(file: string): MenuEntry[] {
+    const items = fileMenu(file, () => ui.revealInTree(file, { rename: true }));
+    if (!note || ui.mode !== 'edit' || !session.canWrite) return items;
+    return [{ label: 'Find in note', run: () => ui.findSeq++ }, 'separator', ...items];
+  }
 </script>
 
 <header class="top">
@@ -75,7 +84,7 @@
         aria-label="More"
         title="More"
         aria-haspopup="menu"
-        onclick={(e) => menu.openAt(e.currentTarget, fileMenu(file, () => ui.revealInTree(file, { rename: true })))}
+        onclick={(e) => menu.openAt(e.currentTarget, moreMenu(file))}
       >
         <Ellipsis size={18} aria-hidden="true" />
       </button>

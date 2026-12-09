@@ -19,20 +19,21 @@
       <ChevronDown size={12} aria-hidden="true" />
     </button>
     <div class="head-actions">
+      {#if !viewport.compact}
+        <button class="icon-btn" aria-label="Collapse sidebar" title="Collapse sidebar" onclick={() => ui.toggleLeft()}>
+          <PanelLeft size={16} aria-hidden="true" />
+        </button>
+      {/if}
       {#if session.canWrite}
         <button class="icon-btn" aria-label="New note" title="New note" onclick={() => createNote('')}>
           <SquarePen size={16} aria-hidden="true" />
         </button>
       {/if}
       {#if viewport.compact}
-        <!-- The drawer's way out, and where focus lands when it opens. -->
+        <!-- The drawer's way out, in its far corner, and where focus lands when it opens. -->
         <!-- svelte-ignore a11y_autofocus -->
         <button class="icon-btn" aria-label="Close menu" title="Close menu" autofocus onclick={() => ui.closeDrawer('left')}>
           <X size={18} aria-hidden="true" />
-        </button>
-      {:else}
-        <button class="icon-btn" aria-label="Collapse sidebar" title="Collapse sidebar" onclick={() => ui.toggleLeft()}>
-          <PanelLeft size={16} aria-hidden="true" />
         </button>
       {/if}
     </div>

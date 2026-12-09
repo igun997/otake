@@ -2,6 +2,8 @@
   import { tick } from 'svelte';
   import type { Snippet } from 'svelte';
   import { X } from '@lucide/svelte';
+  import { modals } from '../stores/modals.svelte';
+  import ToastItems from './ToastItems.svelte';
 
   let {
     open = $bindable(false),
@@ -35,6 +37,15 @@
 
   let dialog = $state<HTMLDialogElement>();
   const titleId = `modal-title-${Math.random().toString(36).slice(2, 9)}`;
+
+  // Messages raised while this dialog is the one in front are shown in it: a toast outside a modal
+  // dialog can be neither read out nor dismissed, and what is done in here has no other answer.
+  const id = Symbol('modal');
+  $effect(() => {
+    if (!open) return;
+    modals.opened(id);
+    return () => modals.closed(id);
+  });
 
   // Keep the native dialog in step with the open flag. showModal() gives focus trapping and Escape.
   $effect(() => {
@@ -93,6 +104,9 @@
       {/if}
       <div class="modal-body">
         {@render children()}
+      </div>
+      <div class="modal-toasts" aria-live="polite">
+        {#if modals.top === id}<ToastItems />{/if}
       </div>
       {#if bare}
         <button
@@ -236,5 +250,17 @@
     .modal-close-touch {
       display: inline-flex;
     }
+  }
+
+  /* Messages over the foot of the dialog, where the page shows its toasts. Only they take input. */
+  .modal-toasts {
+    position: absolute;
+    inset: auto 16px calc(16px + env(safe-area-inset-bottom, 0px));
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    pointer-events: none;
   }
 </style>

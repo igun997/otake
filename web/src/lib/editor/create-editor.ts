@@ -2,7 +2,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { Annotation, EditorState, type Extension } from '@codemirror/state';
 import { EditorView, keymap, placeholder } from '@codemirror/view';
 import { indentWithTab } from '@codemirror/commands';
-import { search, searchKeymap } from '@codemirror/search';
+import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
 import { minimalSetup } from 'codemirror';
 import { fileInsertion } from './attachments';
 import { frontMatter } from './front-matter';
@@ -23,6 +23,8 @@ export type EditorHooks = {
 export type EditorHandle = {
   setText: (text: string) => void;
   scrollToLine: (line: number) => void;
+  /** Opens the find and replace bar, as Ctrl+F does. */
+  find: () => void;
   focus: () => void;
   destroy: () => void;
 };
@@ -80,6 +82,9 @@ export function createEditor(parent: HTMLElement, initial: string, hooks: Editor
         effects: EditorView.scrollIntoView(target.from, { y: 'start' }),
       });
       view.focus();
+    },
+    find() {
+      openSearchPanel(view);
     },
     focus() {
       view.focus();

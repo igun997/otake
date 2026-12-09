@@ -27,6 +27,8 @@
   const FIT_PADDING = 60;
   /** Width kept free right of the graph for the label of the rightmost node. */
   const LABEL_ROOM = 150;
+  /** With this few notes every label is drawn at any zoom: there is room, and dots alone say nothing. */
+  const ALWAYS_LABELLED = 40;
   /** A handful of notes is not blown up to fill the canvas. */
   const MAX_FIT_ZOOM = 1.5;
   const SETTLE_TICKS = 300;
@@ -135,7 +137,7 @@
         ctx.lineWidth = 2 / scale;
         ctx.stroke();
       }
-      if (scale > 0.6 || node === hovered || node.id === activePath) {
+      if (scale > 0.6 || nodes.length <= ALWAYS_LABELLED || node === hovered || node.id === activePath) {
         ctx.font = `${12 / scale}px ${getComputedStyle(document.body).fontFamily}`;
         ctx.fillStyle = colors.label;
         ctx.fillText(node.title, node.x + r + 3 / scale, node.y + 4 / scale);
@@ -419,11 +421,14 @@
       minY = Math.min(minY, node.y - r);
       maxY = Math.max(maxY, node.y + r);
     }
-    // Labels are drawn right of their node at a fixed screen size: keep room for them.
-    const fitX = (width - 2 * FIT_PADDING - LABEL_ROOM) / Math.max(maxX - minX, 1);
-    const fitY = (height - 2 * FIT_PADDING) / Math.max(maxY - minY, 1);
+    // Labels are drawn right of their node at a fixed screen size: keep room for them. A phone's
+    // canvas is too narrow for the full margins: there they take a share of its width instead.
+    const pad = Math.min(FIT_PADDING, width * 0.08);
+    const room = Math.min(LABEL_ROOM, width * 0.3);
+    const fitX = (width - 2 * pad - room) / Math.max(maxX - minX, 1);
+    const fitY = (height - 2 * pad) / Math.max(maxY - minY, 1);
     scale = Math.min(MAX_FIT_ZOOM, Math.max(MIN_ZOOM, Math.min(fitX, fitY)));
-    panX = -((minX + maxX) / 2) * scale - LABEL_ROOM / 2;
+    panX = -((minX + maxX) / 2) * scale - room / 2;
     panY = -((minY + maxY) / 2) * scale;
     schedule();
     return true;

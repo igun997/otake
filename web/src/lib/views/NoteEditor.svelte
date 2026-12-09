@@ -47,6 +47,15 @@
     untrack(() => editor?.setText(doc.text));
   });
 
+  // "Find in note" from the top bar's menu: the way to the find bar without a keyboard.
+  let findSeen = untrack(() => ui.findSeq);
+  $effect(() => {
+    const seq = ui.findSeq;
+    if (seq === findSeen) return;
+    findSeen = seq;
+    untrack(() => editor?.find());
+  });
+
   // Outline and backlink clicks scroll the editor to a line.
   $effect(() => {
     const req = ui.scrollRequest;
