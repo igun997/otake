@@ -229,7 +229,7 @@
   .page {
     max-width: calc(var(--page-w) + 2 * var(--page-pad));
     margin: 0 auto;
-    padding: 80px var(--page-pad) 30vh;
+    padding: 80px var(--page-pad) 30dvh;
   }
 
   @container (max-width: 900px) {
@@ -244,6 +244,24 @@
     font-weight: 700;
     line-height: 1.2;
     overflow-wrap: anywhere;
+  }
+
+  /* A phone: less space above the title, and a smaller title so a long name wraps less. */
+  @container (max-width: 480px) {
+    .page {
+      padding-top: 32px;
+    }
+
+    .page-title {
+      font-size: 30px;
+    }
+  }
+
+  /* A phone turned sideways is short: the page keeps less space above the title. */
+  @media (pointer: coarse) and (max-height: 540px) {
+    .page {
+      padding-top: 32px;
+    }
   }
 
   .title {
@@ -336,5 +354,19 @@
   .center {
     padding: 24px;
     text-align: center;
+  }
+
+  /* A finger: the title is a rename button; its hit area reaches 4 px past the text, to 44 px tall,
+     without moving the title. */
+  @media (pointer: coarse) {
+    .title {
+      position: relative;
+    }
+
+    .title::after {
+      content: '';
+      position: absolute;
+      inset: -4px 0;
+    }
   }
 </style>

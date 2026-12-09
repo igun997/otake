@@ -104,4 +104,15 @@
   .actions .btn[aria-pressed='true'] {
     background: var(--bg-active);
   }
+
+  /* A finger: the buttons are as tall as the other touch buttons (the small size is 36 px). */
+  @media (pointer: coarse) {
+    .actions .btn {
+      height: var(--target-size);
+    }
+
+    .actions {
+      gap: 8px;
+    }
+  }
 </style>

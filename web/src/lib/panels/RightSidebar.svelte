@@ -473,4 +473,16 @@
     align-self: flex-start;
     margin: 2px 8px 0;
   }
+
+  /* A finger: every row of the panel is 44 px tall. The mouse keeps the compact rows above. */
+  @media (pointer: coarse) {
+    .item,
+    .group-title {
+      min-height: var(--target-size);
+    }
+
+    .show-more {
+      height: var(--target-size);
+    }
+  }
 </style>

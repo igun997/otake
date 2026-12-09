@@ -61,6 +61,6 @@
 <style>
   /* The editor is as tall as its text: the note page scrolls. */
   .editor :global(.cm-editor) {
-    min-height: 60vh;
+    min-height: 60dvh;
   }
 </style>

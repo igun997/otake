@@ -530,4 +530,17 @@
   .ai > .btn {
     align-self: flex-start;
   }
+
+  /* A finger: a speaker's name is a 44 px button to rename it, and its field is the touch field height. */
+  @media (pointer: coarse) {
+    .speaker-name {
+      min-height: var(--target-size);
+      display: inline-flex;
+      align-items: center;
+    }
+
+    .speaker-input {
+      height: var(--target-size);
+    }
+  }
 </style>

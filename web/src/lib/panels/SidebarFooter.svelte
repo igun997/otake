@@ -172,4 +172,11 @@
   .dot-unavailable {
     background: var(--danger);
   }
+
+  /* A finger: the status rows that open settings or start a sync are 44 px tall. */
+  @media (pointer: coarse) {
+    button.line {
+      height: var(--target-size);
+    }
+  }
 </style>

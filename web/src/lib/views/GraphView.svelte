@@ -50,6 +50,8 @@
   let dragging: GNode | null = null;
   let panFrom: { x: number; y: number } | null = null;
   let travelled = 0;
+  /** Where the pointer went down: a press that ends near it is a tap on a note. */
+  let downAt = { x: 0, y: 0 };
   let frame = 0;
   let fitPending = true;
 
@@ -237,10 +239,53 @@
     else void createLinkedNote(node.title);
   }
 
+  /** Every finger or pen on the canvas, by pointer id. One pointer pans or drags a note; two pinch. */
+  const pointers = new Map<number, { x: number; y: number }>();
+  /** The gap and midpoint of the two fingers at the last step of a pinch. */
+  let pinch: { gap: number; x: number; y: number } | null = null;
+
+  function gapOf(a: { x: number; y: number }, b: { x: number; y: number }): number {
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  }
+
+  /** Sets the zoom to `next` and keeps the graph point under the screen point (client coordinates) in place. */
+  function zoomTo(next: number, clientX: number, clientY: number): void {
+    const rect = canvas?.getBoundingClientRect();
+    if (!rect) return;
+    const px = clientX - rect.left - width / 2;
+    const py = clientY - rect.top - height / 2;
+    const clamped = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next));
+    const ratio = clamped / scale;
+    panX = px - (px - panX) * ratio;
+    panY = py - (py - panY) * ratio;
+    scale = clamped;
+  }
+
+  /** Lets go of the note being dragged, if any: it settles back into the layout. */
+  function releaseNode(): void {
+    if (!dragging) return;
+    dragging.fx = null;
+    dragging.fy = null;
+    dragging = null;
+    sim?.alphaTarget(0);
+  }
+
   function onPointerDown(event: PointerEvent): void {
+    canvas?.setPointerCapture(event.pointerId);
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.size === 2) {
+      // A second finger makes a pinch: a note the first finger holds is let go, and the pair is never a tap.
+      releaseNode();
+      panFrom = null;
+      travelled = Infinity;
+      const [a, b] = [...pointers.values()];
+      if (a && b) pinch = { gap: gapOf(a, b), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      return;
+    }
+    if (pointers.size > 2) return;
     const node = nodeAt(toWorld(event.clientX, event.clientY));
     travelled = 0;
-    canvas?.setPointerCapture(event.pointerId);
+    downAt = { x: event.clientX, y: event.clientY };
     if (node) {
       dragging = node;
       node.fx = node.x;
@@ -252,11 +297,26 @@
   }
 
   function onPointerMove(event: PointerEvent): void {
+    if (pointers.has(event.pointerId)) pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pinch) {
+      const [a, b] = [...pointers.values()];
+      if (!a || !b) return;
+      const gap = gapOf(a, b);
+      const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      // The view moves with the fingers' midpoint, then zooms by how far the fingers spread or close.
+      panX += mid.x - pinch.x;
+      panY += mid.y - pinch.y;
+      if (pinch.gap > 0) zoomTo(scale * (gap / pinch.gap), mid.x, mid.y);
+      pinch = { gap, x: mid.x, y: mid.y };
+      schedule();
+      return;
+    }
     if (dragging) {
       const point = toWorld(event.clientX, event.clientY);
       dragging.fx = point.x;
       dragging.fy = point.y;
-      travelled += 1;
+      // A tap is a press that stays put, so what counts is how far the finger is from where it went down.
+      travelled = Math.hypot(event.clientX - downAt.x, event.clientY - downAt.y);
       schedule();
       return;
     }
@@ -278,13 +338,16 @@
     }
   }
 
-  function onPointerUp(): void {
+  function onPointerUp(event: PointerEvent): void {
+    pointers.delete(event.pointerId);
+    if (pinch) {
+      // The finger still down does not pan or tap until it is lifted and put down again.
+      if (pointers.size < 2) pinch = null;
+      return;
+    }
     if (dragging) {
       const node = dragging;
-      dragging = null;
-      node.fx = null;
-      node.fy = null;
-      sim?.alphaTarget(0);
+      releaseNode();
       if (travelled < 4) open(node);
     }
     panFrom = null;
@@ -296,14 +359,7 @@
     if (!el) return;
     const onWheel = (event: WheelEvent): void => {
       event.preventDefault();
-      const rect = el.getBoundingClientRect();
-      const px = event.clientX - rect.left - width / 2;
-      const py = event.clientY - rect.top - height / 2;
-      const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, scale * Math.exp(-event.deltaY * 0.0015)));
-      const ratio = next / scale;
-      panX = px - (px - panX) * ratio;
-      panY = py - (py - panY) * ratio;
-      scale = next;
+      zoomTo(scale * Math.exp(-event.deltaY * 0.0015), event.clientX, event.clientY);
       schedule();
     };
     el.addEventListener('wheel', onWheel, { passive: false });
@@ -428,7 +484,7 @@
 
   .status {
     position: absolute;
-    left: 16px;
+    left: max(16px, env(safe-area-inset-left, 0px));
     top: 12px;
     margin: 0;
     display: flex;
@@ -440,8 +496,8 @@
   /* A floating control: a menu-like chip over the canvas. */
   .tools {
     position: absolute;
-    right: 12px;
-    bottom: 12px;
+    right: max(12px, env(safe-area-inset-right, 0px));
+    bottom: max(12px, env(safe-area-inset-bottom, 0px));
   }
 
   .chip-btn {
@@ -463,5 +519,14 @@
 
   .chip-btn:active {
     background: var(--bg-active);
+  }
+
+  /* A finger: Reset view is a 44 px button. Mouse sizes stay above. */
+  @media (pointer: coarse) {
+    .chip-btn {
+      height: var(--target-size);
+      padding: 0 16px;
+      font-size: 14px;
+    }
   }
 </style>
