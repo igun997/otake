@@ -2424,4 +2424,39 @@ mod tests {
         assert_eq!(media.suggestions[0].meant, "MOM");
         assert_eq!(media.suggestions[0].count, 4);
     }
+
+    #[test]
+    fn a_plugin_of_a_workspace_is_understood() {
+        let plugins: WorkspacePlugins = serde_json::from_value(json!({
+            "plugins": [{
+                "id": "invoices", "name": "Invoices", "description": "", "version": "1.2.0",
+                "provides": {"connector": true, "tools": true, "processors": [], "views": true},
+                "permissions": {"network": ["api.example.com"], "files": false},
+                "enabled": true, "folders": [], "tools": [],
+                "links": [{"id": "l1", "folder": "", "remote": {"id": "r1", "name": "Shared"},
+                           "state": "elsewhere", "pending": 0, "message": null, "last_sync": null}],
+                "views": [{"id": "settings", "title": "Settings", "place": "settings"}],
+                "problem": null,
+                "auth": {"ready": true, "redirect_uri": "https://otake.example/cb", "account": null}
+            }]
+        }))
+        .unwrap();
+        let plugin = &plugins.plugins[0];
+        assert!(plugin.provides.connector);
+        assert_eq!(plugin.links[0].state, LinkState::Elsewhere);
+        assert_eq!(plugin.views[0].place, ViewPlace::Settings);
+
+        let view: View = serde_json::from_value(json!({
+            "title": "Settings",
+            "blocks": [{"type": "text", "text": "Hi"}],
+            "fields": [
+                {"key": "token", "label": "Token", "kind": "secret", "value": "", "options": [], "hint": null},
+                {"key": "on", "label": "On", "kind": "toggle", "value": true, "options": [], "hint": null}
+            ],
+            "actions": [{"id": "save", "label": "Save", "confirm": null, "primary": true}]
+        }))
+        .unwrap();
+        assert_eq!(view.fields[0].kind, FieldKind::Secret);
+        assert_eq!(view.fields[1].value, FieldValue::Flag(true));
+    }
 }
