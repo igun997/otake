@@ -111,9 +111,12 @@
       {/if}
     </div>
 
-    <aside class="side" aria-label="File details">
-      <AiPanel {path} {kind} media={data?.media ?? null} minutes={data?.minutes ?? null} />
-    </aside>
+    <!-- A document is read in the viewer itself: a second copy of its text beside it says nothing. -->
+    {#if !readsText}
+      <aside class="side" aria-label="File details">
+        <AiPanel {path} {kind} media={data?.media ?? null} minutes={data?.minutes ?? null} />
+      </aside>
+    {/if}
   </div>
 </div>
 {/if}

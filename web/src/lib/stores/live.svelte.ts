@@ -71,8 +71,10 @@ function onMessage(message: LiveMessage): void {
       return;
     case 'status':
       if (workspace.active) void workspace.loadStatus().catch(report);
-      if (workspace.active) void pluginsStore.load().catch(report);
       briefing.stale();
+      return;
+    case 'plugins':
+      if (workspace.active) void pluginsStore.load().catch(report);
       return;
     case 'agent':
       if (workspace.active) void agent.changed((message.data as { run: string }).run);
@@ -88,6 +90,10 @@ function onMessage(message: LiveMessage): void {
       const { path, mtime } = message.data as { path: string; mtime: number };
       docs.onDiskChange(path, mtime);
       meta.onChanged(path);
+      // A file that is not a note is shown with its size, which the tree holds.
+      if (workspace.active && workspace.entry(path)?.kind !== 'note') {
+        void workspace.loadTree().catch(report);
+      }
       return;
     }
     case 'meta': {

@@ -291,7 +291,8 @@
     scale: 0.97;
   }
 
-  .job {
+  .job,
+  .plugin-card {
     padding: 16px;
   }
 

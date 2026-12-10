@@ -32,8 +32,10 @@
     <dd>The folders a workspace hands to it</dd>
   {/if}
 
-  <dt>Sign in</dt>
-  <dd>{approval.scopes.length > 0 ? approval.scopes.join(', ') : 'Nothing'}</dd>
+  {#if approval.scopes.length > 0}
+    <dt>Sign-in</dt>
+    <dd>An account of yours, with access to: {approval.scopes.join(', ')}</dd>
+  {/if}
 </dl>
 
 <style>

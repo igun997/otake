@@ -348,7 +348,7 @@ async fn run(
 ) {
     let _running = Arc::clone(&slot.run).lock_owned().await;
     slot.set_progress("syncing", 0, None);
-    session.announce_status();
+    session.announce_plugins();
     match pass(&state, &session, &plugin, &link, &slot).await {
         Ok(left) if left.is_empty() => slot.set_progress("idle", 0, None),
         // In step but for these: said with the link, and tried again by every pass.
@@ -367,7 +367,7 @@ async fn run(
             slot.set_progress("failed", 0, Some(e.to_string()));
         }
     }
-    session.announce_status();
+    session.announce_plugins();
     let mut queue = lock(&slot.queue);
     queue.running = false;
     queue.last_pass = Some(Instant::now());
@@ -762,7 +762,7 @@ pub(super) async fn link_create(
     // The instance was started without this folder in its hands.
     state.plugins.stop(&plugin, Some(&session.id()));
     lock(&state.plugins.links.slot(&session, &plugin, &link.id).queue).requested = true;
-    session.announce_status();
+    session.announce_plugins();
     Ok((StatusCode::CREATED, Json(json!(link))))
 }
 
@@ -789,7 +789,7 @@ pub(super) async fn link_delete(
     let _ = std::fs::remove_file(Local::dir(&session, &plugin).join(Ledger::file(&id)));
     state.plugins.links.forget(&session.id(), &plugin, &id);
     state.plugins.stop(&plugin, Some(&session.id()));
-    session.announce_status();
+    session.announce_plugins();
     Ok(StatusCode::NO_CONTENT)
 }
 

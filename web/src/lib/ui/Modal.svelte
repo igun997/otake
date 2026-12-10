@@ -239,7 +239,8 @@
     overflow: auto;
   }
 
-  .modal-bare .modal-body {
+  /* Only this dialog's own body: a dialog opened from inside a bare one keeps its padding. */
+  .modal-bare > .modal-inner > .modal-body {
     flex: 1 1 auto;
     gap: 0;
     padding: 0;
@@ -288,7 +289,7 @@
     }
 
     /* The query stays put; the results under it scroll. */
-    .modal-search.modal-bare .modal-body {
+    .modal-search.modal-bare > .modal-inner > .modal-body {
       overflow: hidden;
     }
 

@@ -50,6 +50,8 @@ pub enum Event {
     Remote,
     /// The workspace's settings changed.
     Settings,
+    /// What plugins do here changed: one was switched, signed in or out, or a link moved on.
+    Plugins,
     /// An agent run changed (a step, its answer, a plan item applied).
     Agent { run: String },
 }
@@ -307,6 +309,11 @@ impl Session {
     /// Tell listeners that this workspace's status changed: the storage sync reports through it.
     pub fn announce_status(&self) {
         self.emit(Event::Status);
+    }
+
+    /// Tell listeners that what plugins do in this workspace changed.
+    pub fn announce_plugins(&self) {
+        self.emit(Event::Plugins);
     }
 
     /// Tell listeners that the agent run `run` changed.

@@ -632,7 +632,7 @@ async fn signout(
         }
         auth::Account::forget(&dir);
     }
-    session.announce_status();
+    session.announce_plugins();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -710,7 +710,7 @@ async fn callback(State(state): App, Query(query): Query<Callback>) -> (StatusCo
                 }
             }
         }
-        session.announce_status();
+        session.announce_plugins();
         Ok::<_, Error>((plugin.manifest.name, account.name))
     }
     .await;

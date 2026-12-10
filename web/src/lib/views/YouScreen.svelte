@@ -2,6 +2,8 @@
   // The person's own screen on a phone: who they are, the workspace they are in, how the app
   // looks, and the way to settings and out.
   import { ChevronRight } from '@lucide/svelte';
+  import PluginStatusLine from '../plugins/PluginStatusLine.svelte';
+  import { pluginsStore } from '../stores/plugins.svelte';
   import { session } from '../stores/session.svelte';
   import { theme, type ThemeChoice } from '../stores/theme.svelte';
   import { ui } from '../stores/ui.svelte';
@@ -43,6 +45,15 @@
           <ChevronRight size={18} aria-hidden="true" />
         </button>
       </li>
+      <!-- The pages plugins add: the sidebar that lists them on a desk is not on a phone. -->
+      {#each pluginsStore.inPlace('page') as item (`${item.plugin.id}/${item.view.id}`)}
+        <li>
+          <button type="button" class="row" onclick={() => ui.openPluginPage(item.plugin.id, item.view.id)}>
+            <span class="row-text"><span class="value">{item.view.title}</span></span>
+            <ChevronRight size={18} aria-hidden="true" />
+          </button>
+        </li>
+      {/each}
       <li>
         <button type="button" class="row" onclick={() => ui.openDialog('settings')}>
           <span class="row-text"><span class="value">Settings</span></span>
@@ -50,6 +61,14 @@
         </button>
       </li>
     </ul>
+
+    {#if pluginsStore.inPlace('status').length > 0}
+      <div class="card says">
+        {#each pluginsStore.inPlace('status') as item (`${item.plugin.id}/${item.view.id}`)}
+          <PluginStatusLine plugin={item.plugin.id} view={item.view.id} />
+        {/each}
+      </div>
+    {/if}
 
     <fieldset class="card look">
       <legend>Appearance</legend>
@@ -111,6 +130,10 @@
   .name {
     font-size: 16px;
     font-weight: 600;
+  }
+
+  .says {
+    padding: 10px;
   }
 
   .links {
