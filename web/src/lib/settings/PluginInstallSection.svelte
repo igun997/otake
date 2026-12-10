@@ -157,7 +157,7 @@
         autocomplete="off"
         spellcheck="false"
         autocapitalize="off"
-        aria-invalid={typedLeft && typed.trim() !== '' && !typedValid ? 'true' : undefined}
+        aria-invalid={typedLeft && typed.trim() !== '' && !typedValid ? 'true' : 'false'}
         aria-describedby="repo-hint"
         onblur={() => (typedLeft = true)}
       />
