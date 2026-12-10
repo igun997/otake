@@ -1,0 +1,340 @@
+# Plugins
+
+A plugin adds something Otake does not do by itself: it keeps a folder in step with a store
+outside (Google Drive, say), gives the workspace's agent tools, reads a kind of file Otake has
+no reader for, or shows a view of its own. A plugin is a public repository on GitHub. Otake
+installs it from the repository's releases and keeps it up to date from there.
+
+- [Using plugins](#using-plugins)
+- [What a plugin can and cannot do](#what-a-plugin-can-and-cannot-do)
+- [Writing a plugin](#writing-a-plugin)
+- [The manifest](#the-manifest)
+- [The protocol](#the-protocol)
+- [Testing a plugin](#testing-a-plugin)
+- [Publishing](#publishing)
+
+## Using plugins
+
+**Install.** An admin opens **Settings, Installed plugins**. The reviewed plugins are listed
+there; any other is installed by the `owner/name` of its public repository. Before anything is
+installed Otake shows what the plugin asks for: the hosts it may reach, whether it gets folders
+of a workspace, and the sign-in it needs. On the command line the same is
+`otake plugin install owner/name`.
+
+**Switch it on in a workspace.** A plugin does nothing in a workspace until it is switched on
+there, under **Settings, Plugins**. A plugin with a sign-in gets a **Sign in** button; a
+plugin that syncs gets **Link a folder**.
+
+**Updates.** Once a day Otake looks for a newer release that runs on this Otake. A reviewed
+plugin updates by itself; another one shows the update and waits. An update that asks for more
+than you agreed to always waits for a yes. The version that ran before stays on disk:
+**Go back** runs it again, and the version you left is not installed again by itself.
+
+| Command | |
+|---|---|
+| `otake plugin list` | what is installed |
+| `otake plugin install owner/name` | install, after showing what it asks for (`--yes` to agree at once) |
+| `otake plugin update <id>` | install the newer release, if there is one |
+| `otake plugin back <id>` | run the version before again |
+| `otake plugin remove <id>` | remove it |
+| `otake plugin test <dir>` | for authors: see [Testing a plugin](#testing-a-plugin) |
+
+## What a plugin can and cannot do
+
+A plugin is a WebAssembly module that Otake runs in a sandbox. The module has no system
+interface: no files, no network, no clock, no environment. Everything it does is a call to
+Otake, and Otake checks each one:
+
+- **Network**: only the hosts its manifest lists, only over https. A redirect to another host
+  is refused. Otake sends the requests; a large file is streamed by Otake and never passes
+  through the plugin.
+- **Files**: only the folders a workspace handed to it or linked, through Otake's own file
+  layer. What a plugin writes has its place in the file's history, with the plugin as its
+  author, and what it deletes goes to the trash.
+- **Sign-in**: Otake runs it and keeps the tokens. The plugin asks for a request "with the
+  sign-in" and never holds a token. A secret setting (an API key) is put into requests the
+  same way and is never read by the plugin.
+- **Its own store**: small values per workspace.
+- **Limits**: 256 MiB of memory, and 60 seconds of work between two calls to Otake. A plugin
+  that exceeds them, or fails, is stopped and started again at the next call, after a pause
+  that grows when it keeps failing.
+
+A release is installed only when its `SHA256SUMS` vouches for its files, its manifest is sound
+and names this repository and its own tag, it runs on this Otake, and its module loads in the
+sandbox.
+
+What the agent changes through a plugin goes through the plan, like its changes to files: a
+tool that changes something becomes a line a person ticks and applies. What a plugin reaches is
+outside the workspace, and a text the agent read there may have been written to steer it.
+
+**Programs of their own.** A plugin that cannot be a module (it needs a device, or a library
+of the system) can ship a program instead (`runtime = "native"`). It runs outside the sandbox
+with the rights of whoever runs Otake, and Otake says so before installing it. Install one
+only when you trust its author as you trust a program you install yourself.
+
+## Writing a plugin
+
+In Rust, with the SDK that is part of the Otake repository:
+
+```toml
+# Cargo.toml
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+otake-plugin-sdk = { git = "https://github.com/igun997/otake", tag = "v0.8.0" }
+```
+
+```rust
+use otake_plugin_sdk::tools::{self, Tools};
+use otake_plugin_sdk::{export, host, json, Describe, Error, Plugin, Result, Tool, Value};
+
+#[derive(Default)]
+struct Weather;
+
+impl Plugin for Weather {
+    fn describe(&mut self) -> Result<Describe> {
+        Ok(Describe {
+            tools: vec![Tool {
+                name: "forecast".to_owned(),
+                description: "The weather forecast for a place.".to_owned(),
+                schema: json!({"type": "object", "required": ["place"],
+                               "properties": {"place": {"type": "string"}}}),
+                changes: false,
+            }],
+            ..Describe::default()
+        })
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        if let Some(answer) = tools::dispatch(self, method, &params) {
+            return answer;
+        }
+        Err(Error::not_found(format!("no method `{method}`")))
+    }
+}
+
+impl Tools for Weather {
+    fn call(&mut self, _name: &str, args: &Value) -> Result<String> {
+        let place = host::http::encode(args["place"].as_str().unwrap_or_default());
+        let answer = host::http::Request::get(format!("https://api.example.com/forecast?q={place}"))
+            .header("x-api-key", "${secret.api_key}")   // put in by Otake, never read here
+            .send()?;
+        Ok(answer.text())
+    }
+}
+
+export!(Weather);
+```
+
+```sh
+cargo build --release --target wasm32-unknown-unknown
+```
+
+The SDK has one module per thing a plugin can be:
+
+| Module | A plugin that | Implement |
+|---|---|---|
+| `connector` | keeps a folder of an outside store and a folder of a workspace in step | `Connector`: `browse`, `list`, `fetch`, `store`, `remove` |
+| `tools` | gives the agent and MCP clients tools | `Tools`: `call`, `preview` |
+| `processor` | reads the text of files Otake has no reader for | `Processor`: `text` |
+| `views` | shows something in Otake | `Views`: `render`, `action` |
+| `host` | | what a plugin asks of Otake: `http`, `files`, `state`, `setting`, `log`, `now` |
+
+**Connectors** only list the store and move single files. Otake compares both sides with what
+the last sync recorded and decides: a change on one side goes to the other, a file changed on
+both sides keeps both versions, a deletion gives way to a change. An entry has a `version`
+that changes whenever its content does (a revision, an ETag, a hash) and, when the store knows
+it, the content's `sha256`. An entry marked `read_only` is fetched and never sent back: an
+export of something the store keeps in its own form. When the store will not give or take one
+file, answer `Error::invalid`: that file is left out and the sync goes on. When the store
+cannot answer now, answer `Error::unavailable`: the sync stops and is tried again.
+
+**Tools** are named `<plugin id>_<tool>` for the agent. One that changes something declares
+`changes: true` and gives a line for the plan in `preview` ("Share Report.docx with
+ana@example.com").
+
+**Views** are data: a title, blocks (text, figures, bars, a table, files of the workspace),
+fields and actions. Otake draws them in the web app and in the native app. A view names where
+it shows: `settings`, `status`, `home`, `file` or `page`.
+
+The official [Google Drive plugin](https://github.com/igun997/google-drive-otake) is a
+complete example of a connector with a sign-in, tools and views.
+
+## The manifest
+
+`plugin.toml`, at the top of the repository and in every release:
+
+```toml
+id = "weather"                 # a-z, 0-9 and -: the plugin's name in addresses and folders
+name = "Weather"
+version = "0.1.0"              # equal to the release tag without its v
+description = "Forecasts for the places your notes mention."
+repository = "you/weather-otake"
+api = 1                        # the protocol version
+otake = ">=0.8.0"              # the Otake versions it runs on
+runtime = "wasm"               # or "native"
+
+[permissions]
+network = ["api.example.com"]  # exact hosts, or "*.example.com"
+files = false                  # true: folders a workspace hands to it
+
+[provides]
+connector = false
+tools = true
+processors = []                # file extensions it reads
+views = false
+
+[[settings]]                   # what the admin of the installation fills in once
+key = "api_key"
+label = "API key"
+secret = true                  # written, put into requests as ${secret.api_key}, never read back
+```
+
+A sign-in that Otake runs (OAuth 2.0 with an authorization code and PKCE):
+
+```toml
+[auth.oauth]
+authorize = "https://accounts.example.com/authorize"
+token = "https://api.example.com/oauth/token"       # its host has to be in permissions.network
+revoke = "https://api.example.com/oauth/revoke"     # optional
+scopes = ["files"]
+params = { access_type = "offline" }                # further parameters of the authorize request
+
+[[settings]]                   # required with auth.oauth: the installation's own OAuth client
+key = "client_id"
+label = "OAuth client id"
+
+[[settings]]
+key = "client_secret"
+label = "OAuth client secret"
+secret = true
+```
+
+The provider sends the browser back to `<address of the Otake>/api/plugins/oauth/callback`.
+A request made with `.auth()` carries the access token, which Otake renews.
+
+## The protocol
+
+A plugin in another language implements this directly. Messages are JSON. A call is
+`{"method": string, "params": object}`; its answer is `{"ok": value}` or
+`{"error": {"code": string, "message": string}}`, with `code` one of `invalid`, `not_found`,
+`conflict`, `unauthorized`, `unavailable`, `internal`.
+
+A module is built for `wasm32-unknown-unknown`, exports its `memory` and three functions, and
+imports one:
+
+| | |
+|---|---|
+| export `otake_alloc(len: i32) -> i32` | a buffer of `len` bytes, owned by the caller |
+| export `otake_free(ptr: i32, len: i32)` | takes back a buffer `otake_call` returned |
+| export `otake_call(ptr: i32, len: i32) -> i64` | one call of Otake: the request is in the buffer, which is the plugin's now; the answer's pointer is in the high half of the result, its length in the low half |
+| import `otake.host_call(ptr: i32, len: i32) -> i64` | one call to the host, answered the same way in a buffer from `otake_alloc` |
+
+A program of its own (`runtime = "native"`) speaks the same calls as JSON-RPC 2.0, one message
+per line, on its standard input and output; a failure's class is in `error.data.code`.
+
+What Otake calls:
+
+| Method | Params | Answer |
+|---|---|---|
+| `describe` | | `{tools, views, processors}` |
+| `connector.browse` | `{parent?}` | `{folders: [{id, name}]}` |
+| `connector.list` | `{link}` | `{entries: [{id, path, version, sha256?, size, modified, read_only}]}` |
+| `connector.fetch` | `{link, entry, to}` | fetches the entry into the file `to` with `http.download` |
+| `connector.store` | `{link, upload: {path, from, size, id?, base?}}` | `{id, version}`; `conflict` when the store holds another version than `base` |
+| `connector.remove` | `{link, entry}` | |
+| `tool.call`, `tool.preview` | `{name, args}` | `{text}` |
+| `process.file` | `{file, name, extension, size}` | `{text}` |
+| `view.render` | `{view, path?}` | `{title, blocks, fields, actions}` |
+| `view.action` | `{view, action, values, path?}` | `{message?, view?}` |
+| `auth.account` | | `{name}`: who is signed in, asked once after a sign-in |
+
+`link` is `{id, folder, remote: {id, name}}`.
+
+What a plugin calls:
+
+| Method | Params | Answer |
+|---|---|---|
+| `log` | `{message}` | |
+| `time.now` | | milliseconds since 1970 |
+| `settings.get` | `{key}` | the setting, or null. A secret is refused |
+| `state.get`, `state.set`, `state.delete` | `{key, value?}` | values of up to 1 MiB |
+| `http.request` | `{method, url, headers?, body? or body_base64?, auth?}` | `{status, headers, body or body_base64}`, bodies up to 8 MiB each way |
+| `http.download` | `{request, to}` | `{status, headers, size, sha256}`; nothing is written unless the status is 2xx |
+| `http.upload` | `{request, from, range?}` | `{status, headers, body, sent}` |
+| `files.list`, `files.stat`, `files.read`, `files.write`, `files.remove` | `{folder}` or `{path, text? or base64?, range?}` | a file of up to 8 MiB is read or written whole |
+
+`to`, `from` and `path` are a path in a folder the plugin was handed, or `@name`: a file Otake
+handed over for this one call.
+
+## Testing a plugin
+
+```sh
+otake plugin test dist --fixtures tests
+```
+
+`dist` holds `plugin.toml` and `plugin.wasm`. The command checks the plugin as installing
+checks it, then runs every fixture in `tests`. The plugin runs in the real sandbox with the
+real host; only the network is replaced by the answers the fixture records, so nothing leaves
+the machine and no account is needed.
+
+```json
+{
+  "name": "lists a folder",
+  "settings": {"api_key": "k"},
+  "state": {"cursor": "100"},
+  "files": {"Notes/a.md": "in the workspace before"},
+  "lent": {"down": "", "up": "content of a file handed over as @up"},
+  "http": [
+    {"request": {"method": "GET", "url": "https://api.example.com/files", "headers": {"authorization": "Bearer test-token"}},
+     "response": {"status": 200, "body": {"files": []}}}
+  ],
+  "calls": [
+    {"method": "connector.list", "params": {"link": {"id": "l1", "folder": "Drive", "remote": {"id": "F1", "name": "Team"}}},
+     "answer": {"entries": []}},
+    {"method": "connector.store", "params": {}, "error": "invalid"}
+  ],
+  "after": {"files": {"Notes/a.md": "after"}, "lent": {"down": "what was downloaded"}, "state": {"cursor": "101"}}
+}
+```
+
+- `http`: each recorded answer is given once, to the first request with that method and
+  address (and that `body` and those `headers`, when the fixture names them). A request nothing
+  was recorded for, and a recorded answer nobody asked for, fail the fixture.
+- `calls`: `answer` has to be held by the plugin's answer (every key named, lists item by
+  item); `error` is the class the call has to fail with. A plugin's `unauthorized` reaches Otake
+  as `unavailable`.
+- A request with the sign-in carries `Bearer test-token`.
+
+In CI, one action builds the module, runs the fixtures in the lowest Otake release the manifest
+names and in the newest one, and on a tag `v<version>` publishes the release:
+
+```yaml
+permissions:
+  contents: write
+jobs:
+  plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: igun997/otake/actions/plugin@main
+```
+
+Two switches for trying a plugin against services on your own machine, read by `otake` when it
+starts: `OTAKE_PLUGIN_LOOPBACK=1` lets plugins reach `http://127.0.0.1` and `localhost`
+without TLS, and `OTAKE_PLUGIN_PROVIDER=http://127.0.0.1:9000` sends every plugin's sign-in to
+that address instead of its provider. `OTAKE_PLUGINS_URL` names a server that answers as GitHub
+does, to install from.
+
+## Publishing
+
+1. The repository is public and has the topic `otake-plugin`.
+2. A release tagged `v<version>` carries `plugin.toml`, `plugin.wasm` (or one program per
+   platform for a native plugin: `plugin-x86_64-linux`, `plugin-aarch64-macos`,
+   `plugin-x86_64-windows.exe`) and `SHA256SUMS` over them. The action above does this.
+3. Anyone can install it by `owner/name`. To be on the reviewed list, open a pull request that
+   adds it to [`plugins/index.json`](../plugins/index.json).
+
+A release that needs a newer Otake is not offered to an older one: its users keep the last
+release that runs for them and are offered the new one after they update Otake.

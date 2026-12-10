@@ -237,7 +237,7 @@ impl Plugins {
     ) -> Result<Arc<Live>, Error> {
         let key = (session.id(), plugin.to_owned());
         let store = self.store()?;
-        let (manifest, module) = store.module(plugin)?;
+        let manifest = store.get(plugin)?.manifest;
         if let Some(live) = lock(&self.live).get(&key) {
             if live.manifest.version == manifest.version {
                 return Ok(live.clone());
@@ -267,7 +267,7 @@ impl Plugins {
             HostCalls::new(&manifest, host.clone(), Limits::default())?
         };
         let live = Arc::new(Live {
-            instance: Instance::new(store.runtime(), module, calls),
+            instance: store.instance(plugin, calls)?,
             host,
             manifest,
             described: tokio::sync::OnceCell::new(),

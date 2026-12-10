@@ -268,19 +268,53 @@ fn stopped(error: &wasmtime::Error, whereabouts: &str) -> Error {
     }
 }
 
-/// A plugin in one workspace: its module, what the host does for it, and the instance that
+/// What an instance runs: a module in the sandbox, or, for a plugin an admin trusted, a
+/// program of its own.
+#[derive(Clone)]
+enum Program {
+    Module { engine: Engine, module: Module },
+    Native(std::path::PathBuf),
+}
+
+enum Running {
+    Sandbox(Sandbox),
+    Process(crate::native::Process),
+}
+
+impl Program {
+    fn start(&self, calls: Arc<HostCalls>, tokio: Handle) -> Result<Running> {
+        match self {
+            Program::Module { engine, module } => {
+                Sandbox::start(engine, module, calls, tokio).map(Running::Sandbox)
+            }
+            Program::Native(program) => {
+                crate::native::Process::start(program, calls, tokio).map(Running::Process)
+            }
+        }
+    }
+}
+
+impl Running {
+    fn call(&mut self, method: &str, params: Value) -> Result<Result<Value>> {
+        match self {
+            Running::Sandbox(sandbox) => sandbox.call(method, params),
+            Running::Process(process) => process.call(method, params),
+        }
+    }
+}
+
+/// A plugin in one workspace: what it runs, what the host does for it, and the instance that
 /// is running, if one is. An instance that breaks is dropped; the next call starts a new
 /// one, after a pause that grows when it keeps breaking.
 pub struct Instance {
-    engine: Engine,
-    module: Module,
+    program: Program,
     calls: Arc<HostCalls>,
     inner: Arc<Mutex<Inner>>,
 }
 
 #[derive(Default)]
 struct Inner {
-    sandbox: Option<Sandbox>,
+    running: Option<Running>,
     /// How often in a row it broke.
     failures: u32,
     /// Not started again before this.
@@ -290,8 +324,21 @@ struct Inner {
 impl Instance {
     pub fn new(runtime: &Runtime, module: Module, calls: HostCalls) -> Instance {
         Instance {
-            engine: runtime.engine.clone(),
-            module,
+            program: Program::Module {
+                engine: runtime.engine.clone(),
+                module,
+            },
+            calls: Arc::new(calls),
+            inner: Arc::default(),
+        }
+    }
+
+    /// A plugin that is a program of its own: it runs outside the sandbox, with the rights of
+    /// whoever runs Otake, and speaks the same messages over its standard input and output.
+    /// What it asks of the host is checked as ever; what it does by itself is not.
+    pub fn native(program: &std::path::Path, calls: HostCalls) -> Instance {
+        Instance {
+            program: Program::Native(program.to_owned()),
             calls: Arc::new(calls),
             inner: Arc::default(),
         }
@@ -300,12 +347,8 @@ impl Instance {
     /// Calls the plugin and waits for its answer. Calls to one instance run one after
     /// another.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
-        let (engine, module, calls, inner) = (
-            self.engine.clone(),
-            self.module.clone(),
-            self.calls.clone(),
-            self.inner.clone(),
-        );
+        let (program, calls, inner) =
+            (self.program.clone(), self.calls.clone(), self.inner.clone());
         let tokio = Handle::current();
         let method = method.to_owned();
         // The module runs on a thread of its own: its calls to the host wait there for
@@ -323,10 +366,11 @@ impl Instance {
                     )));
                 }
             }
-            let outcome = match inner.sandbox.as_mut() {
-                Some(sandbox) => sandbox.call(&method, params),
-                None => Sandbox::start(&engine, &module, calls, tokio)
-                    .and_then(|sandbox| inner.sandbox.insert(sandbox).call(&method, params)),
+            let outcome = match inner.running.as_mut() {
+                Some(running) => running.call(&method, params),
+                None => program
+                    .start(calls, tokio)
+                    .and_then(|running| inner.running.insert(running).call(&method, params)),
             };
             match outcome {
                 Ok(answer) => {
@@ -335,7 +379,7 @@ impl Instance {
                     answer
                 }
                 Err(broken) => {
-                    inner.sandbox = None;
+                    inner.running = None;
                     inner.failures += 1;
                     // Once is bad luck; from the second time on it waits, twice as long
                     // each time.

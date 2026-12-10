@@ -51,6 +51,10 @@ mod raw {
     use super::*;
 
     pub fn call(method: &str, params: Value) -> Result<Value> {
+        // A plugin that is a program of its own asks over its standard output.
+        if crate::native::serving() {
+            return crate::native::call_host(method, params);
+        }
         testing::HOST.with(|host| match host.borrow_mut().as_mut() {
             Some(host) => host(method, params),
             None => Err(Error::internal(

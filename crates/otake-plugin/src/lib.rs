@@ -8,6 +8,7 @@
 
 mod host;
 mod manifest;
+mod native;
 pub mod protocol;
 mod sandbox;
 mod store;

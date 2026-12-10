@@ -25,6 +25,8 @@
 pub mod abi;
 pub mod connector;
 pub mod host;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native;
 pub mod processor;
 pub mod protocol;
 pub mod tools;

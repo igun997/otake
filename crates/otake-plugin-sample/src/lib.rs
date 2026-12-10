@@ -10,10 +10,8 @@ use otake_plugin_sdk::views::{
 };
 use otake_plugin_sdk::{export, json, serde_json, Describe, Error, Plugin, Result, Tool, Value};
 
-// Built for the test machine itself, nothing constructs it: only the module does.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[derive(Default)]
-struct Sample {
+pub struct Sample {
     calls: u64,
 }
 
@@ -276,3 +274,9 @@ impl Connector for Sample {
 }
 
 export!(Sample);
+
+/// The sample as a program of its own, for the tests of plugins that are.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn serve_native() {
+    otake_plugin_sdk::native::serve::<Sample>();
+}

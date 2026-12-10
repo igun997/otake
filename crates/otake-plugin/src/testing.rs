@@ -159,3 +159,33 @@ pub async fn github() -> (Arc<Shelf>, String) {
     tokio::spawn(async move { axum::serve(listener, app).await });
     (shelf, format!("http://{address}"))
 }
+
+/// The sample plugin as a program of its own, built for this machine once per test run.
+pub fn sample_native() -> &'static Path {
+    static PROGRAM: OnceLock<std::path::PathBuf> = OnceLock::new();
+    PROGRAM.get_or_init(|| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let target = root.join("target/plugins");
+        let built = std::process::Command::new(env!("CARGO"))
+            .current_dir(&root)
+            .args([
+                "build",
+                "--release",
+                "--locked",
+                "-p",
+                "otake-plugin-sample",
+            ])
+            .args(["--bin", "otake-plugin-sample-native", "--target-dir"])
+            .arg(&target)
+            .status()
+            .expect("cargo runs");
+        assert!(
+            built.success(),
+            "the sample plugin did not build as a program"
+        );
+        target.join("release").join(format!(
+            "otake-plugin-sample-native{}",
+            std::env::consts::EXE_SUFFIX
+        ))
+    })
+}

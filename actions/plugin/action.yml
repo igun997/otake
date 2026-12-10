@@ -1,0 +1,94 @@
+name: Otake plugin
+description: >-
+  Builds an Otake plugin, tests it against the Otake versions its manifest says it runs on,
+  and on a version tag publishes the release that Otake installs and updates from.
+
+inputs:
+  fixtures:
+    description: The folder of fixtures (`*.json`) the plugin is run against. Empty for none.
+    default: tests
+  publish:
+    description: >-
+      Publish a release when the workflow runs for a tag `v<version>`. The job needs
+      `permissions: contents: write`.
+    default: "true"
+  token:
+    description: The token used to read Otake's releases and to publish the plugin's.
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      with:
+        targets: wasm32-unknown-unknown
+
+    - name: Build the module
+      shell: bash
+      run: |
+        set -euo pipefail
+        cargo build --release --locked --target wasm32-unknown-unknown
+        modules=(target/wasm32-unknown-unknown/release/*.wasm)
+        if [ "${#modules[@]}" -ne 1 ] || [ ! -f "${modules[0]}" ]; then
+          echo "::error::expected one module in target/wasm32-unknown-unknown/release, found: ${modules[*]}"
+          exit 1
+        fi
+        mkdir -p dist
+        cp "${modules[0]}" dist/plugin.wasm
+        cp plugin.toml dist/plugin.toml
+
+    - name: Test with the Otake versions the manifest names
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        FIXTURES: ${{ inputs.fixtures }}
+      run: |
+        set -euo pipefail
+        # Fetches the `otake` program of one release into $RUNNER_TEMP/otake-<version>.
+        fetch() {
+          local version="$1" into="$RUNNER_TEMP/otake-$1"
+          if [ ! -x "$into/otake" ]; then
+            mkdir -p "$into"
+            gh release download "v$version" --repo igun997/otake \
+              --pattern "otake-$version-x86_64-linux.tar.gz" --dir "$into"
+            tar -xzf "$into/otake-$version-x86_64-linux.tar.gz" -C "$into" --strip-components=1
+          fi
+          echo "$into/otake"
+        }
+        check() {
+          local otake="$1"
+          echo "::group::$("$otake" --version)"
+          if [ -n "$FIXTURES" ] && [ -d "$FIXTURES" ]; then
+            "$otake" plugin test dist --fixtures "$FIXTURES"
+          else
+            "$otake" plugin test dist
+          fi
+          echo "::endgroup::"
+        }
+        mapfile -t versions < <(gh api repos/igun997/otake/releases --paginate \
+          --jq '.[] | select(.draft | not) | select(.prerelease | not) | .tag_name' | sed 's/^v//')
+        latest="${versions[0]}"
+        newest="$(fetch "$latest")"
+        # The lowest release the manifest says the plugin runs on: what it says has to hold.
+        lowest="$("$newest" plugin lowest dist "${versions[@]}")"
+        check "$newest"
+        if [ "$lowest" != "$latest" ]; then
+          check "$(fetch "$lowest")"
+        fi
+
+    - name: Publish the release
+      if: inputs.publish == 'true' && startsWith(github.ref, 'refs/tags/v')
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        TAG: ${{ github.ref_name }}
+      run: |
+        set -euo pipefail
+        version="$(grep -m1 '^version' plugin.toml | cut -d'"' -f2)"
+        if [ "v$version" != "$TAG" ]; then
+          echo "::error::plugin.toml says version $version, the tag is $TAG"
+          exit 1
+        fi
+        (cd dist && sha256sum plugin.toml plugin.wasm > SHA256SUMS)
+        gh release create "$TAG" dist/plugin.toml dist/plugin.wasm dist/SHA256SUMS \
+          --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes

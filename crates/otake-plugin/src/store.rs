@@ -298,6 +298,27 @@ impl Store {
         Ok((installed.manifest, module))
     }
 
+    /// An instance of an installed plugin, not started yet: its module in the sandbox, or
+    /// its program when it is one of its own.
+    pub fn instance(&self, id: &str, calls: HostCalls) -> Result<Instance> {
+        let installed = self.get(id)?;
+        if installed.manifest.runtime == Kind::Wasm {
+            let (_, module) = self.module(id)?;
+            return Ok(Instance::new(&self.runtime, module, calls));
+        }
+        let program = self
+            .folder(id)?
+            .join(installed.record.current.to_string())
+            .join(program_name()?);
+        if !program.is_file() {
+            return Err(Error::unavailable(format!(
+                "{} has no program for this machine",
+                installed.manifest.name
+            )));
+        }
+        Ok(Instance::native(&program, calls))
+    }
+
     // ----- the list of reviewed plugins -------------------------------------
 
     /// The reviewed plugins: the list in the repository, or the one this build shipped with

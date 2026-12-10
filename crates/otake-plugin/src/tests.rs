@@ -903,3 +903,56 @@ async fn updates_keep_the_way_back_and_wait_when_they_ask_for_more() {
         .contains("Version 0.2.2 was not installed"));
     assert!(store.module("sample").is_ok());
 }
+
+/// A plugin that is a program of its own speaks the same messages over its pipes: it is
+/// called, calls its host, fails in its own words, and is started again when it stops.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_that_is_a_program_speaks_the_same_messages() {
+    let workspace = Workspace::new();
+    let plugin = Instance::native(crate::testing::sample_native(), calls(&workspace));
+
+    assert_eq!(
+        plugin.describe().await.expect("a description").tools[0].name,
+        "count"
+    );
+    let echoed = plugin.call("echo", json!({"text": "salam"})).await;
+    assert_eq!(echoed.expect("an echo"), json!({"text": "salam"}));
+    assert_eq!(
+        plugin.call("count", Value::Null).await.expect("a count"),
+        json!(2)
+    );
+
+    // What it asks of its host is checked as a module's is.
+    plugin
+        .call(
+            "host",
+            json!({"method": "state.set", "params": {"key": "seen", "value": 7}}),
+        )
+        .await
+        .expect("stored through the host");
+    assert_eq!(workspace.state.lock().unwrap()["seen"], json!(7));
+    let diary = plugin
+        .call(
+            "host",
+            json!({"method": "files.read", "params": {"path": "private/diary.md"}}),
+        )
+        .await;
+    assert!(refusal(diary).contains("outside the folders"));
+    let failed = plugin.call("fail", Value::Null).await;
+    assert!(matches!(failed, Err(Error::Conflict(message)) if message == "on purpose"));
+
+    // A program that stops is started again; one that never answers is stopped.
+    let panicked = plugin.call("panic", Value::Null).await.expect_err("broken");
+    assert!(
+        panicked
+            .to_string()
+            .contains("the plugin stopped in `panic`"),
+        "{panicked}"
+    );
+    assert_eq!(
+        plugin.call("count", Value::Null).await.expect("a count"),
+        json!(1)
+    );
+    let spin = plugin.call("spin", Value::Null).await.expect_err("stopped");
+    assert!(spin.to_string().contains("worked too long"), "{spin}");
+}
