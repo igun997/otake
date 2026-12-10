@@ -23,6 +23,7 @@ pub mod llm;
 pub mod markdown;
 pub mod media;
 pub mod minutes;
+pub mod office;
 pub mod paths;
 pub mod recordings;
 pub mod remote;

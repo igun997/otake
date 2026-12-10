@@ -13,7 +13,7 @@ pub fn reference_hint(kind: Kind) -> &'static str {
             "Not transcribed yet. Until then it is found by its name only."
         }
         Kind::Image => "Not described yet. Until then it is found by its name only.",
-        Kind::Pdf => "Its text was not extracted. It is found by its name only.",
+        Kind::Pdf | Kind::Document => "Its text was not extracted. It is found by its name only.",
         _ => "Found by its name only.",
     }
 }

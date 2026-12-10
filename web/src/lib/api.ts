@@ -137,7 +137,7 @@ export type Status = {
   storage: StorageStatus;
 };
 
-export type Kind = 'folder' | 'note' | 'image' | 'pdf' | 'audio' | 'video' | 'other';
+export type Kind = 'folder' | 'note' | 'image' | 'pdf' | 'document' | 'audio' | 'video' | 'other';
 /** `tables` is set on notes that hold at least one table. */
 export type Entry = { path: string; name: string; kind: Kind; size: number; mtime: number; tables?: number };
 

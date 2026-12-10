@@ -103,7 +103,7 @@
         <dd>{modeLabel(draft.value.media.video)}</dd>
         <dt>Speech to text</dt>
         <dd>{sttLabel}</dd>
-        <dt>PDF text</dt>
+        <dt>Document text</dt>
         <dd>{draft.value.media.pdf_text ? 'Extracted and indexed' : 'Not extracted'}</dd>
         <dt>AI model</dt>
         <dd>

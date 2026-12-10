@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { Download } from '@lucide/svelte';
   import { api, type Kind } from '../api';
   import AiPanel from '../panels/AiPanel.svelte';
   import { meta } from '../stores/meta.svelte';
   import { workspace } from '../stores/workspace.svelte';
+  import NoteReader from './NoteReader.svelte';
   import ViewHeader from './ViewHeader.svelte';
   import { basename, formatBytes } from '../util';
 
@@ -17,11 +19,33 @@
     note: 'Note',
     image: 'Image',
     pdf: 'PDF',
+    document: 'Document',
     audio: 'Audio',
     video: 'Video',
     other: 'File',
   };
   const size = $derived(workspace.entry(path)?.size);
+
+  // A Word or PowerPoint file is read as its extracted text. Until that text is there, or when it
+  // never came, the reading view says why it is empty.
+  const documentText = $derived(kind === 'document' ? (data?.media?.text ?? null) : null);
+  const documentStatus = $derived.by(() => {
+    if (kind !== 'document' || documentText !== null) return null;
+    const media = data?.media;
+    if (!media) return 'loading';
+    switch (media.status) {
+      case 'reference':
+        return 'Its text was not extracted. It is found by its name only.';
+      case 'queued':
+        return 'Waiting for its turn.';
+      case 'processing':
+        return 'Reading the text…';
+      case 'failed':
+        return media.error ?? 'The text could not be read.';
+      case 'done':
+        return 'The file has no text.';
+    }
+  });
 </script>
 
 <div class="media">
@@ -29,11 +53,16 @@
     {#snippet title()}{basename(path)}{/snippet}
     {#snippet actions()}
       <span class="muted">{KIND_LABEL[kind]}{size === undefined ? '' : ` · ${formatBytes(size)}`}</span>
+      {#if kind === 'document'}
+        <a class="btn btn-ghost" href={src} download={basename(path)}>
+          <Download size={14} aria-hidden="true" /> Download
+        </a>
+      {/if}
     {/snippet}
   </ViewHeader>
 
   <div class="media-body">
-    <div class="viewer" class:document={kind === 'pdf'}>
+    <div class="viewer" class:document={kind === 'pdf' || kind === 'document'}>
       {#if kind === 'image'}
         <div class="image-stage">
           <img class:fit class:actual={!fit} src={src} alt={basename(path)} />
@@ -45,6 +74,20 @@
         </div>
       {:else if kind === 'pdf'}
         <iframe class="pdf" src={src} title={basename(path)}></iframe>
+      {:else if kind === 'document'}
+        <div class="reading">
+          <div class="page">
+            {#if documentText !== null}
+              <NoteReader doc={{ path, text: documentText }} />
+            {:else if documentStatus === 'loading'}
+              <p class="muted"><span class="spinner"></span> Loading…</p>
+            {:else if data?.media?.status === 'failed'}
+              <p class="notice notice-error" role="alert">{documentStatus}</p>
+            {:else if documentStatus}
+              <p class="muted">{documentStatus}</p>
+            {/if}
+          </div>
+        </div>
       {:else if kind === 'audio'}
         <div class="player">
           <audio controls preload="metadata" src={src}></audio>
@@ -121,6 +164,30 @@
     width: 100%;
     border: 0;
     background: var(--bg-elev);
+  }
+
+  /* The extracted text reads like a note: the same page, scrolled inside the viewer. */
+  .reading {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    container-type: inline-size;
+  }
+
+  .reading .page {
+    max-width: calc(var(--page-w) + 2 * var(--page-pad));
+    margin: 0 auto;
+    padding: 48px var(--page-pad) 30dvh;
+  }
+
+  @container (max-width: 900px) {
+    .reading .page {
+      padding-inline: 24px;
+    }
+  }
+
+  .reading .page > p {
+    margin: 0;
   }
 
   .player {

@@ -6184,6 +6184,7 @@ dependencies = [
  "pdf-extract",
  "pdf-writer",
  "pulldown-cmark",
+  "quick-xml",
  "reqwest 0.12.28",
  "resvg",
  "roxmltree",

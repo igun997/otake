@@ -67,8 +67,8 @@
 
   <div class="setting">
     <div class="setting-text">
-      <label class="setting-label" for="media-pdf">Extract text from PDFs</label>
-      <span class="setting-desc">The text of PDF files is indexed, so search finds words inside them.</span>
+      <label class="setting-label" for="media-pdf">Extract text from documents</label>
+      <span class="setting-desc">The text of PDF, Word and PowerPoint files is indexed, so search finds words inside them.</span>
     </div>
     <div class="setting-control">
       <span class="switch">

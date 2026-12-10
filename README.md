@@ -21,9 +21,9 @@ notes, what the agent remembers) to a pluggable knowledge engine. The default en
   quick switcher, command palette, Mermaid diagrams.
 - **Several workspaces at once**: each folder is a workspace with its own engine; switch
   between them without closing any.
-- **Every file is indexed**: notes, PDF text, and images, audio and video either by reference
-  (name and the notes that embed them) or, per kind, through a multimodal model
-  (OpenAI-compatible API) whose description or transcript becomes searchable.
+- **Every file is indexed**: notes, PDF, Word and PowerPoint text, and images, audio and video
+  either by reference (name and the notes that embed them) or, per kind, through a multimodal
+  model (OpenAI-compatible API) whose description or transcript becomes searchable.
 - **Meetings**: recordings are transcribed on your own machine (whisper.cpp, Silero VAD), noise
   is left out, the speakers are named from the recorded call's own screen or told apart by
   voice (sherpa-onnx), misheard names and terms are corrected or left for you to review and

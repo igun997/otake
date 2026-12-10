@@ -84,6 +84,7 @@ pub fn kind_icon(kind: crate::api::Kind, open: bool) -> IconName {
         Kind::Image => IconName::Image,
         Kind::Audio => IconName::AudioLines,
         Kind::Video => IconName::Film,
+        Kind::Document => IconName::FileText,
         Kind::Pdf | Kind::Other => IconName::File,
     }
 }

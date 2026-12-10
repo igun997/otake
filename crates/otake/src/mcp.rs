@@ -948,7 +948,7 @@ fn tools() -> Vec<ToolDef> {
         ToolDef {
             name: "read",
             title: "Read",
-            description: "Read a note's Markdown, or the transcript, description or extracted text of an attachment (image, audio, video, PDF). A note's answer also lists its tags, outgoing links and backlinks.",
+            description: "Read a note's Markdown, or the transcript, description or extracted text of an attachment (image, audio, video, PDF, Word or PowerPoint file). A note's answer also lists its tags, outgoing links and backlinks.",
             input: schema(true, vec![("path", text(PATH))], &["path"]),
             hints: READ_ONLY,
         },
@@ -2581,6 +2581,7 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Note => "note",
         Kind::Image => "image",
         Kind::Pdf => "pdf",
+        Kind::Document => "document",
         Kind::Audio => "audio",
         Kind::Video => "video",
         Kind::Other => "other",

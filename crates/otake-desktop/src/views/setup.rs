@@ -285,7 +285,7 @@ pub fn summary(settings: &Settings) -> Vec<(&'static str, String)> {
         ("Video", advanced(Media::Video).to_owned()),
         ("Speech to text", stt_mode_of(settings).label().to_owned()),
         (
-            "PDF text",
+            "Document text",
             if settings.flag("media.pdf_text") {
                 "Extracted and indexed"
             } else {
@@ -919,8 +919,8 @@ impl Setup {
         }
         let pdf_me = me.clone();
         column = column.child(ui::setting(
-            "Extract text from PDFs",
-            "The text of PDF files is indexed, so search finds words inside them.",
+            "Extract text from documents",
+            "The text of PDF, Word and PowerPoint files is indexed, so search finds words inside them.",
             Switch::new("media-pdf", self.draft.flag("media.pdf_text")).on_change(
                 move |on, _: &mut Window, cx: &mut App| {
                     pdf_me.update(cx, |this, cx| this.put("media.pdf_text", on, cx));
@@ -1401,7 +1401,10 @@ mod tests {
         );
         assert_eq!(lines[1], ("Images", "Advanced (multimodal AI)".to_owned()));
         assert_eq!(lines[4], ("Speech to text", "Remote endpoint".to_owned()));
-        assert_eq!(lines[5], ("PDF text", "Extracted and indexed".to_owned()));
+        assert_eq!(
+            lines[5],
+            ("Document text", "Extracted and indexed".to_owned())
+        );
         assert_eq!(
             lines[6],
             ("AI model", "Not set yet (change it in Settings)".to_owned())

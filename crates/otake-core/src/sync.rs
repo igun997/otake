@@ -434,7 +434,9 @@ impl Session {
         };
 
         let wanted = match entry.kind {
-            Kind::Pdf | Kind::Image | Kind::Audio | Kind::Video => self.wants_media(entry.kind),
+            Kind::Pdf | Kind::Document | Kind::Image | Kind::Audio | Kind::Video => {
+                self.wants_media(entry.kind)
+            }
             _ => return reference(entry),
         };
         // A hash already on record means the file was processed on request
@@ -453,8 +455,8 @@ impl Session {
             mark = DerivedMark::of(self.derived.get(&hashed.hash).as_ref());
             self.sync.mark(&entry.path, mark.clone());
         }
-        if mark == DerivedMark::Missing && wanted && entry.kind == Kind::Pdf {
-            mark = self.extract_pdf(entry, &hashed.hash).await;
+        if mark == DerivedMark::Missing && wanted && entry.kind.extracts_text() {
+            mark = self.extract_text(entry, &hashed.hash).await;
         }
         match mark {
             DerivedMark::Text { at } => Plan {
@@ -479,14 +481,16 @@ impl Session {
         }
     }
 
-    /// Extract a PDF's text into the derived store (a failure is stored too,
-    /// so a scanned PDF is not parsed again on every pass).
-    async fn extract_pdf(&self, entry: &Entry, hash: &str) -> DerivedMark {
+    /// Extract the text of a PDF, Word or PowerPoint file into the derived
+    /// store (a failure is stored too, so a scanned PDF is not parsed again on
+    /// every pass).
+    async fn extract_text(&self, entry: &Entry, hash: &str) -> DerivedMark {
         // Shown as a job while it reads, like a media file.
         lock(&self.sync.jobs).insert(entry.path.clone(), Job::Processing);
         self.sync.begin_stages(vec![Stage::Reading]);
         self.emit(Event::Status);
         let outcome = match self.workspace.abs(&entry.path) {
+            Ok(abs) if entry.kind == Kind::Document => media::document_text(&abs).await,
             Ok(abs) => media::pdf_text(&abs).await,
             Err(e) => Err(e),
         };
@@ -498,7 +502,7 @@ impl Session {
         };
         let derived = Derived {
             hash: hash.to_string(),
-            kind: Kind::Pdf,
+            kind: entry.kind,
             text,
             error,
             model: None,
@@ -684,7 +688,7 @@ impl Session {
         let settings = self.settings();
         let linked = settings.remote.is_linked();
         match kind {
-            Kind::Pdf => settings.media.pdf_text,
+            Kind::Pdf | Kind::Document => settings.media.pdf_text,
             Kind::Image => linked || settings.media.image == MediaMode::Advanced,
             Kind::Audio => linked || settings.media.audio == MediaMode::Advanced,
             Kind::Video => linked || settings.media.video == MediaMode::Advanced,

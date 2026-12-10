@@ -27,7 +27,7 @@
   let draft = $state('');
   let renamed = $state(false);
 
-  const isPdf = $derived(kind === 'pdf');
+  const isText = $derived(kind === 'pdf' || kind === 'document');
   const hasMinutes = $derived(kind === 'audio' || kind === 'video');
 
   // Renders the generated text (Markdown) like a note.
@@ -71,6 +71,7 @@
     video: 'Not transcribed yet. Until then it is found by its name only.',
     image: 'Not described yet. Until then it is found by its name only.',
     pdf: 'Its text was not extracted. It is found by its name only.',
+    document: 'Its text was not extracted. It is found by its name only.',
   };
 
   // A job is reported for one file at a time; it only applies when that file is this one.
@@ -190,7 +191,7 @@
   }
 </script>
 
-<section class="ai" aria-label={isPdf ? 'Extracted text' : 'Transcript and summary'}>
+<section class="ai" aria-label={isText ? 'Extracted text' : 'Transcript and summary'}>
   {#if !media}
     <p class="muted"><span class="spinner"></span> Loading…</p>
   {:else}
@@ -286,7 +287,7 @@
       <p class="made">{madeBy}</p>
     {/if}
 
-    {#if !isPdf && session.canWrite}
+    {#if !isText && session.canWrite}
       <button class="btn" onclick={process} disabled={busy || busyStatus} aria-busy={busy}>
         {#if busy}<span class="spinner"></span>{/if}
         {processLabel}

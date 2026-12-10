@@ -64,7 +64,7 @@ impl Reader {
             Kind::Image => self.picture(&found.path, alias, alt.unwrap_or(""), pass),
             Kind::Audio | Kind::Video | Kind::Pdf => self.media(&found.path, found.kind, pass, cx),
             Kind::Note if pass.depth == 0 => self.note_embed(&found.path, pass, cx),
-            Kind::Note | Kind::Folder | Kind::Other => {
+            Kind::Note | Kind::Folder | Kind::Other | Kind::Document => {
                 let label = match alt {
                     Some(alt) if !alt.is_empty() => alt.to_owned(),
                     _ => file_name(&found.path).to_owned(),

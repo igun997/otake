@@ -6,6 +6,35 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{fs, io};
 
+use gpui_kit::prelude::*;
+use gpui_kit::AsyncApp;
+
+use crate::api::Api;
+use crate::paths;
+
+/// Copies the file at `path` of workspace `workspace` into the viewer folder
+/// and opens the copy in the system's viewer. The copy is written as it
+/// arrives, so a large file is not held in memory. Returns what went wrong,
+/// for the person to read.
+pub async fn open_copy(
+    api: &Api,
+    workspace: &str,
+    path: &str,
+    cx: &mut AsyncApp,
+) -> Option<String> {
+    let copy = match viewer_copy(paths::basename(path)) {
+        Ok(copy) => copy,
+        Err(e) => return Some(format!("The file could not be copied: {e}")),
+    };
+    if let Err(e) = api.save_raw(workspace, path, copy.clone()).await {
+        return Some(e.message);
+    }
+    cx.background_spawn(async move { open_in_system_viewer(&copy) })
+        .await
+        .err()
+        .map(|e| format!("The system viewer could not be started: {e}"))
+}
+
 /// Where a copy of a file named `name` goes to be opened in the system's
 /// viewer. The folder is private to this user, so other users do not read it.
 pub fn viewer_copy(name: &str) -> io::Result<PathBuf> {

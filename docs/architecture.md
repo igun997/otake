@@ -94,7 +94,7 @@ once per tab and not at all with reduced motion.
    new link index, and emits `tree`, `file` and `meta` events.
 3. The sync worker plans one document per file and compares its signature with what was sent:
    - note: the file's text;
-   - PDF: its extracted text (when enabled);
+   - PDF, Word and PowerPoint: their extracted text (when enabled);
    - image, audio, video: the model's text when there is one, else a reference text listing
      the notes that embed it. In advanced mode a missing text queues the file for the model;
    - anything else: a reference text.

@@ -864,8 +864,8 @@ impl Session {
         let settings = self.settings();
         let media = settings.media;
         let (mode, wanted) = match entry.kind {
-            Kind::Pdf if media.pdf_text => ("text", true),
-            Kind::Pdf => ("reference", false),
+            Kind::Pdf | Kind::Document if media.pdf_text => ("text", true),
+            Kind::Pdf | Kind::Document => ("reference", false),
             Kind::Image => mode_of(media.image),
             Kind::Audio => mode_of(media.audio),
             Kind::Video => mode_of(media.video),
