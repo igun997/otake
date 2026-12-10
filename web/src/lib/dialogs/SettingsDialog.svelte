@@ -11,6 +11,7 @@
   import MembersSection from '../settings/MembersSection.svelte';
   import McpSection from '../settings/McpSection.svelte';
   import MediaForm from '../settings/MediaForm.svelte';
+  import PluginInstallSection from '../settings/PluginInstallSection.svelte';
   import RequirementsList from '../settings/RequirementsList.svelte';
   import ServersSection from '../settings/ServersSection.svelte';
   import SpeechForm from '../settings/SpeechForm.svelte';
@@ -59,6 +60,7 @@
         { id: 'sec-requirements', label: 'Requirements' },
         { id: 'sec-tokens', label: 'Access tokens' },
         { id: 'sec-mcp', label: 'AI agents (MCP)' },
+        { id: 'sec-plugin-install', label: 'Installed plugins', admin: true },
         { id: 'sec-servers', label: 'Servers' },
         { id: 'sec-appearance', label: 'Appearance' },
         { id: 'sec-about', label: 'About' },
@@ -251,6 +253,8 @@
                   <TokensSection />
                 {:else if active === 'sec-mcp'}
                   <McpSection />
+                {:else if active === 'sec-plugin-install'}
+                  <PluginInstallSection />
                 {:else if active === 'sec-servers'}
                   <ServersSection />
                 {:else if active === 'sec-appearance'}
