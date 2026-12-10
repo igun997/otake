@@ -314,7 +314,9 @@ impl Room {
                 .w_full()
                 .min_w_0(),
         );
+        // The field keeps 11 px of its own before the text: the row under it lines up with that.
         let tools = div()
+            .pl(px(10.))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -341,7 +343,8 @@ impl Room {
             .child(send);
         let card = div()
             .w_full()
-            .px(px(16.))
+            .pl(px(6.))
+            .pr(px(10.))
             .pt(px(12.))
             .pb(px(10.))
             .rounded(px(22.))
