@@ -1,0 +1,657 @@
+//! The host and the sandbox, run for real: small modules written by hand for the limits, and
+//! the sample plugin, built with the SDK for WebAssembly, for everything a plugin does.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use axum::body::Bytes;
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::{get, put};
+use axum::Router;
+use otake_core::{Error, Result};
+use serde_json::{json, Value};
+
+use crate::{FileInfo, Host, HostCalls, Instance, Limits, Manifest, Runtime};
+
+const MANIFEST: &str = r#"
+    id = "sample"
+    name = "Sample"
+    version = "0.1.0"
+    repository = "igun997/otake"
+    api = 1
+    otake = ">=0.1.0"
+
+    [permissions]
+    network = ["api.example.com"]
+    files = true
+
+    [[settings]]
+    key = "region"
+    label = "Region"
+
+    [[settings]]
+    key = "api_key"
+    label = "API key"
+    secret = true
+"#;
+
+/// A workspace in a temporary folder that handed its `inbox` folder to the plugin.
+struct Workspace {
+    dir: tempfile::TempDir,
+    state: Mutex<BTreeMap<String, Value>>,
+    staged: AtomicU64,
+}
+
+impl Workspace {
+    fn new() -> Arc<Workspace> {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        std::fs::create_dir_all(dir.path().join("ws/inbox")).expect("the inbox");
+        std::fs::create_dir_all(dir.path().join("ws/private")).expect("a folder not handed over");
+        std::fs::write(dir.path().join("ws/private/diary.md"), "not yours").expect("a file");
+        Arc::new(Workspace {
+            dir,
+            state: Mutex::default(),
+            staged: AtomicU64::new(0),
+        })
+    }
+
+    fn file(&self, path: &str) -> PathBuf {
+        self.dir.path().join("ws").join(path)
+    }
+}
+
+#[async_trait]
+impl Host for Workspace {
+    fn granted(&self, path: &str) -> bool {
+        path == "inbox" || path.starts_with("inbox/")
+    }
+    fn setting(&self, key: &str) -> Option<String> {
+        (key == "region").then(|| "eu".to_owned())
+    }
+    fn secret(&self, key: &str) -> Option<String> {
+        (key == "api_key").then(|| "s3cret".to_owned())
+    }
+    async fn access_token(&self) -> Result<String> {
+        Ok("token-1".to_owned())
+    }
+    async fn state_get(&self, key: &str) -> Result<Option<Value>> {
+        Ok(self.state.lock().unwrap().get(key).cloned())
+    }
+    async fn state_set(&self, key: &str, value: Value) -> Result<()> {
+        self.state.lock().unwrap().insert(key.to_owned(), value);
+        Ok(())
+    }
+    async fn state_delete(&self, key: &str) -> Result<()> {
+        self.state.lock().unwrap().remove(key);
+        Ok(())
+    }
+    async fn list(&self, folder: &str) -> Result<Vec<FileInfo>> {
+        let mut entries = Vec::new();
+        for entry in std::fs::read_dir(self.file(folder))? {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            entries.push(FileInfo {
+                path: otake_core::paths::join(folder, &entry.file_name().to_string_lossy()),
+                folder: meta.is_dir(),
+                size: meta.len(),
+                modified: 1,
+            });
+        }
+        Ok(entries)
+    }
+    async fn stat(&self, path: &str) -> Result<Option<FileInfo>> {
+        Ok(std::fs::metadata(self.file(path))
+            .ok()
+            .map(|meta| FileInfo {
+                path: path.to_owned(),
+                folder: meta.is_dir(),
+                size: meta.len(),
+                modified: 1,
+            }))
+    }
+    async fn read(&self, path: &str, max: usize) -> Result<Vec<u8>> {
+        let bytes = std::fs::read(self.file(path)).map_err(|_| Error::not_found("no such file"))?;
+        if bytes.len() > max {
+            return Err(Error::invalid("the file is too large to read whole"));
+        }
+        Ok(bytes)
+    }
+    async fn write(&self, path: &str, bytes: Vec<u8>) -> Result<()> {
+        Ok(std::fs::write(self.file(path), bytes)?)
+    }
+    async fn remove(&self, path: &str) -> Result<()> {
+        Ok(std::fs::remove_file(self.file(path))?)
+    }
+    async fn source(&self, path: &str) -> Result<PathBuf> {
+        Ok(self.file(path))
+    }
+    async fn staging(&self) -> Result<PathBuf> {
+        let n = self.staged.fetch_add(1, Ordering::Relaxed);
+        Ok(self.dir.path().join(format!("staged-{n}")))
+    }
+    async fn store(&self, path: &str, staged: &Path) -> Result<()> {
+        Ok(std::fs::rename(staged, self.file(path))?)
+    }
+    fn transfer(&self, handle: &str) -> Option<PathBuf> {
+        (handle == "slot").then(|| self.dir.path().join("slot"))
+    }
+}
+
+fn limits() -> Limits {
+    Limits {
+        memory: 32 * 1024 * 1024,
+        work: Duration::from_millis(400),
+        body: 64 * 1024,
+        value: 1024,
+        request: Duration::from_secs(10),
+    }
+}
+
+fn calls(workspace: &Arc<Workspace>) -> HostCalls {
+    let manifest = Manifest::parse(MANIFEST).expect("the tests' manifest");
+    HostCalls::for_tests(&manifest, workspace.clone(), limits()).expect("the host")
+}
+
+/// 256 000 bytes that are not text.
+fn blob() -> Vec<u8> {
+    (0..256_000u32).map(|i| (i % 251) as u8).collect()
+}
+
+/// A service on this machine for the plugin to talk to. Answers its address.
+async fn service() -> String {
+    let app = Router::new()
+        .route(
+            "/hello",
+            get(|headers: HeaderMap| async move {
+                let header = |name: &str| {
+                    headers
+                        .get(name)
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned()
+                };
+                axum::Json(
+                    json!({"key": header("x-key"), "authorization": header("authorization")}),
+                )
+            }),
+        )
+        .route("/big", get(|| async { vec![b'a'; 300 * 1024] }))
+        .route("/blob", get(|| async { blob() }))
+        .route(
+            "/missing",
+            get(|| async { (StatusCode::NOT_FOUND, "no such thing") }),
+        )
+        .route(
+            "/away",
+            get(|| async {
+                (
+                    StatusCode::FOUND,
+                    [("location", "https://elsewhere.example.org/x")],
+                )
+            }),
+        )
+        .route(
+            "/put",
+            put(|body: Bytes| async move {
+                axum::Json(json!({"len": body.len(), "first": body.first(), "last": body.last()}))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let address = listener.local_addr().expect("its address");
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    format!("http://{address}")
+}
+
+fn refusal(result: Result<Value>) -> String {
+    match result {
+        Err(Error::Invalid(message)) => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_request_carries_the_sign_in_and_secrets_the_plugin_never_sees() {
+    let workspace = Workspace::new();
+    let host = calls(&workspace);
+    let base = service().await;
+
+    let answer = host
+        .handle(
+            "http.request",
+            json!({
+                "method": "GET",
+                "url": format!("{base}/hello"),
+                "headers": {"x-key": "key ${secret.api_key}"},
+                "auth": true,
+            }),
+        )
+        .await
+        .expect("an answer");
+    assert_eq!(answer["status"], 200);
+    assert_eq!(answer["headers"]["content-type"], "application/json");
+    let body: Value = serde_json::from_str(answer["body"].as_str().expect("text")).expect("json");
+    assert_eq!(
+        body,
+        json!({"key": "key s3cret", "authorization": "Bearer token-1"})
+    );
+
+    // The secret is put into requests and is not handed out; the other setting is.
+    let read = host.handle("settings.get", json!({"key": "api_key"})).await;
+    assert!(refusal(read).contains("is a secret"));
+    let region = host.handle("settings.get", json!({"key": "region"})).await;
+    assert_eq!(region.expect("a setting"), json!("eu"));
+    let unknown = host
+        .handle(
+            "http.request",
+            json!({"method": "GET", "url": format!("{base}/hello?k=${{secret.other}}")}),
+        )
+        .await;
+    assert!(refusal(unknown).contains("does not declare"));
+}
+
+#[tokio::test]
+async fn requests_go_only_to_allowed_hosts_over_tls() {
+    let workspace = Workspace::new();
+    let host = calls(&workspace);
+    let base = service().await;
+    let get = |url: String| host.handle("http.request", json!({"method": "GET", "url": url}));
+
+    assert!(refusal(get("https://example.org/".to_owned()).await)
+        .contains("not allowed to reach example.org"));
+    assert!(refusal(get("http://api.example.com/".to_owned()).await).contains("over https"));
+    assert!(
+        refusal(get("https://user:pw@api.example.com/".to_owned()).await).contains("user name")
+    );
+    assert!(refusal(get("file:///etc/passwd".to_owned()).await).contains("no host"));
+    // A provider that sends the request on to a host the plugin may not reach.
+    assert!(refusal(get(format!("{base}/away")).await).contains("elsewhere.example.org"));
+    // More than the plugin may take in one answer.
+    assert!(refusal(get(format!("{base}/big")).await).contains("http.download"));
+}
+
+#[tokio::test]
+async fn a_download_streams_into_a_granted_folder_and_nowhere_else() {
+    let workspace = Workspace::new();
+    let host = calls(&workspace);
+    let base = service().await;
+    let download = |path: &str, to: &str| {
+        host.handle(
+            "http.download",
+            json!({"request": {"method": "GET", "url": format!("{base}{path}")}, "to": to}),
+        )
+    };
+
+    let done = download("/blob", "inbox/blob.bin")
+        .await
+        .expect("a download");
+    assert_eq!(done["size"], 256_000);
+    assert_eq!(
+        std::fs::read(workspace.file("inbox/blob.bin")).expect("the file"),
+        blob()
+    );
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(blob());
+    let expected: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(done["sha256"], expected);
+
+    for outside in [
+        "private/blob.bin",
+        "../blob.bin",
+        ".otake/config.toml",
+        "/etc/passwd",
+    ] {
+        let refused = refusal(download("/blob", outside).await);
+        assert!(
+            refused.contains("outside the folders")
+                || refused.contains("path")
+                || refused.contains("hidden"),
+            "{outside}: {refused}"
+        );
+    }
+    assert!(!workspace.file("private/blob.bin").exists());
+
+    // What the provider refuses is not written; its words come back instead.
+    let missing = download("/missing", "inbox/missing.bin")
+        .await
+        .expect("an answer");
+    assert_eq!(missing["status"], 404);
+    assert_eq!(missing["body"], "no such thing");
+    assert!(!workspace.file("inbox/missing.bin").exists());
+
+    // A file the host named for one transfer.
+    let handed = download("/blob", "@slot").await.expect("a download");
+    assert_eq!(handed["size"], 256_000);
+    assert_eq!(
+        std::fs::read(workspace.dir.path().join("slot")).expect("the slot"),
+        blob()
+    );
+    let unknown = download("/blob", "@other").await;
+    assert!(matches!(unknown, Err(Error::NotFound(_))));
+}
+
+#[tokio::test]
+async fn an_upload_sends_a_file_or_a_part_of_it() {
+    let workspace = Workspace::new();
+    let host = calls(&workspace);
+    let base = service().await;
+    std::fs::write(workspace.file("inbox/blob.bin"), blob()).expect("a file");
+    let upload = |from: &str, range: Value| {
+        host.handle(
+            "http.upload",
+            json!({
+                "request": {"method": "PUT", "url": format!("{base}/put")},
+                "from": from,
+                "range": range,
+            }),
+        )
+    };
+    let seen = |answer: Value| -> Value {
+        serde_json::from_str(answer["body"].as_str().expect("text")).expect("json")
+    };
+
+    let whole = upload("inbox/blob.bin", Value::Null)
+        .await
+        .expect("an upload");
+    assert_eq!(
+        seen(whole),
+        json!({"len": 256_000, "first": 0, "last": (255_999 % 251)})
+    );
+    let part = upload("inbox/blob.bin", json!([1000, 1010]))
+        .await
+        .expect("a part");
+    assert_eq!(
+        seen(part),
+        json!({"len": 10, "first": (1000 % 251), "last": (1009 % 251)})
+    );
+
+    assert!(refusal(upload("inbox/blob.bin", json!([10, 300_000])).await).contains("not inside"));
+    assert!(refusal(upload("private/diary.md", Value::Null).await).contains("outside the folders"));
+}
+
+#[tokio::test]
+async fn files_and_the_store_are_the_plugins_own_corner() {
+    let workspace = Workspace::new();
+    let host = calls(&workspace);
+
+    host.handle(
+        "files.write",
+        json!({"path": "inbox/note.md", "text": "hello"}),
+    )
+    .await
+    .expect("written");
+    let read = host
+        .handle("files.read", json!({"path": "inbox/note.md"}))
+        .await;
+    assert_eq!(read.expect("read"), json!({"text": "hello"}));
+    let listed = host
+        .handle("files.list", json!({"folder": "inbox"}))
+        .await
+        .expect("listed");
+    assert_eq!(listed["entries"][0]["path"], "inbox/note.md");
+    host.handle("files.remove", json!({"path": "inbox/note.md"}))
+        .await
+        .expect("removed");
+    let gone = host
+        .handle("files.stat", json!({"path": "inbox/note.md"}))
+        .await;
+    assert_eq!(gone.expect("an answer"), Value::Null);
+
+    let diary = host
+        .handle("files.read", json!({"path": "private/diary.md"}))
+        .await;
+    assert!(refusal(diary).contains("outside the folders"));
+    let root = host.handle("files.list", json!({"folder": ""})).await;
+    assert!(refusal(root).contains("outside the folders"));
+    let large = host
+        .handle(
+            "files.write",
+            json!({"path": "inbox/large.txt", "text": "a".repeat(100_000)}),
+        )
+        .await;
+    assert!(refusal(large).contains("http.upload"));
+
+    host.handle("state.set", json!({"key": "cursor", "value": {"page": 7}}))
+        .await
+        .expect("stored");
+    let cursor = host.handle("state.get", json!({"key": "cursor"})).await;
+    assert_eq!(cursor.expect("a value"), json!({"page": 7}));
+    let heavy = host
+        .handle(
+            "state.set",
+            json!({"key": "cursor", "value": "a".repeat(5000)}),
+        )
+        .await;
+    assert!(refusal(heavy).contains("at most 1024 bytes"));
+    host.handle("state.delete", json!({"key": "cursor"}))
+        .await
+        .expect("deleted");
+    let nothing = host.handle("state.get", json!({"key": "cursor"})).await;
+    assert_eq!(nothing.expect("an answer"), Value::Null);
+}
+
+// ---- the sandbox ----
+
+/// A module that hands every call on to the host and answers what the host answers.
+const RELAY: &str = r#"
+(module
+  (import "otake" "host_call" (func $host (param i32 i32) (result i64)))
+  (memory (export "memory") 4)
+  (global $next (mut i32) (i32.const 1024))
+  (func (export "otake_alloc") (param $len i32) (result i32)
+    (local $at i32)
+    (local.set $at (global.get $next))
+    (global.set $next (i32.add (global.get $next) (local.get $len)))
+    (local.get $at))
+  (func (export "otake_free") (param i32 i32))
+  (func (export "otake_call") (param $ptr i32) (param $len i32) (result i64)
+    (call $host (local.get $ptr) (local.get $len))))
+"#;
+
+/// A module that asks for 64 MiB more memory and answers whether it got them.
+const GROW: &str = r#"
+(module
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{\"ok\":true}")
+  (data (i32.const 16) "{\"ok\":false}")
+  (func (export "otake_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "otake_free") (param i32 i32))
+  (func (export "otake_call") (param i32 i32) (result i64)
+    (if (result i64) (i32.eq (memory.grow (i32.const 1024)) (i32.const -1))
+      (then (i64.or (i64.shl (i64.const 16) (i64.const 32)) (i64.const 12)))
+      (else (i64.const 11)))))
+"#;
+
+/// A module that never answers.
+const SPIN: &str = r#"
+(module
+  (memory (export "memory") 1)
+  (func (export "otake_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "otake_free") (param i32 i32))
+  (func (export "otake_call") (param i32 i32) (result i64)
+    (loop $forever (br $forever))
+    (i64.const 0)))
+"#;
+
+fn instance(runtime: &Runtime, wasm: &[u8], workspace: &Arc<Workspace>) -> Instance {
+    let module = runtime.compile(wasm).expect("a plugin");
+    Instance::new(runtime, module, calls(workspace))
+}
+
+fn wat(text: &str) -> Vec<u8> {
+    wat::parse_str(text).expect("sound wat")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_module_reaches_its_host_and_nothing_else() {
+    let runtime = Runtime::new().expect("the runtime");
+    let workspace = Workspace::new();
+    let relay = instance(&runtime, &wat(RELAY), &workspace);
+
+    relay
+        .call("state.set", json!({"key": "seen", "value": true}))
+        .await
+        .expect("stored through the host");
+    assert_eq!(workspace.state.lock().unwrap()["seen"], json!(true));
+    let now = relay.call("time.now", Value::Null).await.expect("the time");
+    assert!(now.as_i64().expect("a number") > 1_700_000_000_000);
+    // A call the host refuses is an answer like any other: the instance goes on.
+    let unknown = relay.call("shell.run", json!({"command": "id"})).await;
+    assert!(refusal(unknown).contains("no method `shell.run`"));
+    assert!(relay.call("time.now", Value::Null).await.is_ok());
+
+    // A module that wants more than the one call is not a plugin.
+    let wasi = wat(r#"(module
+        (import "wasi_snapshot_preview1" "fd_write" (func (param i32 i32 i32 i32) (result i32)))
+        (memory (export "memory") 1))"#);
+    let refused = runtime.compile(&wasi).expect_err("refused");
+    assert!(refused
+        .to_string()
+        .contains("wasi_snapshot_preview1.fd_write"));
+    let bare = wat(r#"(module (memory (export "memory") 1))"#);
+    let refused = runtime.compile(&bare).expect_err("refused");
+    assert!(refused.to_string().contains("otake_alloc"));
+    assert!(runtime.compile(b"not a module").is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn memory_and_time_are_bounded() {
+    let runtime = Runtime::new().expect("the runtime");
+    let workspace = Workspace::new();
+
+    // 64 MiB more than the 32 it may hold: refused, and the module lives to say so.
+    let grow = instance(&runtime, &wat(GROW), &workspace);
+    assert_eq!(
+        grow.call("grow", Value::Null).await.expect("an answer"),
+        json!(false)
+    );
+
+    let spin = instance(&runtime, &wat(SPIN), &workspace);
+    let started = Instant::now();
+    let stopped = spin.call("spin", Value::Null).await.expect_err("stopped");
+    assert!(stopped.to_string().contains("worked too long"), "{stopped}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// The sample plugin, built for WebAssembly once per test run.
+fn sample() -> &'static [u8] {
+    static WASM: OnceLock<Vec<u8>> = OnceLock::new();
+    WASM.get_or_init(|| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let target = root.join("target/plugins");
+        let built = std::process::Command::new(env!("CARGO"))
+            .current_dir(&root)
+            .args(["build", "--release", "--locked", "-p", "otake-plugin-sample"])
+            .args(["--target", "wasm32-unknown-unknown", "--target-dir"])
+            .arg(&target)
+            .status()
+            .expect("cargo runs");
+        assert!(
+            built.success(),
+            "the sample plugin did not build: is the target there? rustup target add wasm32-unknown-unknown"
+        );
+        std::fs::read(target.join("wasm32-unknown-unknown/release/otake_plugin_sample.wasm"))
+            .expect("the built module")
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_built_with_the_sdk_talks_to_the_host() {
+    let runtime = Runtime::new().expect("the runtime");
+    let workspace = Workspace::new();
+    let base = service().await;
+    let plugin = instance(&runtime, sample(), &workspace);
+
+    let described = plugin.describe().await.expect("a description");
+    assert_eq!(described.tools[0].name, "sample_count");
+    assert!(!described.tools[0].changes);
+
+    let echoed = plugin
+        .call("echo", json!({"text": "salam", "n": [1, 2, 3]}))
+        .await;
+    assert_eq!(
+        echoed.expect("an echo"),
+        json!({"text": "salam", "n": [1, 2, 3]})
+    );
+    // One instance answers call after call and keeps what it holds in between.
+    assert_eq!(
+        plugin.call("count", Value::Null).await.expect("a count"),
+        json!(2)
+    );
+
+    let tour = json!({"url": format!("{base}/hello"), "path": "inbox/tour.bin", "folder": "inbox"});
+    let first = plugin.call("tour", tour.clone()).await.expect("a tour");
+    assert_eq!(first["visits"], 1);
+    assert_eq!(first["clock"], true);
+    assert_eq!(first["status"], 200);
+    assert_eq!(first["file"], json!([255, 0, 127]));
+    assert_eq!(first["listed"], 1);
+    assert_eq!(
+        std::fs::read(workspace.file("inbox/tour.bin")).expect("the file"),
+        [0xff, 0x00, 0x7f]
+    );
+    assert_eq!(
+        plugin.call("tour", tour).await.expect("a tour")["visits"],
+        2
+    );
+
+    // The plugin's own failure, and the host's refusal handed on by the plugin.
+    let failed = plugin.call("fail", Value::Null).await;
+    assert!(matches!(failed, Err(Error::Conflict(message)) if message == "on purpose"));
+    let diary = plugin
+        .call(
+            "host",
+            json!({"method": "files.read", "params": {"path": "private/diary.md"}}),
+        )
+        .await;
+    assert!(refusal(diary).contains("outside the folders"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_that_breaks_is_started_again_then_made_to_wait() {
+    let runtime = Runtime::new().expect("the runtime");
+    let workspace = Workspace::new();
+    let plugin = instance(&runtime, sample(), &workspace);
+
+    assert_eq!(
+        plugin.call("count", Value::Null).await.expect("a count"),
+        json!(1)
+    );
+    let panicked = plugin.call("panic", Value::Null).await.expect_err("broken");
+    assert!(
+        panicked
+            .to_string()
+            .contains("the plugin stopped in `panic`"),
+        "{panicked}"
+    );
+    // A new instance: it counts from the start.
+    assert_eq!(
+        plugin.call("count", Value::Null).await.expect("a count"),
+        json!(1)
+    );
+
+    // It may not take more memory than its bound, nor all the time there is.
+    let hog = plugin.call("hog", Value::Null).await.expect_err("broken");
+    assert!(hog.to_string().contains("ran out of the memory"), "{hog}");
+    let spin = plugin
+        .call("spin", Value::Null)
+        .await
+        .expect_err("stopped or made to wait");
+    assert!(matches!(spin, Error::Unavailable(_)));
+    // Twice in a row: now it waits before it is started again.
+    let waiting = plugin
+        .call("count", Value::Null)
+        .await
+        .expect_err("waiting");
+    assert!(waiting.to_string().contains("times in a row"), "{waiting}");
+
+    plugin.stop();
+    assert_eq!(
+        plugin.call("count", Value::Null).await.expect("a count"),
+        json!(1)
+    );
+}

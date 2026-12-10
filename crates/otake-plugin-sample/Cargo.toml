@@ -1,0 +1,18 @@
+[package]
+name = "otake-plugin-sample"
+description = "A plugin that does nothing useful: the host's tests run it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+otake-plugin-sdk = { path = "../otake-plugin-sdk" }
+
+# No workspace lints: the SDK's `export!` writes `#[no_mangle]` functions into this crate.
+[lints]

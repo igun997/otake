@@ -1,6 +1,14 @@
 [workspace]
 resolver = "2"
-members = ["crates/otake-core", "crates/otake-uteke", "crates/otake", "crates/otake-desktop"]
+members = [
+    "crates/otake-core",
+    "crates/otake-uteke",
+    "crates/otake-plugin",
+    "crates/otake-plugin-sdk",
+    "crates/otake-plugin-sample",
+    "crates/otake",
+    "crates/otake-desktop",
+]
 
 [workspace.package]
 version = "0.7.1"
@@ -12,6 +20,7 @@ rust-version = "1.97.1"
 [workspace.dependencies]
 otake-core = { path = "crates/otake-core" }
 otake-uteke = { path = "crates/otake-uteke" }
+otake-plugin = { path = "crates/otake-plugin" }
 otake = { path = "crates/otake" }
 
 async-trait = "0.1"

@@ -1,0 +1,78 @@
+//! A plugin that does nothing useful. The host's tests build it for WebAssembly and run it,
+//! so that the SDK and the host are tested against each other and not each against itself.
+
+use otake_plugin_sdk::host::{self, files, http, state};
+use otake_plugin_sdk::{export, json, Describe, Error, Plugin, Result, Tool, Value};
+
+// Built for the test machine itself, nothing constructs it: only the module does.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[derive(Default)]
+struct Sample {
+    calls: u64,
+}
+
+impl Plugin for Sample {
+    fn describe(&mut self) -> Result<Describe> {
+        Ok(Describe {
+            tools: vec![Tool {
+                name: "sample_count".to_owned(),
+                description: "How often this instance was called.".to_owned(),
+                schema: json!({"type": "object", "properties": {}}),
+                changes: false,
+            }],
+            ..Describe::default()
+        })
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.calls += 1;
+        match method {
+            "echo" => Ok(params),
+            "count" => Ok(json!(self.calls)),
+            // Hands a call on to the host as it is.
+            "host" => host::call(
+                params["method"].as_str().unwrap_or_default(),
+                params["params"].clone(),
+            ),
+            // The typed side of the SDK: store, clock, a request, a file there and back.
+            "tour" => {
+                let url = params["url"].as_str().unwrap_or_default();
+                let path = params["path"].as_str().unwrap_or_default();
+                let visits = state::get::<u64>("visits")?.unwrap_or(0) + 1;
+                state::set("visits", &visits)?;
+                let answer = http::Request::get(url).header("x-sample", "tour").send()?;
+                files::write(path, &[0xff, 0x00, 0x7f])?;
+                let back = files::read(path)?;
+                Ok(json!({
+                    "visits": visits,
+                    "clock": host::now() > 0,
+                    "status": answer.status,
+                    "body": answer.text(),
+                    "file": back,
+                    "listed": files::list(params["folder"].as_str().unwrap_or_default())?.len(),
+                }))
+            }
+            "fail" => Err(Error::conflict("on purpose")),
+            "panic" => panic!("on purpose"),
+            "spin" => {
+                let mut turns = 0u64;
+                loop {
+                    turns = turns.wrapping_add(1);
+                    std::hint::black_box(turns);
+                }
+            }
+            "hog" => {
+                let mut kept = Vec::new();
+                loop {
+                    kept.push(vec![1u8; 1024 * 1024]);
+                    std::hint::black_box(&kept);
+                }
+            }
+            other => Err(Error::not_found(format!(
+                "the sample has no method `{other}`"
+            ))),
+        }
+    }
+}
+
+export!(Sample);

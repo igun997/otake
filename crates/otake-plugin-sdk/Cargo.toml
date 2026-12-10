@@ -1,0 +1,18 @@
+[package]
+name = "otake-plugin-sdk"
+description = "Write an Otake plugin in Rust: the calls a plugin answers and the calls it makes to its host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+# No workspace lints: handing bytes across the WebAssembly boundary needs `unsafe`, and this
+# crate is the one place that has it.
+
+[lints]
