@@ -1,0 +1,10 @@
+{
+  "plugins": [
+    {
+      "id": "google-drive",
+      "name": "Google Drive",
+      "repository": "igun997/google-drive-otake",
+      "description": "Keeps a Drive folder and a workspace folder in step, both ways."
+    }
+  ]
+}

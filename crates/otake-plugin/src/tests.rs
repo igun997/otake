@@ -655,3 +655,394 @@ async fn a_plugin_that_breaks_is_started_again_then_made_to_wait() {
         json!(1)
     );
 }
+
+// ---- installing and updating ----
+
+/// A stand-in for GitHub: the releases of `acme/sample-plugin` and their files.
+#[derive(Default)]
+struct Shelf {
+    releases: Mutex<Vec<Value>>,
+    files: Mutex<BTreeMap<String, Vec<u8>>>,
+}
+
+const REPOSITORY: &str = "acme/sample-plugin";
+
+fn release_manifest(version: &str) -> String {
+    format!(
+        r#"
+        id = "sample"
+        name = "Sample"
+        version = "{version}"
+        repository = "{REPOSITORY}"
+        api = 1
+        otake = ">=0.8.0"
+
+        [permissions]
+        network = ["api.example.com"]
+        files = true
+
+        [provides]
+        tools = true
+        "#
+    )
+}
+
+fn sums_of(files: &[(&str, &[u8])]) -> String {
+    files
+        .iter()
+        .map(|(name, bytes)| {
+            let digest = <sha2::Sha256 as sha2::Digest>::digest(bytes);
+            let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+            format!("{hex}  {name}\n")
+        })
+        .collect()
+}
+
+impl Shelf {
+    /// Publishes a release, newest first as GitHub lists them.
+    fn publish(
+        &self,
+        base: &str,
+        version: &str,
+        manifest: &str,
+        module: &[u8],
+        sums: Option<String>,
+    ) {
+        let tag = format!("v{version}");
+        let sums = sums.unwrap_or_else(|| {
+            sums_of(&[
+                ("plugin.toml", manifest.as_bytes()),
+                ("plugin.wasm", module),
+            ])
+        });
+        let mut assets = Vec::new();
+        for (name, bytes) in [
+            ("plugin.toml", manifest.as_bytes()),
+            ("plugin.wasm", module),
+            ("SHA256SUMS", sums.as_bytes()),
+        ] {
+            let path = format!("{REPOSITORY}/releases/download/{tag}/{name}");
+            assets.push(json!({"name": name, "browser_download_url": format!("{base}/{path}")}));
+            self.files.lock().unwrap().insert(path, bytes.to_vec());
+        }
+        self.releases.lock().unwrap().insert(
+            0,
+            json!({"tag_name": tag, "html_url": format!("{base}/notes/{tag}"), "assets": assets}),
+        );
+    }
+}
+
+async fn github() -> (Arc<Shelf>, String) {
+    use axum::extract::{Path as Segments, State};
+    let shelf = Arc::new(Shelf::default());
+    let app = Router::new()
+        .route(
+            "/repos/{owner}/{name}/releases",
+            get(
+                |State(shelf): State<Arc<Shelf>>,
+                 Segments((owner, name)): Segments<(String, String)>| async move {
+                    if format!("{owner}/{name}") == REPOSITORY {
+                        Ok(axum::Json(Value::Array(
+                            shelf.releases.lock().unwrap().clone(),
+                        )))
+                    } else {
+                        Err(StatusCode::NOT_FOUND)
+                    }
+                },
+            ),
+        )
+        .route(
+            "/index.json",
+            get(|| async {
+                axum::Json(json!({"plugins": [
+                    {"id": "sample", "name": "Sample", "repository": REPOSITORY}
+                ]}))
+            }),
+        )
+        .fallback(
+            |State(shelf): State<Arc<Shelf>>, uri: axum::http::Uri| async move {
+                let path = uri.path().trim_start_matches('/').to_owned();
+                shelf
+                    .files
+                    .lock()
+                    .unwrap()
+                    .get(&path)
+                    .cloned()
+                    .ok_or(StatusCode::NOT_FOUND)
+            },
+        )
+        .with_state(shelf.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let address = listener.local_addr().expect("its address");
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (shelf, format!("http://{address}"))
+}
+
+fn store_at(dir: &Path, base: &str) -> crate::Store {
+    crate::Store::open(
+        &dir.join("plugins"),
+        "0.8.0".parse().expect("a version"),
+        Arc::new(Runtime::new().expect("the runtime")),
+        crate::Source::at(base),
+    )
+    .expect("the store")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_is_installed_from_its_releases_after_a_yes_to_what_it_asks() {
+    let (shelf, base) = github().await;
+    let dir = tempfile::tempdir().expect("a folder");
+    let store = store_at(dir.path(), &base);
+    shelf.publish(&base, "0.1.0", &release_manifest("0.1.0"), sample(), None);
+
+    let offer = store
+        .offer("https://github.com/acme/sample-plugin")
+        .await
+        .expect("an offer");
+    assert_eq!(offer.manifest.version.to_string(), "0.1.0");
+    assert_eq!(offer.approval.network, ["api.example.com"]);
+    assert!(offer.approval.files && offer.listed);
+
+    // A yes to something else than what the release asks installs nothing.
+    let mut narrower = offer.approval.clone();
+    narrower.files = false;
+    let refused = store.install(REPOSITORY, &narrower).await;
+    assert!(matches!(refused, Err(Error::Conflict(_))));
+    assert!(store.list().expect("a list").is_empty());
+
+    let installed = store
+        .install(REPOSITORY, &offer.approval)
+        .await
+        .expect("installed");
+    assert_eq!(installed.record.current.to_string(), "0.1.0");
+    // A reviewed plugin keeps itself up to date.
+    assert!(installed.record.listed && installed.record.automatic);
+    assert_eq!(store.list().expect("a list").len(), 1);
+    let again = store.install(REPOSITORY, &offer.approval).await;
+    assert!(matches!(again, Err(Error::Conflict(_))));
+
+    // What was installed runs.
+    let (manifest, module) = store.module("sample").expect("its module");
+    let workspace = Workspace::new();
+    let calls = HostCalls::for_tests(&manifest, workspace, limits()).expect("the host");
+    let plugin = Instance::new(store.runtime(), module, calls);
+    assert_eq!(
+        plugin.call("echo", json!("hi")).await.expect("an echo"),
+        json!("hi")
+    );
+
+    store.remove("sample").await.expect("removed");
+    assert!(store.list().expect("a list").is_empty());
+    assert!(matches!(store.module("sample"), Err(Error::NotFound(_))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_that_cannot_be_trusted_is_not_installed() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let try_install = |change: fn(&Shelf, &str)| {
+        let dir = dir.path().to_owned();
+        async move {
+            let (shelf, base) = github().await;
+            change(&shelf, &base);
+            let store = store_at(&dir, &base);
+            let refused = match store.offer(REPOSITORY).await {
+                Ok(offer) => store
+                    .install(REPOSITORY, &offer.approval)
+                    .await
+                    .expect_err("refused")
+                    .to_string(),
+                Err(e) => e.to_string(),
+            };
+            assert!(
+                store.list().expect("a list").is_empty(),
+                "nothing is installed"
+            );
+            refused
+        }
+    };
+
+    // The module is not the one the checksums vouch for.
+    let swapped = try_install(|shelf, base| {
+        let manifest = release_manifest("0.1.0");
+        let sums = sums_of(&[
+            ("plugin.toml", manifest.as_bytes()),
+            ("plugin.wasm", b"another module"),
+        ]);
+        shelf.publish(base, "0.1.0", &manifest, sample(), Some(sums));
+    })
+    .await;
+    assert!(swapped.contains("not what SHA256SUMS says"), "{swapped}");
+
+    // Vouched for, but not a plugin.
+    let garbage = try_install(|shelf, base| {
+        shelf.publish(
+            base,
+            "0.1.0",
+            &release_manifest("0.1.0"),
+            b"not a module",
+            None,
+        );
+    })
+    .await;
+    assert!(garbage.contains("not WebAssembly"), "{garbage}");
+
+    // A manifest of another repository, and one of another version than its tag.
+    let foreign = try_install(|shelf, base| {
+        let manifest = release_manifest("0.1.0").replace(REPOSITORY, "someone/else");
+        shelf.publish(base, "0.1.0", &manifest, sample(), None);
+    })
+    .await;
+    assert!(
+        foreign.contains("names the repository someone/else"),
+        "{foreign}"
+    );
+    let mislabeled = try_install(|shelf, base| {
+        shelf.publish(base, "0.2.0", &release_manifest("0.1.0"), sample(), None);
+    })
+    .await;
+    assert!(mislabeled.contains("says version 0.1.0"), "{mislabeled}");
+
+    // A file that is not on the release's own download path.
+    let elsewhere = try_install(|shelf, base| {
+        shelf.publish(base, "0.1.0", &release_manifest("0.1.0"), sample(), None);
+        let mut releases = shelf.releases.lock().unwrap();
+        releases[0]["assets"][1]["browser_download_url"] =
+            json!("https://files.example.org/plugin.wasm");
+    })
+    .await;
+    assert!(
+        elsewhere.contains("not on the download path"),
+        "{elsewhere}"
+    );
+
+    // Only for a newer Otake.
+    let newer = try_install(|shelf, base| {
+        let manifest = release_manifest("0.1.0").replace(">=0.8.0", ">=0.9.0");
+        shelf.publish(base, "0.1.0", &manifest, sample(), None);
+    })
+    .await;
+    assert!(
+        newer.contains("needs Otake >=0.9.0; this is Otake 0.8.0"),
+        "{newer}"
+    );
+
+    // A repository nobody can see.
+    let (_, base) = github().await;
+    let hidden = store_at(dir.path(), &base).offer("acme/private").await;
+    assert!(
+        matches!(hidden, Err(Error::NotFound(message)) if message.contains("no public repository"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn updates_keep_the_way_back_and_wait_when_they_ask_for_more() {
+    let (shelf, base) = github().await;
+    let dir = tempfile::tempdir().expect("a folder");
+    let store = store_at(dir.path(), &base);
+    let version_dir = |version: &str| dir.path().join("plugins/sample").join(version);
+    shelf.publish(&base, "0.1.0", &release_manifest("0.1.0"), sample(), None);
+    let offer = store.offer(REPOSITORY).await.expect("an offer");
+    store
+        .install(REPOSITORY, &offer.approval)
+        .await
+        .expect("installed");
+    assert!(store
+        .check("sample")
+        .await
+        .expect("checked")
+        .record
+        .available
+        .is_none());
+
+    // A newer release that asks for nothing new goes in on request.
+    shelf.publish(&base, "0.2.0", &release_manifest("0.2.0"), sample(), None);
+    let seen = store
+        .check("sample")
+        .await
+        .expect("checked")
+        .record
+        .available
+        .expect("an update");
+    assert_eq!(seen.version.to_string(), "0.2.0");
+    assert!(!seen.asks_more);
+    let updated = store.update("sample", None).await.expect("updated").record;
+    assert_eq!(updated.current.to_string(), "0.2.0");
+    assert_eq!(updated.previous.expect("the way back").to_string(), "0.1.0");
+
+    // One for a newer Otake is not offered, and the reason is kept.
+    let future = release_manifest("0.3.0").replace(">=0.8.0", ">=0.9.0");
+    shelf.publish(&base, "0.3.0", &future, sample(), None);
+    let held = store.check("sample").await.expect("checked").record;
+    assert!(held.available.is_none());
+    assert!(held.note.expect("a reason").contains("needs Otake >=0.9.0"));
+
+    // One that asks for another host waits for a yes.
+    let wider = release_manifest("0.2.1").replace(
+        r#"network = ["api.example.com"]"#,
+        r#"network = ["api.example.com", "files.example.com"]"#,
+    );
+    shelf.publish(&base, "0.2.1", &wider, sample(), None);
+    let waiting = store
+        .check("sample")
+        .await
+        .expect("checked")
+        .record
+        .available
+        .expect("an update");
+    assert!(waiting.asks_more);
+    let refused = store.update("sample", None).await;
+    assert!(matches!(refused, Err(Error::Conflict(message)) if message.contains("asks for more")));
+    assert_eq!(
+        store
+            .get("sample")
+            .expect("installed")
+            .record
+            .current
+            .to_string(),
+        "0.2.0"
+    );
+    let updated = store
+        .update("sample", Some(&waiting.approval))
+        .await
+        .expect("updated")
+        .record;
+    assert_eq!(updated.current.to_string(), "0.2.1");
+    assert_eq!(updated.approved.network.len(), 2);
+    // One version back is kept, not every version.
+    assert!(version_dir("0.2.0").is_dir() && !version_dir("0.1.0").exists());
+
+    // Back to the version before; the one left is not offered again.
+    let back = store.back("sample").await.expect("went back");
+    assert_eq!(back.record.current.to_string(), "0.2.0");
+    assert_eq!(back.record.approved.network, ["api.example.com"]);
+    assert!(store
+        .check("sample")
+        .await
+        .expect("checked")
+        .record
+        .available
+        .is_none());
+
+    // A release whose module does not load leaves the running version alone.
+    shelf.publish(
+        &base,
+        "0.2.2",
+        &release_manifest("0.2.2"),
+        b"not a module",
+        None,
+    );
+    let failed = store
+        .update("sample", None)
+        .await
+        .expect_err("not installed");
+    assert!(failed.to_string().contains("not WebAssembly"), "{failed}");
+    let kept = store.get("sample").expect("installed").record;
+    assert_eq!(kept.current.to_string(), "0.2.0");
+    assert!(kept
+        .note
+        .expect("what went wrong")
+        .contains("Version 0.2.2 was not installed"));
+    assert!(store.module("sample").is_ok());
+}

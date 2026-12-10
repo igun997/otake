@@ -10,9 +10,11 @@ mod host;
 mod manifest;
 pub mod protocol;
 mod sandbox;
+mod store;
 #[cfg(test)]
 mod tests;
 
 pub use host::{FileInfo, Host, HostCalls, Limits};
 pub use manifest::{Approval, Auth, Kind, Manifest, OAuth, Permissions, Provides, Setting, API};
 pub use sandbox::{Instance, Runtime};
+pub use store::{Available, Installed, Listed, Offer, Record, Source, Store};
