@@ -415,9 +415,10 @@ The native app shows the same screens:
 | | |
 |---|---|
 | ![Native app, reading view](docs/screenshots/16-desktop-reading.png) A note in the native app | ![Native app, search](docs/screenshots/17-desktop-search.png) Search |
-| ![Native app, settings](docs/screenshots/18-desktop-settings.png) Settings | ![Native app, dark](docs/screenshots/19-desktop-dark.png) Dark appearance |
+| ![Native app, settings](docs/screenshots/18-desktop-settings.png) Settings | ![Native app, dark](docs/screenshots/19-desktop-dark.png) Dark appearance: the agent at work |
 | ![Native app, members](docs/screenshots/20-desktop-members.png) Members of a server's workspace, managed from the native app | ![Native app, email](docs/screenshots/21-desktop-email.png) The server's mail settings |
-| ![Native app, storage](docs/screenshots/22-desktop-storage.png) The server's storage: local or an S3 bucket such as Cloudflare R2 | ![Native app, home](docs/screenshots/27-desktop-home.png) Home and the agent in the native app |
+| ![Native app, storage](docs/screenshots/22-desktop-storage.png) The server's storage: local or an S3 bucket such as Cloudflare R2 | ![Native app, home](docs/screenshots/27-desktop-home.png) Home in the native app, with a pinned view and the dock |
+| ![Native app, agent](docs/screenshots/30-desktop-agent.png) The conversation over the window in the native app | |
 
 ## Build
 

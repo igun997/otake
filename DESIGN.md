@@ -192,8 +192,8 @@ Rooms+ — decided from `web/proto/revamp` (branch `proto-revamp`), mixed from C
 - What the dock sends opens **the sheet**: the conversation over the page, at most 980 by 880px
   (a phone goes to the agent's screen instead). With the sheet closed, a chip above the dock
   says what the agent is doing, then that it answered, until the conversation is looked at.
-- **The agent's page** (sidebar, Agent; the middle button of a phone's bar) is the same
-  conversation in the page column. The thread and the composer share one column of 760px. With
+- **The agent's page** (sidebar, Agent; the middle button of a phone's bar; a tab in the
+  native app) is the same conversation in the page column. The thread and the composer share one column of 760px. With
   nothing asked yet the greeting, the composer and the suggestions stand in the middle.
 - **The composer** of the sheet and the page is a card: the text on top, under it the folder
   as a chip and the send button. The send button is the accent only when there is something to
