@@ -48,6 +48,21 @@ impl Plugin for Sample {
                     title: "Board".to_owned(),
                     place: "page".to_owned(),
                 },
+                View {
+                    id: "glance".to_owned(),
+                    title: "Sample at a glance".to_owned(),
+                    place: "home".to_owned(),
+                },
+                View {
+                    id: "line".to_owned(),
+                    title: "Sample".to_owned(),
+                    place: "status".to_owned(),
+                },
+                View {
+                    id: "info".to_owned(),
+                    title: "What the sample knows".to_owned(),
+                    place: "file".to_owned(),
+                },
             ],
         })
     }
@@ -139,8 +154,32 @@ impl Tools for Sample {
 }
 
 impl Views for Sample {
-    fn render(&mut self, view: &str, _: &Context) -> Result<Rendered> {
+    fn render(&mut self, view: &str, context: &Context) -> Result<Rendered> {
+        let text = |title: &str, text: String| Rendered {
+            title: title.to_owned(),
+            blocks: vec![Block::Text { text }],
+            ..Rendered::default()
+        };
         match view {
+            "glance" => Ok(Rendered {
+                title: "Sample at a glance".to_owned(),
+                blocks: vec![Block::Stats {
+                    items: vec![Figure {
+                        label: "Calls".to_owned(),
+                        value: self.calls.to_string(),
+                        note: Some("since this instance started".to_owned()),
+                    }],
+                }],
+                ..Rendered::default()
+            }),
+            "line" => Ok(text(
+                "Sample",
+                format!("Sample: called {} times.", self.calls),
+            )),
+            "info" => Ok(text(
+                "What the sample knows",
+                format!("This is {}.", context.path.as_deref().unwrap_or("no file")),
+            )),
             "about" => Ok(Rendered {
                 title: "About the sample".to_owned(),
                 blocks: vec![Block::Text {
@@ -222,9 +261,12 @@ impl Processor for Sample {
 /// the store's address.
 impl Connector for Sample {
     fn browse(&mut self, parent: Option<&str>) -> Result<Vec<RemoteFolder>> {
+        // The store's address is the folder's id: a setting names it, for trying the sample
+        // against a store on one's own machine.
+        let store = host::setting("store").ok().flatten();
         Ok(match parent {
             None => vec![RemoteFolder {
-                id: "root".to_owned(),
+                id: store.unwrap_or_else(|| "root".to_owned()),
                 name: "Bucket".to_owned(),
             }],
             Some(_) => Vec::new(),

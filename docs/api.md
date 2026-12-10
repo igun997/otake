@@ -963,3 +963,5 @@ name; it may be left out while exactly one workspace is registered):
 | `create_workspace` | `name`, `parent`? | creates and opens a workspace. A server puts it in its root; the desktop app needs `parent` |
 | `get_settings` | | the workspace's settings as `GET /api/w/{id}/settings` shows them, secrets left out (admin) |
 | `update_settings` | `settings` | changes only what `settings` names, e.g. `{"media": {"audio": "advanced"}}`; answers the settings after the change (admin) |
+| `plugin_tools` | | the tools the workspace's plugins offer: name, what it does, its arguments, whether it changes something |
+| `plugin_call` | `tool`, `arguments`? | calls one of them. A tool that changes something needs a connection that may write |

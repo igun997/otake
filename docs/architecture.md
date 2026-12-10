@@ -24,7 +24,9 @@ flowchart LR
 |---|---|
 | `otake-core` | Workspace files, Markdown parsing (links, tags, headings), link index and resolver, settings, the adapter contract and the built-in adapter, the media pipeline, the OpenAI-compatible client, whisper.cpp and speaker diarization (install and run), meeting minutes, the sync engine, and `Session`, which ties them together for one workspace |
 | `otake-uteke` | The uteke adapter: HTTP client, managed `uteke-serve` process, version probe, release download |
-| `otake` | The server and command line, as a library and a binary: CLI, HTTP API, MCP server, tokens and the instance configuration, requirement installs, embedded web UI. `state.rs` holds the open workspaces and maps an adapter name to its implementation; a new engine is one more arm there |
+| `otake` | The server and command line, as a library and a binary: CLI, HTTP API, MCP server, tokens and the instance configuration, requirement installs, embedded web UI. `state.rs` holds the open workspaces and maps an adapter name to its implementation; a new engine is one more arm there. `plugins/` is what a workspace does with plugins: the host a plugin sees, sign-in, links and their sync, tools, readers, views |
+| `otake-plugin` | The plugin host, apart from any workspace: the manifest, the WebAssembly sandbox (wasmtime) and the program transport, the calls a plugin makes checked against what it was allowed (`HostCalls`), and the store that installs and updates from releases |
+| `otake-plugin-sdk` | What a plugin is written with, in Rust: the messages, the memory handover, and a module per thing a plugin can be. `otake-plugin-sample` is a plugin built with it, which the host's tests build for the sandbox and run |
 
 | `otake-desktop` | The native app (GPUI Kit). It links `otake` and hosts it in its own process (`otake::cli::host`), then talks to it over the same HTTP API and event stream as the web UI, through a typed client (`api.rs`). Models (`app.rs`, `workspace.rs`, `docs.rs`) hold what the window shows; `shell/` is the frame, `views/` the tabs, `dialogs/` and `panels/` the rest; `ui/` has the shared parts and `theme.rs` the same color tokens as `web/src/styles/theme.css` |
 
@@ -174,6 +176,40 @@ server's manifest carries. A file keeps 100 revisions, and the content no revisi
 deleted. Files that existed before the first start with history have no revisions until they
 change.
 
+## Plugins
+
+A plugin is a WebAssembly module with one import, `otake.host_call`. It is built for
+`wasm32-unknown-unknown`, so it has no system interface: what it does, it asks the host for.
+A call either way is a JSON message in the module's memory (`sandbox.rs`). `HostCalls`
+(`otake-plugin/src/host.rs`) checks each call: a request only to a host of the manifest and
+over https, a file only in a folder the workspace handed over, a secret put into a request and
+never returned. The workspace behind it is `plugins/host.rs`, which writes through the
+session's file layer with the plugin as the author. Memory is bounded by the store's limiter,
+work without a call to the host by epoch interruption; an instance that breaks is dropped and
+the next call starts a new one, after a pause that doubles.
+
+One instance runs per plugin and workspace, started by the first call (`Plugins::live`).
+Everything else is built on calling it:
+
+- `connector.rs` keeps a linked folder in step. A pass lists the store through the plugin and
+  the workspace through `Session::sync_manifest`, and decides per path from the local hash,
+  the store's version and what the last pass recorded (`decide`, the ledger
+  `.otake/plugins/<id>/link-<link>.json`). The plugin moves single files into and out of
+  files the host lends for one call; what comes in is installed with `sync_store`, the same
+  compare-and-swap a server link uses.
+- `auth.rs` runs OAuth with PKCE for a plugin and keeps the account in the workspace's
+  `.otake` folder (mode 0600). A request the plugin marks gets the access token.
+- `tools.rs` offers a plugin's tools to the agent and to MCP. A tool that changes something
+  becomes a plan item whose call is `plugin:<name>`; `agent/run.rs` runs it on apply.
+- `readers.rs` hands files of the extensions a plugin names to it and stores the text with
+  `Session::read_with`, by content hash, where the index finds it.
+- `views.rs` checks the views a plugin answers against the limits both clients draw by.
+
+Installing is `otake-plugin/src/store.rs`: the newest release that fits this Otake, each file
+checked against `SHA256SUMS`, the module compiled and asked to describe itself before it
+replaces the running version, which stays on disk. `check.rs` (`otake plugin test`) runs a
+plugin the same way with the network replaced by recorded answers.
+
 ## Security
 
 - Every API and MCP call needs a token (bearer, or a session cookie that holds a digest of the
@@ -192,6 +228,13 @@ change.
   (workspace and file names) is escaped in the HTML part.
 - The MCP endpoint refuses requests whose `Origin` is not the server's own, so a web page
   cannot drive it from a browser.
+- A plugin runs in a WebAssembly sandbox with one import. Its requests go to the hosts its
+  manifest lists, over https, and a redirect elsewhere is refused. It never holds a token or a
+  secret setting. A release is installed only when its checksums, its manifest and a trial
+  load hold, and more permissions need a yes. A plugin that is a program of its own is not
+  contained, and is installed only after the approval says so. The agent runs a plugin's
+  changing tools only through the plan, because what it read outside may be written to steer
+  it.
 - Workspace paths are normalized and checked against symlink escapes; hidden paths (`.otake`)
   are not reachable through the API or the sync routes.
 - Workspace files are served with `nosniff` and a sandboxing CSP, so a file cannot run script in

@@ -284,12 +284,26 @@ mod tests {
             None,
         )
         .await;
+        let declared: Vec<(&str, &str)> = listed.body["plugins"][0]["views"]
+            .as_array()
+            .expect("the views")
+            .iter()
+            .map(|view| {
+                (
+                    view["id"].as_str().unwrap_or_default(),
+                    view["place"].as_str().unwrap_or_default(),
+                )
+            })
+            .collect();
         assert_eq!(
-            listed.body["plugins"][0]["views"],
-            json!([
-                {"id": "about", "title": "About the sample", "place": "settings"},
-                {"id": "board", "title": "Board", "place": "page"},
-            ])
+            declared,
+            [
+                ("about", "settings"),
+                ("board", "page"),
+                ("glance", "home"),
+                ("line", "status"),
+                ("info", "file"),
+            ]
         );
 
         let shown = call(&app, &device, Method::GET, &format!("{views}/about"), None).await;

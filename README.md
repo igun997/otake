@@ -39,6 +39,10 @@ notes, what the agent remembers) to a pluggable knowledge engine. The default en
   wrote it.
 - **Updates**: the desktop app updates itself from the releases; `otake update` does it for a
   server.
+- **Plugins**: anyone can extend Otake. A plugin keeps a folder in step with a store outside,
+  gives the agent tools, reads a kind of file, or shows a view, and runs in a sandbox that
+  reaches only what you agreed to. The official one syncs a
+  [Google Drive](https://github.com/igun997/google-drive-otake) folder both ways.
 - **Agents**: an [MCP](docs/api.md#mcp) server over HTTP and stdio, and the same
   [HTTP API](docs/api.md) the UI uses. Agents read, write, edit, upload files, start
   processing and change settings; apps sign in with OAuth, and a token can be read only.
@@ -323,6 +327,7 @@ sends `Authorization: Bearer <token>`. Settings, Connect shows the exact configu
 | send files and have them processed | `upload_file` (small files), `request_upload` and `finish_upload` (up to 300 MB, straight to the bucket when there is one), `process_media` (transcribe or describe now), `create_minutes`, `reindex` |
 | make documents | `export_note`, `create_document`, `create_spreadsheet` |
 | manage | `create_workspace`, `get_settings`, `update_settings` (admin access) |
+| use what plugins offer | `plugin_tools`, `plugin_call` |
 
 A read-only token (`otake server token add <name> --role readonly`, or Settings, Tokens) sees
 and can call only the tools that read. To send a recording from your machine to a server, run
@@ -369,6 +374,32 @@ chat model that can call tools (Settings, Chat model, or the `OTAKE_LLM_*` varia
 
 The loop is [rig](https://rig.rs), an open source Rust SDK, speaking Chat Completions to the
 model you configured. The routes are in [docs/api.md](docs/api.md#agent).
+
+### Plugins
+
+```bash
+otake plugin install igun997/google-drive-otake   # or Settings, Installed plugins
+otake plugin list
+```
+
+A plugin is a public repository on GitHub whose releases Otake installs and keeps up to date.
+Before installing, Otake shows what the plugin asks for: the hosts it may reach, whether it
+gets folders of a workspace, and the sign-in it needs. An update that asks for more waits for
+a yes, and the version before stays on disk as the way back.
+
+- It is installed once per Otake by an admin, then switched on per workspace (Settings,
+  Plugins), where it is signed in and its folders are linked.
+- It runs as a WebAssembly module in a sandbox: no files, no network and no clock of its own.
+  Otake makes its requests, to the hosts its manifest lists and nowhere else, runs its
+  sign-in and keeps the tokens.
+- A linked folder syncs both ways like a workspace linked to a server: a file changed on both
+  sides keeps both versions, and what is deleted goes to the trash.
+- The agent gets the plugin's tools. One that changes something outside (sharing a file)
+  joins the plan and runs when you apply it.
+
+Writing one takes a small Rust crate and the SDK in this repository; `otake plugin test` runs
+it in the sandbox against recorded answers, and one GitHub Action tests it against the Otake
+versions it names and publishes its release. The guide is [docs/plugins.md](docs/plugins.md).
 
 ### Models
 
@@ -455,10 +486,13 @@ running `otake` on :7878).
 |---|---|
 | `crates/otake-core` | Workspace, link index, adapter contract, media pipeline, whisper and speaker recognition, minutes, documents (Word, PDF, Excel), sync, session |
 | `crates/otake-uteke` | uteke adapter (managed process or external server) |
-| `crates/otake` | CLI, HTTP API, MCP server, tokens and instance configuration, embedded web UI |
+| `crates/otake` | CLI, HTTP API, MCP server, tokens and instance configuration, plugins in workspaces, embedded web UI |
+| `crates/otake-plugin` | The plugin host: manifests, the sandbox, what the host does for a plugin, install and update |
+| `crates/otake-plugin-sdk` | What a plugin is written with (Rust); `crates/otake-plugin-sample` is the plugin the tests run |
 | `crates/otake-desktop` | The native app ([GPUI Kit](https://crates.io/crates/gpui-kit)): the same screens as the web UI, drawn natively, over the same HTTP API |
 | `web` | The web UI (Svelte 5, CodeMirror 6) |
-| `docs` | [API](docs/api.md), [architecture](docs/architecture.md), [research](docs/research.md) |
+| `plugins`, `actions/plugin` | The list of reviewed plugins; the GitHub Action plugin repositories build, test and publish with |
+| `docs` | [API](docs/api.md), [plugins](docs/plugins.md), [architecture](docs/architecture.md), [research](docs/research.md) |
 | `assets/brand` | The mark, the app icon and its PNG sizes; `logo-variants.png` shows the six candidates the mark was picked from |
 | `packaging` | Desktop entry for the AppImage; `Info.plist` and the icon of the macOS app |
 
