@@ -18,7 +18,11 @@ use serde_json::{json, Map, Value};
 use super::blocks::{self, cut, Block, TEXT_MAX};
 use super::runs::{Call, ItemState, PlanItem, Runs, Stored, PLAN_MAX, STEPS_MAX};
 use crate::mcp::{self, Who};
+use crate::plugins;
 use crate::state::AppState;
+
+/// What the call behind a plan item is named when a plugin carries it out.
+pub(crate) const PLUGIN_CALL: &str = "plugin:";
 
 /// Longest result of a reading tool given to the model, in characters.
 const RESULT_MAX: usize = 6000;
@@ -143,18 +147,57 @@ impl Ctx {
     }
 
     /// Dispatch one tool call the model made.
-    async fn call(self, name: &'static str, args: Value) -> Outcome {
+    async fn call(self, name: String, args: Value) -> Outcome {
         let Value::Object(map) = args else {
             return Err(invalid("the arguments must be a JSON object"));
         };
-        match name {
+        match name.as_str() {
             "show" => self.show(&map),
             "remember" => self.remember(&map).await,
             "recall" => self.recall(&map).await,
-            _ if READ_TOOLS.contains(&name) => self.read(name, map).await,
-            _ if PROPOSING.contains(&name) => self.propose(name, map),
-            _ => Err(invalid(format!("unknown tool: {name}"))),
+            name if READ_TOOLS.contains(&name) => self.read(name, map).await,
+            name if PROPOSING.contains(&name) => self.propose(name, map),
+            name => self.plugin(name, map).await,
         }
+    }
+
+    /// A tool of a plugin. One that only reads runs now, as the tools of Otake that read
+    /// do. One that changes something joins the plan: what a plugin reaches is outside the
+    /// workspace, and what the model read there may be written to steer it.
+    async fn plugin(&self, name: &str, mut map: Map<String, Value>) -> Outcome {
+        let (live, offered) = plugins::tools::find(&self.state, &self.session, name)
+            .await
+            .map_err(|_| invalid(format!("unknown tool: {name}")))?;
+        if !offered.tool.changes {
+            let said = plugins::tools::call(&live, &offered.tool, Value::Object(map))
+                .await
+                .map_err(failed)?;
+            return Ok(ToolOutput::text(format!(
+                "{}\n\n{}",
+                cut(&said, RESULT_MAX),
+                self.reminder()
+            )));
+        }
+        let why = match map.remove("why") {
+            Some(Value::String(why)) if !why.trim().is_empty() => cut(why.trim(), WHY_MAX),
+            _ => return Err(invalid("`why` is required: one short line saying why")),
+        };
+        let args = Value::Object(map);
+        let item = PlanItem {
+            verb: offered.plugin.clone(),
+            what: plugins::tools::preview(&live, &offered.tool, &args).await,
+            to: None,
+            why,
+            state: ItemState::Proposed,
+            error: None,
+        };
+        self.plan(
+            item,
+            Call {
+                name: format!("{PLUGIN_CALL}{name}"),
+                args,
+            },
+        )
     }
 
     /// A reading tool: the MCP tool, run as the person who started the run.
@@ -199,10 +242,17 @@ impl Ctx {
         };
         mcp::invocation_of(name, &map).map_err(invalid)?;
         let item = self.plan_item(name, &map, why)?;
-        let call = Call {
-            name: name.to_owned(),
-            args: Value::Object(map),
-        };
+        self.plan(
+            item,
+            Call {
+                name: name.to_owned(),
+                args: Value::Object(map),
+            },
+        )
+    }
+
+    /// Adds a change to the plan, unless the same one is there or the plan is full.
+    fn plan(&self, item: PlanItem, call: Call) -> Outcome {
         let (mut full, mut twice) = (false, false);
         self.change(|stored| {
             if stored
@@ -380,7 +430,8 @@ fn step_line(name: &str, args: &Value) -> Option<String> {
             };
             format!("Planning a change to {path}")
         }
-        _ => return None,
+        // A tool of a plugin, named after it.
+        other => format!("Using {}", other.replace('_', " ")),
     })
 }
 
@@ -436,26 +487,27 @@ fn with_why(mut schema: Value) -> Value {
 }
 
 fn tool(
-    name: &'static str,
+    name: &str,
     description: String,
     parameters: Value,
     ctx: &Ctx,
 ) -> Result<DynamicTool, String> {
     let tool_name = ToolName::new(name).map_err(|_| format!("tool {name} has no name"))?;
     let ctx = ctx.clone();
+    let name = name.to_owned();
     Ok(DynamicTool::new(
         tool_name,
         description,
         parameters,
         move |args: Value| {
-            let ctx = ctx.clone();
+            let (ctx, name) = (ctx.clone(), name.clone());
             Box::pin(async move { ctx.call(name, args).await })
         },
     ))
 }
 
 /// Every tool the agent's model is given, for one run.
-pub(crate) fn build(ctx: &Ctx) -> Result<Vec<DynamicTool>, String> {
+pub(crate) async fn build(ctx: &Ctx) -> Result<Vec<DynamicTool>, String> {
     let mut tools = Vec::new();
     for (name, description, schema) in definitions(&READ_TOOLS) {
         tools.push(tool(name, description, schema, ctx)?);
@@ -523,6 +575,22 @@ of the remembered facts it belongs with (the ids that recall gives)."
         }),
         ctx,
     )?);
+    for offered in plugins::tools::offered(&ctx.state, &ctx.session).await {
+        let description = format!("{}: {}", offered.plugin, offered.tool.description);
+        // A model is given an object schema, whatever the plugin wrote.
+        let mut schema = offered.tool.schema;
+        if !schema.get("properties").is_some_and(Value::is_object) {
+            schema = json!({"type": "object", "properties": {}});
+        }
+        if offered.tool.changes {
+            let description = format!(
+                "{description} Proposing only: the change joins the plan a person applies. Give a `why`."
+            );
+            tools.push(tool(&offered.name, description, with_why(schema), ctx)?);
+        } else {
+            tools.push(tool(&offered.name, description, schema, ctx)?);
+        }
+    }
     Ok(tools)
 }
 

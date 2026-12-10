@@ -501,3 +501,111 @@ async fn a_move_to_where_the_file_is_and_a_repeated_proposal_stay_out_of_the_pla
     assert_eq!(plan[0]["verb"], "Move");
     assert_eq!(plan[0]["to"], "Archive/Plan.md");
 }
+
+/// The tools of a plugin join the agent's. One that reads runs for the agent. One that
+/// changes something waits in the plan, and runs when a person applies it. The same tools
+/// are there for MCP clients, where a connection that only reads cannot call one that
+/// changes something.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plugins_tool_that_changes_something_waits_in_the_plan() {
+    let harness = Harness::new(vec![
+        calls("sample_count", json!({})),
+        calls(
+            "sample_note",
+            json!({
+                "path": "From a plugin.md",
+                "text": "written by the sample",
+                "why": "The person asked for a note.",
+            }),
+        ),
+        calls(
+            "show",
+            json!({"title": "Noted", "blocks": [{"type": "text", "text": "A note is proposed."}]}),
+        ),
+        says("Done."),
+    ])
+    .await;
+    crate::plugins::testing::with_sample(&harness.state, &harness.id, &[""], |manifest| manifest)
+        .await;
+
+    let (status, started) = harness
+        .send(
+            Method::POST,
+            "/agent/runs",
+            Some(json!({"ask": "Write a note with the sample"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    let run = started["id"].as_str().unwrap().to_owned();
+    let done = harness.settled(&run).await;
+    assert_eq!(done["state"], "done", "{done}");
+    let steps = done["steps"].to_string();
+    assert!(steps.contains("Using sample count"), "{steps}");
+
+    // The plan names the plugin and what its tool would do; nothing has happened yet.
+    let plan = done["plan"].as_array().unwrap();
+    assert_eq!(plan.len(), 1, "{done}");
+    assert_eq!(plan[0]["verb"], "Sample");
+    assert_eq!(plan[0]["what"], "Write From a plugin.md");
+    assert_eq!(plan[0]["why"], "The person asked for a note.");
+    assert!(!harness.file("From a plugin.md").exists());
+
+    let (status, applying) = harness
+        .send(
+            Method::POST,
+            &format!("/agent/runs/{run}/apply"),
+            Some(json!({"items": [0]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{applying}");
+    let applied = harness.applied(&run).await;
+    assert_eq!(applied["plan"][0]["state"], "done", "{applied}");
+    assert_eq!(
+        std::fs::read_to_string(harness.file("From a plugin.md")).unwrap(),
+        "written by the sample"
+    );
+
+    // MCP: the tools are listed, and called by name.
+    let session = harness.state.session(&harness.id).await.unwrap();
+    let who = |access| crate::mcp::Who {
+        caller: crate::state::Caller::token(access, "t1", "test"),
+        local: false,
+        origin: String::new(),
+    };
+    let call = |name: &str, args: Value| {
+        let args = args.as_object().cloned().unwrap_or_default();
+        crate::mcp::invocation_of(name, &args).expect("a call")
+    };
+    let writer = who(crate::instance::Access::Write);
+    let listed = crate::mcp::run(&harness.state, &writer, call("plugin_tools", json!({})))
+        .await
+        .expect("a list");
+    assert!(
+        listed.text.contains("sample_note (Sample, changes data)"),
+        "{}",
+        listed.text
+    );
+    let counted = crate::mcp::run(
+        &harness.state,
+        &who(crate::instance::Access::Read),
+        call("plugin_call", json!({"tool": "sample_count"})),
+    )
+    .await
+    .expect("a count");
+    assert!(counted.text.starts_with("Called "), "{}", counted.text);
+    let note = json!({"tool": "sample_note", "arguments": {"path": "By MCP.md", "text": "hello"}});
+    let refused = crate::mcp::run(
+        &harness.state,
+        &who(crate::instance::Access::Read),
+        call("plugin_call", note.clone()),
+    )
+    .await;
+    assert!(
+        refused.is_err(),
+        "a connection that only reads changes nothing"
+    );
+    crate::mcp::run(&harness.state, &writer, call("plugin_call", note))
+        .await
+        .expect("written");
+    assert_eq!(session.read_note("By MCP.md").unwrap().content, "hello");
+}

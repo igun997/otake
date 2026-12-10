@@ -546,7 +546,7 @@ async fn a_plugin_built_with_the_sdk_talks_to_the_host() {
     let plugin = instance(&runtime, sample(), &workspace);
 
     let described = plugin.describe().await.expect("a description");
-    assert_eq!(described.tools[0].name, "sample_count");
+    assert_eq!(described.tools[0].name, "count");
     assert!(!described.tools[0].changes);
 
     let echoed = plugin

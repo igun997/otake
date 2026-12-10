@@ -348,7 +348,19 @@ pub mod files {
 
     /// The whole of a file of up to 8 MiB.
     pub fn read(path: &str) -> Result<Vec<u8>> {
-        let answer = call("files.read", json!({"path": path}))?;
+        decoded(call("files.read", json!({"path": path}))?)
+    }
+
+    /// The bytes `start..end` of a file the host handed over for one call (`@...`), at most
+    /// 8 MiB at a time.
+    pub fn read_range(path: &str, start: u64, end: u64) -> Result<Vec<u8>> {
+        decoded(call(
+            "files.read",
+            json!({"path": path, "range": [start, end]}),
+        )?)
+    }
+
+    fn decoded(answer: Value) -> Result<Vec<u8>> {
         match (answer["text"].as_str(), answer["base64"].as_str()) {
             (Some(text), _) => Ok(text.as_bytes().to_vec()),
             (None, Some(encoded)) => base64::engine::general_purpose::STANDARD

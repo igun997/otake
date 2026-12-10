@@ -869,6 +869,19 @@ impl Session {
             Kind::Image => mode_of(media.image),
             Kind::Audio => mode_of(media.audio),
             Kind::Video => mode_of(media.video),
+            // Read by something outside the core, if at all: there is a state to show once
+            // it is being read or was.
+            Kind::Other => {
+                let known = self.sync.job_status(&entry.path).is_some()
+                    || self
+                        .sync
+                        .cached_hash(entry)
+                        .is_some_and(|hash| self.derived.get(&hash).is_some());
+                if !known {
+                    return None;
+                }
+                ("text", false)
+            }
             _ => return None,
         };
         // A linked workspace takes the server's text whatever its own mode says.

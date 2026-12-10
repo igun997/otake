@@ -3,6 +3,8 @@
 
 use otake_plugin_sdk::connector::{self, Connector, Entry, Link, RemoteFolder, Stored, Upload};
 use otake_plugin_sdk::host::{self, files, http, state};
+use otake_plugin_sdk::processor::{self, Processor};
+use otake_plugin_sdk::tools::{self, Tools};
 use otake_plugin_sdk::{export, json, serde_json, Describe, Error, Plugin, Result, Tool, Value};
 
 // Built for the test machine itself, nothing constructs it: only the module does.
@@ -15,12 +17,25 @@ struct Sample {
 impl Plugin for Sample {
     fn describe(&mut self) -> Result<Describe> {
         Ok(Describe {
-            tools: vec![Tool {
-                name: "sample_count".to_owned(),
-                description: "How often this instance was called.".to_owned(),
-                schema: json!({"type": "object", "properties": {}}),
-                changes: false,
-            }],
+            tools: vec![
+                Tool {
+                    name: "count".to_owned(),
+                    description: "How often this instance was called.".to_owned(),
+                    schema: json!({"type": "object", "properties": {}}),
+                    changes: false,
+                },
+                Tool {
+                    name: "note".to_owned(),
+                    description: "Write a file into a folder the workspace handed over.".to_owned(),
+                    schema: json!({
+                        "type": "object",
+                        "required": ["path", "text"],
+                        "properties": {"path": {"type": "string"}, "text": {"type": "string"}},
+                    }),
+                    changes: true,
+                },
+            ],
+            processors: vec!["sample".to_owned()],
             ..Describe::default()
         })
     }
@@ -28,6 +43,12 @@ impl Plugin for Sample {
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         self.calls += 1;
         if let Some(answer) = connector::dispatch(self, method, &params) {
+            return answer;
+        }
+        if let Some(answer) = tools::dispatch(self, method, &params) {
+            return answer;
+        }
+        if let Some(answer) = processor::dispatch(self, method, &params) {
             return answer;
         }
         match method {
@@ -76,6 +97,44 @@ impl Plugin for Sample {
                 "the sample has no method `{other}`"
             ))),
         }
+    }
+}
+
+impl Tools for Sample {
+    fn call(&mut self, name: &str, args: &Value) -> Result<String> {
+        match name {
+            "count" => Ok(format!("Called {} times.", self.calls)),
+            "note" => {
+                let path = args["path"].as_str().unwrap_or_default();
+                files::write(path, args["text"].as_str().unwrap_or_default().as_bytes())?;
+                Ok(format!("Wrote {path}."))
+            }
+            other => Err(Error::not_found(format!(
+                "the sample has no tool `{other}`"
+            ))),
+        }
+    }
+
+    fn preview(&mut self, name: &str, args: &Value) -> Result<String> {
+        Ok(match name {
+            "note" => format!("Write {}", args["path"].as_str().unwrap_or_default()),
+            other => other.to_owned(),
+        })
+    }
+}
+
+/// Reads files of the kind `sample`: their text in capitals. One that says "unreadable" is.
+impl Processor for Sample {
+    fn text(&mut self, file: &processor::File) -> Result<String> {
+        let content = String::from_utf8_lossy(&file.read()?).into_owned();
+        if content == "unreadable" {
+            return Err(Error::invalid("this file cannot be read"));
+        }
+        Ok(format!(
+            "{}\n\n(read by the sample: {})",
+            content.to_uppercase(),
+            file.name
+        ))
     }
 }
 

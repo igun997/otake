@@ -9,6 +9,8 @@
 mod auth;
 mod connector;
 mod host;
+mod readers;
+pub(crate) mod tools;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -124,6 +126,8 @@ pub struct Plugins {
     catalog: Mutex<Option<(std::time::Instant, Vec<Installed>)>>,
     /// The sync of each link (`connector.rs`).
     pub(crate) links: connector::Links,
+    /// The workspaces whose files a plugin is reading right now (`readers.rs`).
+    reading: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Plugins {
@@ -138,6 +142,7 @@ impl Plugins {
             provider: Mutex::default(),
             catalog: Mutex::default(),
             links: connector::Links::default(),
+            reading: Mutex::default(),
         }
     }
 
@@ -744,6 +749,7 @@ pub fn start(state: &Arc<AppState>) {
     }
     tokio::spawn(worker(Arc::downgrade(state)));
     tokio::spawn(connector::worker(Arc::downgrade(state)));
+    tokio::spawn(readers::worker(Arc::downgrade(state)));
 }
 
 /// Runs for as long as the state lives: once a day, looks for a newer release of every
@@ -788,6 +794,40 @@ async fn worker(state: Weak<AppState>) {
                 Err(e) => tracing::debug!("looking for an update of {id}: {e}"),
             }
         }
+    }
+}
+
+/// For the tests of what builds on plugins.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    use otake_plugin::testing::{github, release_manifest, sample, REPOSITORY};
+
+    /// Installs the sample plugin and switches it on in `workspace`, with `folders` handed
+    /// to it. `manifest` changes the manifest of its release.
+    pub async fn with_sample(
+        state: &Arc<AppState>,
+        workspace: &str,
+        folders: &[&str],
+        manifest: impl Fn(String) -> String,
+    ) {
+        let (shelf, base) = github().await;
+        let text = manifest(release_manifest("0.1.0").replace(">=0.8.0", ">=0.1.0"));
+        shelf.publish(&base, "0.1.0", &text, sample(), None);
+        state.plugins.use_source(Source::at(&base));
+        let store = state.plugins.store().expect("the store");
+        let offer = store.offer(REPOSITORY).await.expect("an offer");
+        store
+            .install(REPOSITORY, &offer.approval)
+            .await
+            .expect("installed");
+        let session = state.session(workspace).await.expect("the workspace");
+        let local = Local {
+            enabled: true,
+            folders: folders.iter().map(|folder| (*folder).to_owned()).collect(),
+            links: Vec::new(),
+        };
+        local.save(&session, "sample").expect("switched on");
     }
 }
 
@@ -919,7 +959,7 @@ mod tests {
         assert_eq!(switched.status, StatusCode::OK, "{}", switched.body);
         // Running now: what it offers is what the module itself says.
         assert_eq!(switched.body["problem"], json!(null));
-        assert_eq!(switched.body["tools"][0]["name"], "sample_count");
+        assert_eq!(switched.body["tools"][0]["name"], "count");
 
         let session = state.session(&workspace).await.expect("the workspace");
         let live = state

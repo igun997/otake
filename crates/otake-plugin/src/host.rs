@@ -252,10 +252,25 @@ impl HostCalls {
                 Ok(json!({"entries": self.host.list(&folder).await?}))
             }
             "files.stat" => {
+                if let Some(lent) = self.lent(&params)? {
+                    let meta = tokio::fs::metadata(&lent).await?;
+                    let name: String = field(&params, "path")?;
+                    return Ok(json!(FileInfo {
+                        path: name,
+                        folder: false,
+                        size: meta.len(),
+                        modified: 0,
+                    }));
+                }
                 let path = self.workspace_path(&params, "path", true)?;
                 Ok(json!(self.host.stat(&path).await?))
             }
             "files.read" => {
+                // A file handed over for one call (to read its text, say) is read in parts:
+                // it may be larger than a plugin takes at once.
+                if let Some(lent) = self.lent(&params)? {
+                    return self.read_lent(&lent, &params).await;
+                }
                 let path = self.workspace_path(&params, "path", false)?;
                 Ok(encode_body(
                     self.host.read(&path, self.limits.body).await?,
@@ -298,6 +313,47 @@ impl HostCalls {
             "{what} is at most {} bytes: stream larger content with http.download and http.upload",
             self.limits.body
         ))
+    }
+
+    /// The file behind `path` when it names one the host handed over (`@...`).
+    fn lent(&self, params: &Value) -> Result<Option<PathBuf>> {
+        let Some(handle) = params
+            .get("path")
+            .and_then(Value::as_str)
+            .and_then(|path| path.strip_prefix('@'))
+        else {
+            return Ok(None);
+        };
+        self.host
+            .transfer(handle)
+            .map(Some)
+            .ok_or_else(|| Error::not_found("the host handed out no such file"))
+    }
+
+    /// The bytes `range` (`[start, end)`, the whole file without one) of a file handed over.
+    async fn read_lent(&self, file: &Path, params: &Value) -> Result<Value> {
+        let mut file = tokio::fs::File::open(file).await?;
+        let total = file.metadata().await?.len();
+        let (start, end) = match params.get("range") {
+            None | Some(Value::Null) => (0, total),
+            Some(range) => serde_json::from_value::<(u64, u64)>(range.clone())
+                .map_err(|_| Error::invalid("`range` is [start, end), two byte offsets"))?,
+        };
+        if start > end || end > total {
+            return Err(Error::invalid(format!(
+                "the range {start}..{end} is not inside the file's {total} bytes"
+            )));
+        }
+        if end - start > self.limits.body as u64 {
+            return Err(Error::invalid(format!(
+                "one read is at most {} bytes: read the file in parts with `range`",
+                self.limits.body
+            )));
+        }
+        file.seek(std::io::SeekFrom::Start(start)).await?;
+        let mut bytes = vec![0u8; (end - start) as usize];
+        file.read_exact(&mut bytes).await?;
+        Ok(encode_body(bytes, "text", "base64"))
     }
 
     /// A path of the workspace the plugin named, sound and inside what it was handed.

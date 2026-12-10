@@ -437,6 +437,9 @@ impl Session {
             Kind::Pdf | Kind::Document | Kind::Image | Kind::Audio | Kind::Video => {
                 self.wants_media(entry.kind)
             }
+            // Nothing here reads such a file. A reader from outside (a plugin) may have: its
+            // text is on record by the content's hash, and then it is indexed like any other.
+            Kind::Other => false,
             _ => return reference(entry),
         };
         // A hash already on record means the file was processed on request
@@ -485,13 +488,71 @@ impl Session {
     /// store (a failure is stored too, so a scanned PDF is not parsed again on
     /// every pass).
     async fn extract_text(&self, entry: &Entry, hash: &str) -> DerivedMark {
+        let kind = entry.kind;
+        self.read_as_job(entry, hash, |abs| async move {
+            if kind == Kind::Document {
+                media::document_text(&abs).await
+            } else {
+                media::pdf_text(&abs).await
+            }
+        })
+        .await
+    }
+
+    /// Files with one of `extensions` that nothing in Otake reads and whose content has
+    /// neither a text nor a failed reading on record: what a reader from outside is asked
+    /// for.
+    pub fn unread(&self, extensions: &[String]) -> Vec<String> {
+        self.index()
+            .entries()
+            .iter()
+            .filter(|entry| entry.kind == Kind::Other)
+            .filter(|entry| extensions.contains(&paths::ext(&entry.path)))
+            .filter(|entry| match self.sync.cached(entry) {
+                None => true,
+                Some(hashed) => match hashed.derived {
+                    DerivedMark::Missing => true,
+                    DerivedMark::Unchecked => self.derived.get(&hashed.hash).is_none(),
+                    DerivedMark::Text { .. } | DerivedMark::Failed { .. } => false,
+                },
+            })
+            .map(|entry| entry.path.clone())
+            .collect()
+    }
+
+    /// Has `read` make the text of the file at `path`: shown as a job while it reads, kept
+    /// by the content's hash (a failure too, so that it is not tried again for the same
+    /// content), and indexed. For readers outside the core.
+    pub async fn read_with<F, Fut>(&self, path: &str, read: F) -> Result<()>
+    where
+        F: FnOnce(std::path::PathBuf) -> Fut,
+        Fut: std::future::Future<Output = Result<String>>,
+    {
+        let entry = self
+            .index()
+            .entry(path)
+            .cloned()
+            .ok_or_else(|| crate::Error::not_found(format!("not found: {path}")))?;
+        let hashed = self.hash_entry(&entry).await?;
+        self.read_as_job(&entry, &hashed.hash, read).await;
+        // The next pass finds the text and sends it to the index.
+        self.sync.kick.notify_one();
+        Ok(())
+    }
+
+    /// Runs `read` on the file of `entry` as a job with the stage "Reading", and puts what
+    /// came of it into the derived store under `hash`.
+    async fn read_as_job<F, Fut>(&self, entry: &Entry, hash: &str, read: F) -> DerivedMark
+    where
+        F: FnOnce(std::path::PathBuf) -> Fut,
+        Fut: std::future::Future<Output = Result<String>>,
+    {
         // Shown as a job while it reads, like a media file.
         lock(&self.sync.jobs).insert(entry.path.clone(), Job::Processing);
         self.sync.begin_stages(vec![Stage::Reading]);
         self.emit(Event::Status);
         let outcome = match self.workspace.abs(&entry.path) {
-            Ok(abs) if entry.kind == Kind::Document => media::document_text(&abs).await,
-            Ok(abs) => media::pdf_text(&abs).await,
+            Ok(abs) => read(abs).await,
             Err(e) => Err(e),
         };
         self.sync.end_stages();

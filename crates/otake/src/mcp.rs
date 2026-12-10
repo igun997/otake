@@ -1225,6 +1225,30 @@ fn tools() -> Vec<ToolDef> {
             ),
             hints: REPLACE,
         },
+        ToolDef {
+            name: "plugin_tools",
+            title: "Plugin tools",
+            description: "List the tools that the plugins of a workspace offer: each with its name, what it does, the arguments it takes and whether it changes something. Call one with plugin_call.",
+            input: schema(true, Vec::new(), &[]),
+            hints: READ_ONLY,
+        },
+        ToolDef {
+            name: "plugin_call",
+            title: "Call a plugin tool",
+            description: "Call a tool of a plugin by the name plugin_tools shows, with its arguments. What it reaches is outside the workspace, in the service the plugin connects. A tool that changes something needs a connection that may write.",
+            input: schema(
+                true,
+                vec![
+                    ("tool", text("The tool's name, as plugin_tools shows it.")),
+                    (
+                        "arguments",
+                        json!({"type": "object", "description": "The tool's arguments, as plugin_tools shows them."}),
+                    ),
+                ],
+                &["tool"],
+            ),
+            hints: EDIT,
+        },
     ]
 }
 
@@ -1300,6 +1324,8 @@ impl ToolDef {
     fn needs(&self) -> Access {
         match self.name {
             "get_settings" | "update_settings" => Access::Admin,
+            // Decided per tool when it is called: one that only reads needs no more.
+            "plugin_call" => Access::Read,
             _ if self.hints.read_only => Access::Read,
             _ => Access::Write,
         }
@@ -1315,7 +1341,7 @@ impl ToolDef {
                 "readOnlyHint": self.hints.read_only,
                 "destructiveHint": self.hints.destructive,
                 "idempotentHint": self.hints.idempotent,
-                "openWorldHint": false,
+                "openWorldHint": self.name == "plugin_call",
             },
         })
     }
@@ -1486,6 +1512,11 @@ enum Action {
         sheets: Value,
         overwrite: bool,
     },
+    PluginTools,
+    PluginCall {
+        tool: String,
+        arguments: Value,
+    },
 }
 
 impl Action {
@@ -1630,6 +1661,15 @@ fn parse_call(name: &str, args: &Map<String, Value>) -> Result<Invocation, Strin
                 None => return Err("`sheets` is required".to_string()),
             },
             overwrite: flag_arg(args, "overwrite")?,
+        }),
+        "plugin_tools" => in_workspace(Action::PluginTools),
+        "plugin_call" => in_workspace(Action::PluginCall {
+            tool: required_text(args, "tool")?,
+            arguments: match args.get("arguments") {
+                Some(arguments @ Value::Object(_)) => arguments.clone(),
+                None | Some(Value::Null) => json!({}),
+                Some(_) => return Err("`arguments` must be an object".to_string()),
+            },
         }),
         _ => Err(format!("unknown tool: {name}")),
     }?;
@@ -1979,6 +2019,58 @@ async fn session_tool(
                 .create_spreadsheet(&checked(&path)?, &sheets, overwrite)
                 .await?;
             Output::with(format!("Created {}.", entry.path), to_json(&entry))
+        }
+        Action::PluginTools => {
+            let tools = crate::plugins::tools::offered(state, session).await;
+            if tools.is_empty() {
+                return Ok(Output::with(
+                    "No plugin of this workspace offers a tool.",
+                    json!({"tools": []}),
+                ));
+            }
+            let lines: Vec<String> = tools
+                .iter()
+                .map(|offered| {
+                    format!(
+                        "- {} ({}{}): {}\n  arguments: {}",
+                        offered.name,
+                        offered.plugin,
+                        if offered.tool.changes {
+                            ", changes data"
+                        } else {
+                            ""
+                        },
+                        offered.tool.description,
+                        offered.tool.schema,
+                    )
+                })
+                .collect();
+            let listed: Vec<Value> = tools
+                .iter()
+                .map(|offered| {
+                    json!({
+                        "name": offered.name,
+                        "plugin": offered.plugin,
+                        "description": offered.tool.description,
+                        "arguments": offered.tool.schema,
+                        "changes": offered.tool.changes,
+                    })
+                })
+                .collect();
+            Output::with(lines.join("\n"), json!({"tools": listed}))
+        }
+        Action::PluginCall { tool, arguments } => {
+            let (live, offered) = crate::plugins::tools::find(state, session, &tool).await?;
+            let may_write = who
+                .caller
+                .in_workspace(&session.id())
+                .is_some_and(|access| access >= Access::Write);
+            if offered.tool.changes && !may_write {
+                return Err(ApiError::forbidden(format!(
+                    "{tool} changes data and this connection is read-only"
+                )));
+            }
+            Output::text(crate::plugins::tools::call(&live, &offered.tool, arguments).await?)
         }
     })
 }
@@ -2664,7 +2756,7 @@ mod tests {
         let reply =
             answer(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).expect("a reply");
         let tools = reply["result"]["tools"].as_array().expect("a tools array");
-        assert_eq!(tools.len(), 25);
+        assert_eq!(tools.len(), 27);
         for tool in tools {
             assert!(tool["name"].as_str().is_some_and(|name| !name.is_empty()));
             assert!(tool["title"].is_string());
@@ -2678,7 +2770,13 @@ mod tests {
                     tool["name"]
                 );
             }
-            assert_eq!(tool["annotations"]["openWorldHint"], false);
+            // Only what a plugin reaches is outside the workspace.
+            assert_eq!(
+                tool["annotations"]["openWorldHint"],
+                tool["name"] == "plugin_call",
+                "{}",
+                tool["name"]
+            );
         }
         let list_workspaces = tools
             .iter()
@@ -2901,7 +2999,10 @@ mod tests {
         assert!(writer.contains(&"edit_note".to_owned()));
         assert!(writer.contains(&"create_workspace".to_owned()));
         assert!(!writer.contains(&"update_settings".to_owned()));
-        assert_eq!(names(who(Access::Admin, true)).len(), 25);
+        assert_eq!(names(who(Access::Admin, true)).len(), 27);
+        // A reader may list the tools of plugins and call those that only read.
+        assert!(reader.contains(&"plugin_tools".to_owned()));
+        assert!(reader.contains(&"plugin_call".to_owned()));
 
         // Calling what is hidden is refused in words the model can act on.
         let refused = answer_to(

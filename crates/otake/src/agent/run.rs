@@ -70,7 +70,7 @@ async fn answer(job: Job) -> Result<String, String> {
         &chrono::Local::now().format("%Y-%m-%d").to_string(),
         &memories,
     );
-    let definitions = tools::build(&ctx)?;
+    let definitions = tools::build(&ctx).await?;
     let agent = AgentBuilder::new(model)
         .preamble(preamble)
         .dynamic_tools(definitions)
@@ -209,6 +209,16 @@ pub(crate) async fn apply(job: Apply) {
 }
 
 async fn perform(job: &Apply, name: String, args: Value) -> Result<(), String> {
+    // A change a plugin carries out: its tool runs now, because a person said so.
+    if let Some(tool) = name.strip_prefix(tools::PLUGIN_CALL) {
+        let (live, offered) = crate::plugins::tools::find(&job.state, &job.session, tool)
+            .await
+            .map_err(|e| e.to_string())?;
+        return crate::plugins::tools::call(&live, &offered.tool, args)
+            .await
+            .map(drop)
+            .map_err(|e| e.to_string());
+    }
     let Value::Object(map) = args else {
         return Err("the change is not a set of arguments".to_owned());
     };
