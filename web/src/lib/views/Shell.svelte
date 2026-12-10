@@ -19,14 +19,12 @@
   import { viewport } from '../stores/viewport.svelte';
   import { workspace } from '../stores/workspace.svelte';
   import Drawer from '../ui/Drawer.svelte';
-  import { isMedia } from '../util';
   import FilesScreen from './FilesScreen.svelte';
   import FolderView from './FolderView.svelte';
   import GraphView from './GraphView.svelte';
   import HomeView from './HomeView.svelte';
   import MediaView from './MediaView.svelte';
   import NoteView from './NoteView.svelte';
-  import OtherView from './OtherView.svelte';
   import PluginFileDialog from '../plugins/PluginFileDialog.svelte';
   import PlaceBar from './PlaceBar.svelte';
   import TabBar from './TabBar.svelte';
@@ -128,10 +126,8 @@
             <FolderView path={active.path} />
           {:else if active.kind === 'note'}
             <NoteView path={active.path} />
-          {:else if isMedia(active.kind)}
-            <MediaView path={active.path} kind={active.kind} />
           {:else}
-            <OtherView path={active.path} />
+            <MediaView path={active.path} kind={active.kind} />
           {/if}
         {/key}
       {:else if showing === 'plugin'}
