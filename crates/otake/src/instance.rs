@@ -379,6 +379,9 @@ pub struct InstanceFile {
     pub storage: StorageSection,
     /// Whether this server updates itself (`update.rs`).
     pub update: UpdateSection,
+    /// The settings of installed plugins, by plugin (`plugins/`).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub plugins: std::collections::BTreeMap<String, crate::plugins::PluginSection>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<UserEntry>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

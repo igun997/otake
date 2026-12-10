@@ -11,6 +11,8 @@ mod manifest;
 pub mod protocol;
 mod sandbox;
 mod store;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;
 

@@ -13,6 +13,7 @@ mod mail;
 mod mcp;
 mod members;
 mod oauth;
+mod plugins;
 mod requirements;
 mod running;
 mod setup;

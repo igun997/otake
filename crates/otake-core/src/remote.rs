@@ -253,6 +253,25 @@ pub fn store_file(
     stored
 }
 
+/// Moves `tmp` to `path` over whatever is there: a write that does not depend on what its
+/// writer read before. `tmp` must be in the workspace's temporary folder.
+pub fn replace_file(
+    workspace: &Workspace,
+    cache: &HashCache,
+    path: &str,
+    tmp: &Path,
+) -> Result<FileState> {
+    let stored = paths::normalize_entry(path).and_then(|path| {
+        let hash = hash_file(tmp)?;
+        let base = current_hash(workspace, cache, &path)?.unwrap_or_default();
+        install(workspace, cache, &path, &base, tmp, &hash)
+    });
+    if stored.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    stored
+}
+
 /// Server side of `DELETE sync/file`: trashes `path` when its content is `base`.
 /// A missing file is not an error.
 pub fn remove_file(workspace: &Workspace, cache: &HashCache, path: &str, base: &str) -> Result<()> {
@@ -301,9 +320,9 @@ fn install(
     })
 }
 
-/// `Name (conflict <server> <when>).ext`: the server's version of a file changed on both
+/// `Name (conflict <server> <when>).ext`: the other side's version of a file changed on both
 /// sides. The extension is the last one, as for the file itself.
-fn conflict_name(name: &str, server: &str, when: &str) -> String {
+pub fn conflict_name(name: &str, server: &str, when: &str) -> String {
     let stem = paths::stem(name);
     let ext = &name[stem.len()..];
     // The label becomes part of a file name, so characters that cannot be in one go.

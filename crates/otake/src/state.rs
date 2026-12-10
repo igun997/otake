@@ -219,6 +219,8 @@ pub struct AppState {
     pub storage: crate::storage::Runtime,
     /// The runs of each workspace's agent (`agent/`).
     pub agents: crate::agent::Agents,
+    /// What is installed, and the instances running for workspaces (`plugins/`).
+    pub plugins: crate::plugins::Plugins,
     host: Host,
 }
 
@@ -311,6 +313,13 @@ impl AppState {
             stt: fixed_endpoint(&file.stt),
         });
         let defaults = file.defaults.clone();
+        // Plugins live beside the instance file: one folder holds the whole installation.
+        let plugins = crate::plugins::Plugins::new(
+            instance
+                .path()
+                .parent()
+                .map_or_else(|| PathBuf::from("plugins"), |dir| dir.join("plugins")),
+        );
         let instance = Arc::new(Mutex::new(instance));
         let servers = {
             let instance = instance.clone();
@@ -338,6 +347,7 @@ impl AppState {
             uploads: crate::uploads::Uploads::default(),
             storage: crate::storage::Runtime::default(),
             agents: crate::agent::Agents::default(),
+            plugins,
             host: Host {
                 factory: Arc::new(Adapters),
                 defaults,

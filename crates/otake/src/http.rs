@@ -1542,6 +1542,8 @@ async fn activity_get(Ws(session): Ws, Query(query): Query<ActivityQuery>) -> Js
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
+    // Keeps plugins up to date for as long as this state lives.
+    tokio::spawn(crate::plugins::worker(Arc::downgrade(&state)));
     let workspace = Router::new()
         .route("/close", post(workspace_close))
         .route("/settings", get(settings_get).put(settings_put))
@@ -1593,6 +1595,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::agent::routes())
         .merge(crate::members::workspace_routes())
         .merge(crate::storage::workspace_routes())
+        .merge(crate::plugins::workspace_routes())
         .merge(crate::uploads::workspace_routes());
 
     let protected = Router::new()
@@ -1631,6 +1634,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/oauth/decision", post(crate::oauth::decision))
         .merge(crate::members::routes())
         .merge(crate::storage::routes())
+        .merge(crate::plugins::routes())
         .route(
             "/mcp",
             post(crate::mcp::http)

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -15,6 +15,7 @@ use axum::Router;
 use otake_core::{Error, Result};
 use serde_json::{json, Value};
 
+use crate::testing::{github, release_manifest, sample, sums_of, Shelf, REPOSITORY};
 use crate::{FileInfo, Host, HostCalls, Instance, Limits, Manifest, Runtime};
 
 const MANIFEST: &str = r#"
@@ -537,28 +538,6 @@ async fn memory_and_time_are_bounded() {
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 
-/// The sample plugin, built for WebAssembly once per test run.
-fn sample() -> &'static [u8] {
-    static WASM: OnceLock<Vec<u8>> = OnceLock::new();
-    WASM.get_or_init(|| {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let target = root.join("target/plugins");
-        let built = std::process::Command::new(env!("CARGO"))
-            .current_dir(&root)
-            .args(["build", "--release", "--locked", "-p", "otake-plugin-sample"])
-            .args(["--target", "wasm32-unknown-unknown", "--target-dir"])
-            .arg(&target)
-            .status()
-            .expect("cargo runs");
-        assert!(
-            built.success(),
-            "the sample plugin did not build: is the target there? rustup target add wasm32-unknown-unknown"
-        );
-        std::fs::read(target.join("wasm32-unknown-unknown/release/otake_plugin_sample.wasm"))
-            .expect("the built module")
-    })
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_plugin_built_with_the_sdk_talks_to_the_host() {
     let runtime = Runtime::new().expect("the runtime");
@@ -657,128 +636,6 @@ async fn a_plugin_that_breaks_is_started_again_then_made_to_wait() {
 }
 
 // ---- installing and updating ----
-
-/// A stand-in for GitHub: the releases of `acme/sample-plugin` and their files.
-#[derive(Default)]
-struct Shelf {
-    releases: Mutex<Vec<Value>>,
-    files: Mutex<BTreeMap<String, Vec<u8>>>,
-}
-
-const REPOSITORY: &str = "acme/sample-plugin";
-
-fn release_manifest(version: &str) -> String {
-    format!(
-        r#"
-        id = "sample"
-        name = "Sample"
-        version = "{version}"
-        repository = "{REPOSITORY}"
-        api = 1
-        otake = ">=0.8.0"
-
-        [permissions]
-        network = ["api.example.com"]
-        files = true
-
-        [provides]
-        tools = true
-        "#
-    )
-}
-
-fn sums_of(files: &[(&str, &[u8])]) -> String {
-    files
-        .iter()
-        .map(|(name, bytes)| {
-            let digest = <sha2::Sha256 as sha2::Digest>::digest(bytes);
-            let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-            format!("{hex}  {name}\n")
-        })
-        .collect()
-}
-
-impl Shelf {
-    /// Publishes a release, newest first as GitHub lists them.
-    fn publish(
-        &self,
-        base: &str,
-        version: &str,
-        manifest: &str,
-        module: &[u8],
-        sums: Option<String>,
-    ) {
-        let tag = format!("v{version}");
-        let sums = sums.unwrap_or_else(|| {
-            sums_of(&[
-                ("plugin.toml", manifest.as_bytes()),
-                ("plugin.wasm", module),
-            ])
-        });
-        let mut assets = Vec::new();
-        for (name, bytes) in [
-            ("plugin.toml", manifest.as_bytes()),
-            ("plugin.wasm", module),
-            ("SHA256SUMS", sums.as_bytes()),
-        ] {
-            let path = format!("{REPOSITORY}/releases/download/{tag}/{name}");
-            assets.push(json!({"name": name, "browser_download_url": format!("{base}/{path}")}));
-            self.files.lock().unwrap().insert(path, bytes.to_vec());
-        }
-        self.releases.lock().unwrap().insert(
-            0,
-            json!({"tag_name": tag, "html_url": format!("{base}/notes/{tag}"), "assets": assets}),
-        );
-    }
-}
-
-async fn github() -> (Arc<Shelf>, String) {
-    use axum::extract::{Path as Segments, State};
-    let shelf = Arc::new(Shelf::default());
-    let app = Router::new()
-        .route(
-            "/repos/{owner}/{name}/releases",
-            get(
-                |State(shelf): State<Arc<Shelf>>,
-                 Segments((owner, name)): Segments<(String, String)>| async move {
-                    if format!("{owner}/{name}") == REPOSITORY {
-                        Ok(axum::Json(Value::Array(
-                            shelf.releases.lock().unwrap().clone(),
-                        )))
-                    } else {
-                        Err(StatusCode::NOT_FOUND)
-                    }
-                },
-            ),
-        )
-        .route(
-            "/index.json",
-            get(|| async {
-                axum::Json(json!({"plugins": [
-                    {"id": "sample", "name": "Sample", "repository": REPOSITORY}
-                ]}))
-            }),
-        )
-        .fallback(
-            |State(shelf): State<Arc<Shelf>>, uri: axum::http::Uri| async move {
-                let path = uri.path().trim_start_matches('/').to_owned();
-                shelf
-                    .files
-                    .lock()
-                    .unwrap()
-                    .get(&path)
-                    .cloned()
-                    .ok_or(StatusCode::NOT_FOUND)
-            },
-        )
-        .with_state(shelf.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("a port");
-    let address = listener.local_addr().expect("its address");
-    tokio::spawn(async move { axum::serve(listener, app).await });
-    (shelf, format!("http://{address}"))
-}
 
 fn store_at(dir: &Path, base: &str) -> crate::Store {
     crate::Store::open(

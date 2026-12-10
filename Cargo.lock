@@ -6143,6 +6143,7 @@ dependencies = [
  "mime_guess",
  "open",
  "otake-core",
+ "otake-plugin",
  "otake-uteke",
  "reqwest 0.12.28",
  "rig-agent",

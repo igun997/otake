@@ -228,6 +228,22 @@ impl Session {
         Ok(stored)
     }
 
+    /// Install a file (`tmp`, inside the workspace's temporary folder) at `path` over
+    /// whatever is there, with its place in the history as any other change.
+    pub async fn sync_replace(self: &Arc<Self>, path: &str, tmp: &Path) -> Result<FileState> {
+        let by = current();
+        let key = paths::normalize_entry(path).unwrap_or_default();
+        let _writing = self.writes.lock().await;
+        let _intent = self.journal.intend(&key, Hint::by(by));
+        let session = self.clone();
+        let (rel, tmp) = (path.to_owned(), tmp.to_owned());
+        let stored =
+            blocking(move || remote::replace_file(&session.workspace, &session.hashes, &rel, &tmp))
+                .await?;
+        self.rescan(vec![stored.path.clone()]).await?;
+        Ok(stored)
+    }
+
     /// Move `path` to the trash when its content still is `base`.
     pub async fn sync_remove(self: &Arc<Self>, path: &str, base: &str) -> Result<()> {
         let by = current();
