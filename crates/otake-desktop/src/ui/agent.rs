@@ -57,20 +57,6 @@ pub struct Handlers {
     pub tick: TickFn,
 }
 
-impl Handlers {
-    /// Handlers that do nothing, for drawing the parts without a workspace.
-    pub fn inert() -> Handlers {
-        Handlers {
-            open: Rc::new(|_, _, _| {}),
-            apply: Rc::new(|_, _, _, _| {}),
-            pin: Rc::new(|_, _, _, _| {}),
-            ask: Rc::new(|_, _, _, _| {}),
-            remove: Rc::new(|_, _, _| {}),
-            tick: Rc::new(|_, _, _, _, _| {}),
-        }
-    }
-}
-
 /// Which parts arrived while the person watches, so that they animate. Parts
 /// that were on the screen when it opened do not.
 #[derive(Default, Clone)]

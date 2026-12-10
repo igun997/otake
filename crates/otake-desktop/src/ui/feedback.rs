@@ -1,6 +1,6 @@
-//! Parts that show a state: chips, notices, banners, the spinner, the hint bar
-//! of a finder, shortcut text and empty states. From `.chip`, `.notice`,
-//! `.spinner`, `.banner` in the web UI and the hint bars of its dialogs.
+//! Parts that show a state: chips, notices, the spinner, the hint bar of a finder and
+//! shortcut text. From `.chip`, `.notice`, `.spinner` in the web UI and the hint bars of
+//! its dialogs.
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 use std::time::Duration;
@@ -104,29 +104,6 @@ pub fn notice(
     block.child(div().flex_1().min_w_0().child(text.into()))
 }
 
-/// A row across the top of a page for a state that needs attention (a
-/// workspace that cannot be reached, a sync that failed). Its bottom line
-/// takes the tone; the caller adds the content as children.
-pub fn banner(tone: Tone, cx: &App) -> Div {
-    let p = cx.palette();
-    let line = match tone {
-        Tone::Neutral => p.border,
-        other => other.strong(p),
-    };
-    div()
-        .flex()
-        .flex_none()
-        .flex_wrap()
-        .items_center()
-        .gap(px(8.))
-        .px(px(16.))
-        .py(px(8.))
-        .border_b_1()
-        .border_color(line)
-        .bg(p.bg_sidebar)
-        .text_size(theme::TEXT_UI)
-}
-
 /// The spinner of a waiting control: the web UI's ring, a 2 px circle with its top
 /// quarter in `color`, turning once every 0.8 s. The track is the color at a quarter
 /// of its strength, since the caller gives one color only.
@@ -201,39 +178,6 @@ pub fn shortcut(text: impl Into<SharedString>, cx: &App) -> Div {
         .text_color(cx.palette().text_muted)
         .whitespace_nowrap()
         .child(text.into())
-}
-
-/// A page or a panel with nothing in it yet: a muted icon, a title and what
-/// to do next. Add the action as a child after it.
-pub fn empty_state(
-    icon_name: IconName,
-    title: impl Into<SharedString>,
-    detail: impl Into<SharedString>,
-    cx: &App,
-) -> Div {
-    let p = cx.palette();
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(6.))
-        .p(px(24.))
-        .text_center()
-        .child(icon(icon_name, px(32.), p.icon).mb(px(8.)))
-        .child(
-            div()
-                .text_size(theme::TEXT_PAGE)
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title.into()),
-        )
-        .child(
-            div()
-                .max_w(px(480.))
-                .text_size(theme::TEXT_UI)
-                .text_color(p.text_muted)
-                .child(detail.into()),
-        )
 }
 
 /// The note that stands in an empty list: 12 px faint, in the list's own

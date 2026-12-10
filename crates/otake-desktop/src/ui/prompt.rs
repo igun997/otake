@@ -22,7 +22,6 @@ use crate::theme::{self, ActivePalette as _};
 pub struct TextPrompt {
     title: SharedString,
     label: SharedString,
-    value: SharedString,
     ok: SharedString,
 }
 
@@ -32,15 +31,8 @@ impl TextPrompt {
         Self {
             title: title.into(),
             label: label.into(),
-            value: SharedString::default(),
             ok: "OK".into(),
         }
-    }
-
-    /// The text the field starts with.
-    pub fn value(mut self, value: impl Into<SharedString>) -> Self {
-        self.value = value.into();
-        self
     }
 
     /// The text of the button that answers.
@@ -89,8 +81,7 @@ pub fn ask_text(
     prompt: TextPrompt,
 ) -> oneshot::Receiver<String> {
     let (answer, received) = oneshot::channel();
-    let body =
-        cx.new(|cx| TextBody::new(window, cx, prompt.value, prompt.label, prompt.ok, answer));
+    let body = cx.new(|cx| TextBody::new(window, cx, prompt.label, prompt.ok, answer));
     let focus = body.read(cx).input.read(cx).focus_handle(cx).clone();
     open_prompt(
         window,
@@ -160,12 +151,11 @@ impl TextBody {
     fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
-        value: SharedString,
         label: SharedString,
         ok: SharedString,
         answer: oneshot::Sender<String>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
+        let input = cx.new(|cx| InputState::new(window, cx));
         let enter = cx.subscribe_in(
             &input,
             window,

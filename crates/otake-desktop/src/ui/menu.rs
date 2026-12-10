@@ -31,8 +31,6 @@ type TriggerBuild = Box<dyn FnOnce(bool, &mut Window, &mut App) -> gpui_kit::Any
 #[derive(Clone)]
 pub struct MenuItem {
     label: SharedString,
-    icon: Option<IconName>,
-    shortcut: Option<SharedString>,
     danger: bool,
     disabled: bool,
     checked: bool,
@@ -48,26 +46,11 @@ impl MenuItem {
     ) -> Self {
         Self {
             label: label.into(),
-            icon: None,
-            shortcut: None,
             danger: false,
             disabled: false,
             checked: false,
             run: Rc::new(run),
         }
-    }
-
-    /// A 16 px icon before the label. Once one row has an icon, every row
-    /// keeps the space for one.
-    pub fn icon(mut self, icon: IconName) -> Self {
-        self.icon = Some(icon);
-        self
-    }
-
-    /// The keys that run the row, shown after its label.
-    pub fn shortcut(mut self, text: impl Into<SharedString>) -> Self {
-        self.shortcut = Some(text.into());
-        self
     }
 
     /// A row that removes or ends something: its text turns danger colored
@@ -474,10 +457,6 @@ impl RenderOnce for Menu {
             return wrapper;
         };
         let rows = rows_fn(window, cx);
-        let has_icons = rows
-            .iter()
-            .any(|entry| matches!(entry, MenuEntry::Item(item) if item.icon.is_some()));
-
         let mut list = div()
             .id(("menu-panel", state.entity_id().as_u64()))
             .track_focus(&panel)
@@ -523,7 +502,6 @@ impl RenderOnce for Menu {
                     index,
                     item,
                     highlight == Some(index),
-                    has_icons,
                     &state,
                     &palette,
                 )),
@@ -545,7 +523,6 @@ fn menu_row(
     index: usize,
     item: MenuItem,
     highlighted: bool,
-    has_icons: bool,
     state: &Entity<MenuState>,
     palette: &crate::theme::Palette,
 ) -> impl IntoElement {
@@ -555,11 +532,6 @@ fn menu_row(
         palette.danger
     } else {
         palette.text
-    };
-    let glyph = if danger_text {
-        palette.danger
-    } else {
-        palette.icon
     };
 
     let mut row: gpui_kit::Stateful<Div> = div()
@@ -591,13 +563,6 @@ fn menu_row(
                 choose(&click_state, &run, window, cx);
             });
     }
-    if has_icons {
-        let leading = match item.icon {
-            Some(name) => icon(name, px(16.), glyph),
-            None => icon(IconName::Check, px(16.), glyph).invisible(),
-        };
-        row = row.child(leading);
-    }
     row = row.child(
         div()
             .flex_1()
@@ -605,15 +570,6 @@ fn menu_row(
             .truncate()
             .child(item.label.clone()),
     );
-    if let Some(shortcut) = item.shortcut {
-        row = row.child(
-            div()
-                .flex_none()
-                .text_size(theme::TEXT_SMALL)
-                .text_color(palette.text_muted)
-                .child(shortcut),
-        );
-    }
     if item.checked {
         row = row.child(icon(IconName::Check, px(14.), text));
     }

@@ -24,22 +24,16 @@ mod select;
 mod toast;
 
 use gpui_kit::prelude::*;
-use gpui_kit::FontWeight;
-use gpui_kit::{
-    div, px, svg, App, Div, ElementId, FocusHandle, Hsla, Pixels, SharedString, Stateful, Svg,
-    Window,
-};
+use gpui_kit::{div, px, svg, App, Div, ElementId, FocusHandle, Hsla, Pixels, Svg, Window};
 
 pub use button::{focus_border, icon_button, icon_glyph_button, Button};
 pub use control::{Checkbox, Segmented, Switch};
-pub use feedback::{
-    banner, chip, empty_note, empty_state, hint_bar, notice, shortcut, spinner, Tone,
-};
+pub use feedback::{chip, empty_note, hint_bar, notice, shortcut, spinner, Tone};
 pub use forms::{
     code_block, field, field_error, field_hint, key_values, row, rows, section_title, setting,
     setting_with,
 };
-pub use input::{TextField, Textarea};
+pub use input::TextField;
 pub use menu::{Menu, MenuEntry, MenuItem, Opens};
 pub(crate) use modal::dialog_open;
 pub use modal::{
@@ -53,7 +47,7 @@ pub use select::{Select, SelectOption};
 pub use toast::{show_action_toast, show_toast, ToastAction, ToastKind};
 
 use crate::assets::IconName;
-use crate::theme::{self, ActivePalette as _};
+use crate::theme::ActivePalette as _;
 
 /// Registers the overlay layer of the windows. Call once, after
 /// `gpui_kit::init` and before the first window opens.
@@ -73,56 +67,6 @@ pub fn icon(name: IconName, size: Pixels, color: Hsla) -> Svg {
 /// The icon of a navigation row or a menu row: 16 px, gray.
 pub fn row_icon(name: IconName, cx: &App) -> Svg {
     icon(name, px(16.), cx.palette().icon)
-}
-
-/// A row of the sidebar: an icon, a label, 30 px high, a hover background
-/// inset from the sidebar's edges. Add `.on_click(..)` and trailing children.
-pub fn nav_row(
-    id: impl Into<ElementId>,
-    icon: IconName,
-    label: impl Into<SharedString>,
-    cx: &App,
-) -> Stateful<Div> {
-    let palette = cx.palette();
-    let hover = palette.bg_hover;
-    let pressed = palette.bg_active;
-    div()
-        .id(id)
-        .h(theme::ROW_H)
-        .mx_2()
-        .px_2()
-        .flex()
-        .items_center()
-        .gap_2()
-        .rounded(theme::RADIUS)
-        .text_size(theme::TEXT_UI)
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(palette.text_sidebar)
-        .cursor_pointer()
-        .hover(move |style| style.bg(hover))
-        .active(move |style| style.bg(pressed))
-        .child(
-            div()
-                .w(px(22.))
-                .flex()
-                .justify_center()
-                .child(row_icon(icon, cx)),
-        )
-        .child(div().flex_1().min_w_0().truncate().child(label.into()))
-}
-
-/// The label over a group of rows: 12 px, faint.
-pub fn section_label(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .h(theme::ROW_H)
-        .mx_2()
-        .pl(px(10.))
-        .flex()
-        .items_center()
-        .text_size(theme::TEXT_SMALL)
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(cx.palette().text_faint)
-        .child(text.into())
 }
 
 /// A one pixel line across.

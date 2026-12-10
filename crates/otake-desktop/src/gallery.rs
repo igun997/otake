@@ -2,7 +2,7 @@
 //! overlays and menus that open from it, for looking at them while working on
 //! them. `OTAKE_GALLERY=1` opens it in place of the app (debug builds only).
 
-use gpui_kit::component::input::{InputState, TextareaState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -14,12 +14,11 @@ use crate::api::Waiting;
 use crate::assets::IconName;
 use crate::theme::{self, ActivePalette as _};
 use crate::ui::{
-    ask_confirm, ask_text, banner, chip, close_modal, code_block, dialog_actions, empty_note,
-    empty_state, field, field_error, field_hint, hairline, hint_bar, icon, icon_button, key_values,
-    nav_row, notice, open_modal, row, rows, section_label, section_title, setting, shortcut,
-    show_toast, spinner, stack, Button, Checkbox, ConfirmPrompt, Menu, MenuEntry, MenuItem, Modal,
-    ModalSize, Opens, Segmented, Select, SelectOption, Switch, TextField, TextPrompt, Textarea,
-    ToastKind, Tone,
+    ask_confirm, ask_text, chip, close_modal, code_block, dialog_actions, empty_note, field,
+    field_error, field_hint, hint_bar, icon, icon_button, key_values, notice, open_modal, row,
+    rows, section_title, setting, shortcut, show_toast, spinner, stack, Button, Checkbox,
+    ConfirmPrompt, Menu, MenuEntry, MenuItem, Modal, ModalSize, Opens, Segmented, Select,
+    SelectOption, Switch, TextField, TextPrompt, ToastKind, Tone,
 };
 
 /// The gallery window's root view. It keeps the state of its own controls.
@@ -27,12 +26,9 @@ pub struct Gallery {
     // One state per field: the input of a field is bound to its state.
     filled: Entity<InputState>,
     empty: Entity<InputState>,
-    search: Entity<InputState>,
     disabled: Entity<InputState>,
     folder: Entity<InputState>,
     server: Entity<InputState>,
-    notes: Entity<TextareaState>,
-    notes_disabled: Entity<TextareaState>,
     switch: bool,
     checked: bool,
     segment: usize,
@@ -43,29 +39,15 @@ impl Gallery {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Gallery {
         let filled = cx.new(|cx| InputState::new(window, cx).default_value("Product Notes"));
         let empty = cx.new(|cx| InputState::new(window, cx).placeholder("Type a name…"));
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a file by name…"));
         let disabled = cx.new(|cx| InputState::new(window, cx).default_value("Read only"));
         let folder = cx.new(|cx| InputState::new(window, cx).placeholder("Folder name"));
         let server = cx.new(|cx| InputState::new(window, cx).default_value("localhost:7878"));
-        let notes = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("Write a few lines…")
-                .rows(4)
-        });
-        let notes_disabled = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("Read only")
-                .rows(3)
-        });
         Gallery {
             filled,
             empty,
-            search,
             disabled,
             folder,
             server,
-            notes,
-            notes_disabled,
             switch: true,
             checked: false,
             segment: 1,
@@ -214,42 +196,21 @@ impl Render for Gallery {
         let fields = section(
             "Text fields",
             cx,
-            vec![
-                line(vec![
-                    cell("Filled", TextField::new(&self.filled), cx)
-                        .w(px(260.))
-                        .into_any_element(),
-                    cell("Empty", TextField::new(&self.empty), cx)
-                        .w(px(260.))
-                        .into_any_element(),
-                    cell(
-                        "With icon",
-                        TextField::new(&self.search).icon(IconName::Search),
-                        cx,
-                    )
+            vec![line(vec![
+                cell("Filled", TextField::new(&self.filled), cx)
                     .w(px(260.))
                     .into_any_element(),
-                    cell(
-                        "Disabled",
-                        TextField::new(&self.disabled).disabled(true),
-                        cx,
-                    )
+                cell("Empty", TextField::new(&self.empty), cx)
                     .w(px(260.))
                     .into_any_element(),
-                ]),
-                line(vec![
-                    cell("Textarea", Textarea::new(&self.notes), cx)
-                        .w(px(520.))
-                        .into_any_element(),
-                    cell(
-                        "Textarea, disabled",
-                        Textarea::new(&self.notes_disabled).disabled(true),
-                        cx,
-                    )
-                    .w(px(320.))
-                    .into_any_element(),
-                ]),
-            ],
+                cell(
+                    "Disabled",
+                    TextField::new(&self.disabled).disabled(true),
+                    cx,
+                )
+                .w(px(260.))
+                .into_any_element(),
+            ])],
         );
 
         let select_options = |current: usize| {
@@ -426,30 +387,6 @@ impl Render for Gallery {
             ],
         );
 
-        let lists = section(
-            "Sidebar rows and lists",
-            cx,
-            vec![
-                div()
-                    .w(px(240.))
-                    .py(px(8.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .bg(palette.bg_sidebar)
-                    .child(section_label("Workspace", cx))
-                    .child(nav_row("nav-today", IconName::CalendarDays, "Today", cx))
-                    .child(nav_row("nav-graph", IconName::Network, "Graph", cx))
-                    .child(hairline(cx).my(px(6.)))
-                    .child(
-                        nav_row("nav-notes", IconName::FileText, "Product Notes", cx)
-                            .bg(palette.bg_active),
-                    )
-                    .into_any_element(),
-                caption("Hover a row to see its background.", cx).into_any_element(),
-            ],
-        );
-
         let status = section(
             "Status",
             cx,
@@ -493,14 +430,6 @@ impl Render for Gallery {
                 )
                 .w(px(640.))
                 .into_any_element(),
-                banner(Tone::Warn, cx)
-                    .child(div().flex_1().child("This workspace is read only."))
-                    .child(Button::new("b-banner").label("Reconnect").small())
-                    .into_any_element(),
-                banner(Tone::Danger, cx)
-                    .child(div().flex_1().child("The server stopped answering."))
-                    .child(Button::new("b-banner2").label("Retry").small())
-                    .into_any_element(),
                 line(vec![
                     spinner(px(12.), palette.accent).into_any_element(),
                     caption("Waiting for the server…", cx).into_any_element(),
@@ -512,17 +441,6 @@ impl Render for Gallery {
                     shortcut("Ctrl+K", cx).into_any_element(),
                     shortcut("Ctrl+Shift+C", cx).into_any_element(),
                 ]),
-                empty_state(
-                    IconName::Folder,
-                    "No notes yet",
-                    "Create a note to start writing. It is saved in this workspace.",
-                    cx,
-                )
-                .w(px(640.))
-                .border_1()
-                .border_color(palette.border)
-                .rounded(theme::RADIUS)
-                .into_any_element(),
                 empty_note("Nothing in this folder.", cx)
                     .w(px(320.))
                     .into_any_element(),
@@ -698,33 +616,6 @@ impl Render for Gallery {
                                 .detach();
                         })
                         .into_any_element(),
-                    Button::new("ask-text-value")
-                        .label("Text prompt with value")
-                        .on_click(|window, cx| {
-                            let answer = ask_text(
-                                window,
-                                cx,
-                                TextPrompt::new("Rename", "Name")
-                                    .value("Product Notes")
-                                    .ok("Rename"),
-                            );
-                            window
-                                .spawn(cx, async move |cx| {
-                                    if let Ok(text) = answer.await {
-                                        cx.update(|window, cx| {
-                                            show_toast(
-                                                window,
-                                                cx,
-                                                ToastKind::Ok,
-                                                format!("Renamed to {text}"),
-                                            );
-                                        })
-                                        .ok();
-                                    }
-                                })
-                                .detach();
-                        })
-                        .into_any_element(),
                     Button::new("ask-confirm")
                         .label("Confirm prompt")
                         .danger()
@@ -799,7 +690,6 @@ impl Render for Gallery {
                     .child(buttons)
                     .child(fields)
                     .child(controls)
-                    .child(lists)
                     .child(forms)
                     .child(status)
                     .child(menus)
@@ -833,37 +723,21 @@ impl Render for Gallery {
     }
 }
 
-/// The rows of a file's menu: icons, shortcuts, a checked row, a disabled
-/// row and a danger row, with separators between the groups.
+/// The rows of a file's menu: a checked row, a disabled row and a danger row, with
+/// separators between the groups.
 fn file_menu() -> Vec<MenuEntry> {
     vec![
-        MenuItem::new("New note here", say("New note here"))
-            .icon(IconName::FilePlus)
-            .into(),
-        MenuItem::new("New folder here", say("New folder here"))
-            .icon(IconName::FolderPlus)
-            .into(),
+        MenuItem::new("New note here", say("New note here")).into(),
+        MenuItem::new("New folder here", say("New folder here")).into(),
         MenuEntry::Separator,
-        MenuItem::new("Rename…", say("Rename"))
-            .icon(IconName::PenLine)
-            .shortcut("F2")
-            .into(),
-        MenuItem::new("Copy path", say("Copy path"))
-            .icon(IconName::Copy)
-            .shortcut("Ctrl+Shift+C")
-            .into(),
+        MenuItem::new("Rename…", say("Rename")).into(),
+        MenuItem::new("Copy path", say("Copy path")).into(),
         MenuItem::new("Show hidden files", say("Show hidden files"))
             .checked(true)
             .into(),
-        MenuItem::new("Export", say("Export"))
-            .icon(IconName::Download)
-            .disabled(true)
-            .into(),
+        MenuItem::new("Export", say("Export")).disabled(true).into(),
         MenuEntry::Separator,
-        MenuItem::new("Delete…", say("Delete"))
-            .icon(IconName::Trash)
-            .danger()
-            .into(),
+        MenuItem::new("Delete…", say("Delete")).danger().into(),
     ]
 }
 
@@ -1192,7 +1066,15 @@ fn agent_sections(cx: &App) -> Vec<AnyElement> {
     use crate::views::home::{self, WaitingAct};
 
     let palette = cx.palette().clone();
-    let handlers = Handlers::inert();
+    // Handlers that do nothing: the parts are drawn without a workspace.
+    let handlers = Handlers {
+        open: std::rc::Rc::new(|_, _, _| {}),
+        apply: std::rc::Rc::new(|_, _, _, _| {}),
+        pin: std::rc::Rc::new(|_, _, _, _| {}),
+        ask: std::rc::Rc::new(|_, _, _, _| {}),
+        remove: std::rc::Rc::new(|_, _, _| {}),
+        tick: std::rc::Rc::new(|_, _, _, _, _| {}),
+    };
     let view = sample_run(serde_json::json!({
         "id": "view", "ask": "Open action items", "scope": "", "by": null, "started": 0,
         "state": "done", "steps": ["Listing 14 items"], "title": "Open action items",
