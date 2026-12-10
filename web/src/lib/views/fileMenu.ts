@@ -1,7 +1,9 @@
 import { tick } from 'svelte';
 import { copyPath, createFolder, createMinutes, createNote, deleteEntry, exportNote, moveInto } from '../actions';
 import { menu, type MenuEntry } from '../stores/menu.svelte';
+import { pluginsStore } from '../stores/plugins.svelte';
 import { session } from '../stores/session.svelte';
+import { ui } from '../stores/ui.svelte';
 import { workspace } from '../stores/workspace.svelte';
 import { dirname, isWithin } from '../util';
 
@@ -50,7 +52,13 @@ export function fileMenu(path: string, rename: () => void): MenuEntry[] {
           { label: 'Export as PDF', run: () => exportNote(path, 'pdf') },
           { label: 'Export tables as Excel (.xlsx)', disabled: !entry.tables, run: () => exportNote(path, 'xlsx') },
         ];
-  if (!session.canWrite) return [{ label: 'Copy path', run: () => copyPath(path) }, ...exports];
+  // The file views of the plugins: each opens its view for this file, in a dialog.
+  const views: MenuEntry[] = pluginsStore.inPlace('file').map(({ plugin, view }) => ({
+    label: view.title,
+    run: () => ui.openPluginFile(plugin.id, view.id, path),
+  }));
+  const pluginMenu: MenuEntry[] = views.length > 0 ? ['separator', ...views] : [];
+  if (!session.canWrite) return [{ label: 'Copy path', run: () => copyPath(path) }, ...pluginMenu, ...exports];
   return [
     { label: 'New note here', run: () => createNote(dir) },
     { label: 'New folder here', run: () => createFolder(dir) },
@@ -58,6 +66,7 @@ export function fileMenu(path: string, rename: () => void): MenuEntry[] {
     { label: 'Rename…', run: rename },
     { label: 'Move to…', disabled: destinations(path).length === 0, run: () => chooseDestination(path) },
     { label: 'Copy path', run: () => copyPath(path) },
+    ...pluginMenu,
     ...(recording ? [{ label: 'Write meeting minutes', run: () => createMinutes(path) }] : []),
     ...exports,
     'separator',

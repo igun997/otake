@@ -17,9 +17,9 @@ export type DrawerSide = 'right';
 /**
  * What is in front. A wide window knows `home`, `agent` (the agent's page) and `view` (the open
  * tab); a phone-sized one shows one place at a time, so the file list and the person have a
- * screen each too.
+ * screen each too. A `plugin` place is a page view of a plugin, named by `pluginPage`.
  */
-export type Place = 'home' | 'files' | 'agent' | 'you' | 'view';
+export type Place = 'home' | 'files' | 'agent' | 'you' | 'view' | 'plugin';
 
 const MODE_KEY = 'otake.mode';
 
@@ -57,6 +57,10 @@ class UiStore {
   findSeq = $state(0);
   /** Path of the note whose body should take focus: a new note, or a title finished in Editing mode. */
   editorFocusPath = $state<string | null>(null);
+  /** The page view of a plugin in the main area, when `place` is `plugin`. */
+  pluginPage = $state<{ plugin: string; view: string } | null>(null);
+  /** The file view of a plugin in its dialog, for one file. */
+  pluginFile = $state<{ plugin: string; view: string; path: string } | null>(null);
 
   #seq = 0;
   /** Where a phone came from, newest last: the back arrow and the system's back walk it. */
@@ -199,6 +203,21 @@ class UiStore {
     this.settingsSection = section;
     this.drawer = null;
     this.dialog = 'settings';
+  }
+
+  /** Opens a page view of a plugin in the main area: a move sideways, as a place of the bar is. */
+  openPluginPage(plugin: string, view: string): void {
+    this.pluginPage = { plugin, view };
+    this.go('plugin');
+  }
+
+  /** Opens a file view of a plugin for one file, in a dialog. */
+  openPluginFile(plugin: string, view: string, path: string): void {
+    this.pluginFile = { plugin, view, path };
+  }
+
+  closePluginFile(): void {
+    this.pluginFile = null;
   }
 
   closeDialog(): void {

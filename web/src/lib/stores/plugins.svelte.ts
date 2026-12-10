@@ -28,8 +28,9 @@ class PluginsStore {
     this.stamp++;
   }
 
-  get(id: string): WorkspacePlugin | undefined {
-    return this.items.find((plugin) => plugin.id === id);
+  /** The view of a plugin, when the plugin is on and has it. */
+  viewOf(plugin: string, view: string): WorkspacePlugin['views'][number] | undefined {
+    return this.items.find((item) => item.id === plugin)?.views.find((item) => item.id === view);
   }
 
   /** The views of the plugins in a place, in plugin order. A plugin that is switched off has none. */

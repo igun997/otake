@@ -1,6 +1,8 @@
 <script lang="ts">
   import { api } from '../api';
   import { session } from '../stores/session.svelte';
+  import PluginStatusLine from '../plugins/PluginStatusLine.svelte';
+  import { pluginsStore } from '../stores/plugins.svelte';
   import { toasts } from '../stores/toasts.svelte';
   import { ui } from '../stores/ui.svelte';
   import { workspace } from '../stores/workspace.svelte';
@@ -70,7 +72,7 @@
   }
 </script>
 
-{#if engineDown || remote?.linked || storage?.kind === 's3' || indexBehind || mediaBusy}
+{#if engineDown || remote?.linked || storage?.kind === 's3' || indexBehind || mediaBusy || pluginsStore.inPlace('status').length > 0}
   <footer class="status">
     {#if engineDown}
       <button
@@ -122,6 +124,9 @@
         </span>
       </div>
     {/if}
+    {#each pluginsStore.inPlace('status') as item (`${item.plugin.id}/${item.view.id}`)}
+      <PluginStatusLine plugin={item.plugin.id} view={item.view.id} />
+    {/each}
   </footer>
 {/if}
 

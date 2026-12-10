@@ -7,6 +7,8 @@
   import type { Briefing } from '../api';
   import { agent } from '../stores/agent.svelte';
   import { briefing } from '../stores/briefing.svelte';
+  import PluginView from '../plugins/PluginView.svelte';
+  import { pluginsStore } from '../stores/plugins.svelte';
   import { session } from '../stores/session.svelte';
   import { ui } from '../stores/ui.svelte';
   import { viewport } from '../stores/viewport.svelte';
@@ -120,6 +122,11 @@
 
     {#each agent.pinned as run (run.id)}
       <RunCard {run} view />
+    {/each}
+    {#each pluginsStore.inPlace('home') as item (`${item.plugin.id}/${item.view.id}`)}
+      <div class="card plugin-card">
+        <PluginView plugin={item.plugin.id} view={item.view.id} live />
+      </div>
     {/each}
 
     {#if data && data.waiting.length > 0}
