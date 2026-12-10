@@ -3,7 +3,7 @@
 //! proposes changes as a plan that a person applies. Its runs are kept in
 //! `.otake/agent/runs.json`; the API is in `docs/api.md`.
 
-mod blocks;
+pub(crate) mod blocks;
 mod run;
 mod runs;
 mod tools;

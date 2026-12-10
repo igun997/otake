@@ -5,6 +5,9 @@ use otake_plugin_sdk::connector::{self, Connector, Entry, Link, RemoteFolder, St
 use otake_plugin_sdk::host::{self, files, http, state};
 use otake_plugin_sdk::processor::{self, Processor};
 use otake_plugin_sdk::tools::{self, Tools};
+use otake_plugin_sdk::views::{
+    self, Action, Block, Context, Field, Figure, Outcome, Rendered, View, Views,
+};
 use otake_plugin_sdk::{export, json, serde_json, Describe, Error, Plugin, Result, Tool, Value};
 
 // Built for the test machine itself, nothing constructs it: only the module does.
@@ -36,7 +39,18 @@ impl Plugin for Sample {
                 },
             ],
             processors: vec!["sample".to_owned()],
-            ..Describe::default()
+            views: vec![
+                View {
+                    id: "about".to_owned(),
+                    title: "About the sample".to_owned(),
+                    place: "settings".to_owned(),
+                },
+                View {
+                    id: "board".to_owned(),
+                    title: "Board".to_owned(),
+                    place: "page".to_owned(),
+                },
+            ],
         })
     }
 
@@ -49,6 +63,9 @@ impl Plugin for Sample {
             return answer;
         }
         if let Some(answer) = processor::dispatch(self, method, &params) {
+            return answer;
+        }
+        if let Some(answer) = views::dispatch(self, method, &params) {
             return answer;
         }
         match method {
@@ -120,6 +137,71 @@ impl Tools for Sample {
             "note" => format!("Write {}", args["path"].as_str().unwrap_or_default()),
             other => other.to_owned(),
         })
+    }
+}
+
+impl Views for Sample {
+    fn render(&mut self, view: &str, _: &Context) -> Result<Rendered> {
+        match view {
+            "about" => Ok(Rendered {
+                title: "About the sample".to_owned(),
+                blocks: vec![Block::Text {
+                    text: format!("Called {} times.", self.calls),
+                }],
+                fields: vec![Field::new(
+                    "text",
+                    "greeting",
+                    "Greeting",
+                    state::get::<String>("greeting")?.unwrap_or_default(),
+                )],
+                actions: vec![Action {
+                    id: "save".to_owned(),
+                    label: "Save".to_owned(),
+                    confirm: None,
+                    primary: true,
+                }],
+            }),
+            "board" => Ok(Rendered {
+                title: "Board".to_owned(),
+                blocks: vec![Block::Stats {
+                    items: vec![Figure {
+                        label: "Calls".to_owned(),
+                        value: self.calls.to_string(),
+                        note: None,
+                    }],
+                }],
+                fields: Vec::new(),
+                actions: vec![Action {
+                    id: "clear".to_owned(),
+                    label: "Clear".to_owned(),
+                    confirm: Some("Clear the greeting?".to_owned()),
+                    primary: false,
+                }],
+            }),
+            other => Err(Error::not_found(format!(
+                "the sample has no view `{other}`"
+            ))),
+        }
+    }
+
+    fn action(&mut self, view: &str, action: &str, context: &Context) -> Result<Outcome> {
+        match (view, action) {
+            ("about", "save") => {
+                state::set("greeting", &context.text("greeting"))?;
+                Ok(Outcome {
+                    message: Some("Saved.".to_owned()),
+                    view: Some(self.render(view, context)?),
+                })
+            }
+            ("board", "clear") => {
+                state::delete("greeting")?;
+                Ok(Outcome {
+                    message: Some("Cleared.".to_owned()),
+                    view: None,
+                })
+            }
+            _ => Err(Error::not_found(format!("{view} has no action `{action}`"))),
+        }
     }
 }
 

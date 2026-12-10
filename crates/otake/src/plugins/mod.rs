@@ -11,6 +11,7 @@ mod connector;
 mod host;
 mod readers;
 pub(crate) mod tools;
+mod views;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -503,7 +504,12 @@ async fn workspace_json(
         match described {
             Ok(described) => {
                 value["tools"] = json!(described.tools);
-                value["views"] = json!(described.views);
+                let views: Vec<_> = described
+                    .views
+                    .iter()
+                    .filter(|view| views::placeable(view))
+                    .collect();
+                value["views"] = json!(views);
             }
             Err(e) => value["problem"] = json!(e.to_string()),
         }
@@ -732,6 +738,11 @@ pub fn workspace_routes() -> Router<Arc<AppState>> {
             axum::routing::delete(connector::link_delete),
         )
         .route("/plugins/{plugin}/sync", post(connector::sync_now))
+        .route("/plugins/{plugin}/views/{view}", get(views::render))
+        .route(
+            "/plugins/{plugin}/views/{view}/actions/{action}",
+            post(views::act),
+        )
 }
 
 /// What needs no token of Otake.

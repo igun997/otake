@@ -790,6 +790,132 @@ session is open the restart waits, for an hour at most. A look that fails (GitHu
 answer, the checksum is wrong) is tried again every five minutes until the hour is over, then
 the next day.
 
+## Plugins
+
+A plugin is a public GitHub repository whose releases carry `plugin.toml`, `plugin.wasm` and
+`SHA256SUMS` ([Plugins](plugins.md)). It is installed once per Otake, by an admin, and then
+switched on per workspace. What is installed lives beside `instance.toml`, in `plugins/`; what
+a workspace keeps about a plugin lives in its `.otake/plugins/<id>/`.
+
+```ts
+type Approval = {                    // what installing a version means agreeing to
+  runtime: "wasm" | "native";
+  network: string[];                 // hosts it may reach: exact names, or "*.example.com"
+  files: boolean;                    // the folders a workspace hands to it
+  scopes: string[];                  // of the sign-in Otake runs for it
+};
+type Manifest = {
+  id: string; name: string; version: string; description: string;
+  repository: string;                // "owner/name"
+  api: number; otake: string;        // the plugin protocol, and the Otake versions it runs on
+  runtime: "wasm" | "native";
+  permissions: { network: string[]; files: boolean };
+  provides: { connector: boolean; tools: boolean; processors: string[]; views: boolean };
+  auth: { oauth: null | { authorize: string; token: string; revoke: string | null; scopes: string[]; params: Record<string, string> } };
+  settings: { key: string; label: string; secret: boolean; hint: string | null }[];
+};
+type Installed = {
+  manifest: Manifest;
+  record: {
+    repository: string;
+    current: string;                 // the version that runs
+    previous: string | null;         // the one before, kept as the way back
+    approved: Approval;
+    listed: boolean;                 // on the list of reviewed plugins
+    automatic: boolean;              // updates by itself
+    installed: number; updated: number; checked: number | null;   // unix ms
+    available: null | { version: string; asks_more: boolean; approval: Approval; notes: string | null };
+    note: string | null;             // why a newer release is not offered, or why an update failed
+    left: string | null;             // a version a person went back from
+  };
+  settings: { key: string; label: string; hint: string | null; secret: boolean; set: boolean; value: string | null }[];
+};
+type Offer = { manifest: Manifest; approval: Approval; listed: boolean; notes: string | null };
+type Listed = { id: string; name: string; repository: string; description: string };
+```
+
+All of these need an admin:
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /api/plugins` | | `{"otake": string, "installed": Installed[], "listed": Listed[]}`. `listed` is the list of reviewed plugins (`plugins/index.json` of the Otake repository) |
+| `GET /api/plugins/offer?repository=` | | `Offer`: the newest release of `owner/name` that runs on this Otake, read and checked but not installed. 404 when there is no such public repository, 400 `invalid` with the reason when no release can be installed |
+| `POST /api/plugins` | `{"repository": string, "approval": Approval}` | 201 `Installed`. `approval` is what the offer showed: 409 when the release asks for anything else, or when the plugin is installed already |
+| `PUT /api/plugins/{id}` | `{"automatic"?: bool, "settings"?: {key: string \| null}}` | `Installed`. A setting given as null or `""` is cleared; one that is not named stays. A secret is written and never answered: `set` says whether there is one |
+| `POST /api/plugins/{id}/check` | | `Installed`, after looking for a newer release |
+| `POST /api/plugins/{id}/update` | `{"approval"?: Approval}` | `Installed`. Installs `record.available`. 409 when it asks for more than was approved and `approval` is not exactly what it asks. A release that fails its checks leaves the running version alone and its reason in `record.note` |
+| `POST /api/plugins/{id}/back` | | `Installed`, running `record.previous` again. The version left is not installed again by itself |
+| `DELETE /api/plugins/{id}` | | 204. Every version and its settings are removed; what workspaces kept about it stays in their `.otake` folders |
+
+A release is installed only when `SHA256SUMS` vouches for its files, its manifest is sound, names
+this repository and its own tag, fits this Otake, and its module loads in the sandbox and
+describes itself. Plugins with `automatic` look for a release once a day and install it; one that
+asks for more waits for `update` with an `approval`.
+
+In a workspace:
+
+```ts
+type WorkspacePlugin = {
+  id: string; name: string; description: string; version: string;
+  provides: Manifest["provides"]; permissions: Manifest["permissions"];
+  enabled: boolean;
+  folders: string[];                 // folders of the workspace handed to it; "" is all of it
+  links: Link[];
+  tools: { name: string; description: string; schema: object; changes: boolean }[];
+  views: { id: string; title: string; place: "settings" | "status" | "home" | "file" | "page" }[];
+  problem: string | null;            // why it does not run, when it is switched on and does not
+  auth: null | {
+    ready: boolean;                  // the admin filled in the OAuth client id and secret
+    redirect_uri: string;            // what that OAuth client has to allow
+    account: null | { name: string; since: number };
+  };
+};
+type Link = {
+  id: string;
+  folder: string;                    // of the workspace; "" is all of it
+  remote: { id: string; name: string };   // the folder of the plugin's store
+  state: "idle" | "syncing" | "failed" | "elsewhere";   // elsewhere: the server this workspace is linked to runs it
+  pending: number; message: string | null; last_sync: number | null;
+};
+type View = {
+  title: string;
+  blocks: Block[];                   // as in an agent's answer
+  fields: { key: string; label: string; kind: "text" | "secret" | "select" | "toggle" | "folder"; value: string | boolean; options: { value: string; label: string }[]; hint: string | null }[];
+  actions: { id: string; label: string; confirm: string | null; primary: boolean }[];
+};
+```
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /api/w/{id}/plugins` | | `{"plugins": WorkspacePlugin[]}`. `tools` and `views` are what the running plugin says it has; a plugin that is switched off has none |
+| `PUT /api/w/{id}/plugins/{plugin}` | `{"enabled"?: bool, "folders"?: string[]}` | `WorkspacePlugin` (admin) |
+| `POST /api/w/{id}/plugins/{plugin}/signin` | | `{"url": string, "redirect_uri": string}` (admin). Open `url` in a browser; the provider sends it back to `GET /api/plugins/oauth/callback`, which finishes the sign-in and shows a page saying so. 409 while the OAuth client is not filled in |
+| `DELETE /api/w/{id}/plugins/{plugin}/signin` | | 204 (admin). The sign-in is taken back at the provider and forgotten; files stay |
+| `GET /api/w/{id}/plugins/{plugin}/browse?parent=` | | `{"folders": {"id": string, "name": string}[]}` (admin): the folders of the plugin's store below `parent`, or at its top |
+| `POST /api/w/{id}/plugins/{plugin}/links` | `{"folder": string, "remote": {"id": string, "name": string}}` | 201 `Link` without its state (admin). The folder is made when it is not there. 409 when the folder, one around it or one inside it is linked already |
+| `DELETE /api/w/{id}/plugins/{plugin}/links/{link}` | | 204 (admin). The files stay on both sides |
+| `POST /api/w/{id}/plugins/{plugin}/sync` | | 202; a pass of every link of the plugin now |
+| `GET /api/w/{id}/plugins/{plugin}/views/{view}?path=` | | `View`. `path` is the file a `file` view is about |
+| `POST /api/w/{id}/plugins/{plugin}/views/{view}/actions/{action}` | `{"values"?: {key: string \| boolean}, "path"?: string}` | `{"message": string \| null, "view": View \| null}`. A view whose place is `settings` needs an admin |
+
+The OAuth client is the installation's own: its id and secret are the plugin's settings
+`client_id` and `client_secret`, and `redirect_uri` is what that client has to allow. Tokens are
+kept in the workspace's `.otake` folder, readable by its owner only, and are never answered. In a
+workspace that several people share, the account that is signed in serves all of them.
+
+A link is kept in step by passes, as `Storage` describes them, with two differences: a file
+changed on both sides keeps both versions, the store's as
+`Name (conflict <plugin> <when>).ext` beside it, and a file the store only exports is fetched
+and never sent back. A pass runs a few seconds after a change in the workspace, when asked, and
+every 5 minutes. A `status` event is sent when the state of a link changes, and when someone
+signs in or out. A workspace that is linked to an Otake server leaves its links to that server.
+
+The agent is given the tools of the plugins switched on in its workspace, named
+`<plugin id>_<tool>`. One with `changes` joins the plan, with the plugin's name as its `verb`,
+and runs when the plan is applied. Files with an extension a plugin names in
+`provides.processors` are handed to it once per content; their text shows in `meta.media`
+like the text of a PDF and is indexed.
+
 ## MCP
 
 `POST /mcp` speaks the Model Context Protocol (Streamable HTTP, JSON answers) with the same

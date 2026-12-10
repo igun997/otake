@@ -59,6 +59,7 @@ pub fn release_manifest(version: &str) -> String {
         [provides]
         tools = true
         processors = ["sample"]
+        views = true
         "#
     )
 }

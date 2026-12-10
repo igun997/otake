@@ -28,6 +28,7 @@ pub mod host;
 pub mod processor;
 pub mod protocol;
 pub mod tools;
+pub mod views;
 
 pub use protocol::{Describe, Failure as Error, Tool, View};
 pub use serde_json::{self, json, Value};
