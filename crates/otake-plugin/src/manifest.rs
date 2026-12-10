@@ -214,6 +214,17 @@ impl Manifest {
             }
         }
         if let Some(oauth) = &self.auth.oauth {
+            // The installation brings its own OAuth client: these two are where it goes.
+            let client = |key: &str, secret: bool| {
+                self.settings
+                    .iter()
+                    .any(|setting| setting.key == key && setting.secret == secret)
+            };
+            if !client("client_id", false) || !client("client_secret", true) {
+                return Err(Error::invalid(
+                    "a plugin with auth.oauth declares the settings `client_id` and `client_secret`, the second one secret",
+                ));
+            }
             let mut endpoints = vec![("authorize", &oauth.authorize), ("token", &oauth.token)];
             if let Some(revoke) = &oauth.revoke {
                 endpoints.push(("revoke", revoke));

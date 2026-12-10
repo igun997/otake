@@ -1650,6 +1650,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::members::public_routes())
         .merge(crate::uploads::public_routes())
         .merge(crate::oauth::public_routes())
+        .merge(crate::plugins::public_routes())
         .merge(protected)
         .fallback(ui)
         .layer(DefaultBodyLimit::max(JSON_BODY_LIMIT))

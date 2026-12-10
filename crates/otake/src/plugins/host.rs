@@ -12,6 +12,7 @@ use otake_core::{paths, Error, Result};
 use otake_plugin::{FileInfo, Host, Manifest};
 use serde_json::Value;
 
+use super::auth::Client;
 use super::Local;
 
 const STATE: &str = "state.json";
@@ -27,6 +28,10 @@ pub struct WorkspaceHost {
     secrets: BTreeMap<String, String>,
     /// The plugin's store, read from disk when first used.
     state: tokio::sync::Mutex<Option<BTreeMap<String, Value>>>,
+    /// The installation's OAuth client for this plugin, when it has a sign-in.
+    client: Option<Client>,
+    /// One refresh of the access token at a time.
+    refreshing: tokio::sync::Mutex<()>,
 }
 
 impl WorkspaceHost {
@@ -35,6 +40,7 @@ impl WorkspaceHost {
         manifest: &Manifest,
         local: Local,
         filled: BTreeMap<String, String>,
+        client: Option<Client>,
     ) -> WorkspaceHost {
         let (secrets, settings) = filled.into_iter().partition(|(key, _)| {
             manifest
@@ -54,6 +60,8 @@ impl WorkspaceHost {
             settings,
             secrets,
             state: tokio::sync::Mutex::new(None),
+            client,
+            refreshing: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -122,9 +130,13 @@ impl Host for WorkspaceHost {
     }
 
     async fn access_token(&self) -> Result<String> {
-        Err(Error::unavailable(
-            "nobody is signed in for this plugin yet",
-        ))
+        let Some(client) = &self.client else {
+            return Err(Error::unavailable(
+                "this plugin has no sign-in, or its OAuth client is not filled in yet",
+            ));
+        };
+        let _turn = self.refreshing.lock().await;
+        client.access_token(&self.dir).await
     }
 
     async fn state_get(&self, key: &str) -> Result<Option<Value>> {

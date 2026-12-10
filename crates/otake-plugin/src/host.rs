@@ -182,8 +182,9 @@ impl HostCalls {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn for_tests(
+    /// As [`HostCalls::new`], and reaching services on this machine without TLS.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn for_tests(
         manifest: &Manifest,
         host: Arc<dyn Host>,
         limits: Limits,
