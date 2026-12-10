@@ -8,9 +8,9 @@
   <dt>Runs</dt>
   <dd>
     {#if approval.runtime === 'native'}
-      Runs as a program of its own, outside the sandbox, with your rights
+      As a program of its own, outside the sandbox, with your rights
     {:else}
-      Runs in the sandbox
+      In the sandbox
     {/if}
   </dd>
 
