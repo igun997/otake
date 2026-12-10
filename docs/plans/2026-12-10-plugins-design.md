@@ -77,8 +77,9 @@ secret = true
 - The installation's settings of a plugin (the fields of `[[settings]]`) are in the instance
   file, secrets as the instance's other secrets.
 - `<workspace>/.otake/plugins/<id>/` holds what the plugin keeps for that workspace:
-  `state.json` (its own small store), `links.json` (connector links), and its secrets in the
-  workspace's `config.toml` (mode 0600). Secrets are never answered by the API.
+  `plugin.json` (whether it is on, the folders handed to it, its links), `state.json` (its
+  own small store), `link-<id>.json` (what the last sync of a link recorded) and
+  `account.json` (the sign-in, mode 0600). Secrets are never answered by the API.
 
 ## Runtime
 
