@@ -17,9 +17,9 @@ use crate::shell::header::Header;
 use crate::theme::{self, ActivePalette as _};
 use crate::ui::agent::{self, OpenFn};
 use crate::ui::{
-    ask_confirm, close_modal, dialog_actions, field, field_hint, notice, open_modal, setting,
-    show_toast, spinner, stack, Button, ConfirmPrompt, Modal, ModalSize, Select, SelectOption,
-    Switch, TextField, ToastKind, Tone,
+    ask_confirm, close_prompt, dialog_actions, field, field_hint, notice, open_modal, open_prompt,
+    setting, show_toast, spinner, stack, Button, ConfirmPrompt, Modal, ModalSize, Select,
+    SelectOption, Switch, TextField, ToastKind, Tone,
 };
 use crate::views::home::{card, heading};
 use crate::workspace::Workspace;
@@ -505,7 +505,8 @@ pub fn agree(
         agreement,
         yes: Rc::new(yes),
     });
-    open_modal(
+    // Over the settings, which stay open under it: the person is back where they asked from.
+    open_prompt(
         window,
         cx,
         Modal::new(title).size(ModalSize::Medium).body(body),
@@ -525,23 +526,26 @@ impl Render for AgreementBody {
         let agreement = &self.agreement;
         let approval = &agreement.approval;
         let text = cx.palette().text;
-        let mut asks = Vec::new();
-        if approval.network.is_empty() {
-            asks.push("It reaches no host on the network.".to_owned());
-        }
-        for host in &approval.network {
-            asks.push(format!("It may reach {host}."));
-        }
+        let mut asks = vec![
+            if approval.runtime == Runtime::Native {
+                "It runs as a program of its own, outside the sandbox, with your rights.".to_owned()
+            } else {
+                "It runs in the sandbox.".to_owned()
+            },
+            if approval.network.is_empty() {
+                "It reaches no host on the network.".to_owned()
+            } else {
+                format!("It may reach {}.", approval.network.join(", "))
+            },
+        ];
         if approval.files {
-            asks.push("The folders a workspace hands to it.".to_owned());
+            asks.push("It gets the folders a workspace hands to it.".to_owned());
         }
         if !approval.scopes.is_empty() {
-            asks.push(format!("Sign-in scopes: {}.", approval.scopes.join(", ")));
-        }
-        if approval.runtime == Runtime::Native {
-            asks.push(
-                "Runs as a program of its own, outside the sandbox, with your rights.".to_owned(),
-            );
+            asks.push(format!(
+                "It signs in to an account of yours, with access to: {}.",
+                approval.scopes.join(", ")
+            ));
         }
 
         let mut column = stack().child(
@@ -577,14 +581,14 @@ impl Render for AgreementBody {
                 .child(
                     Button::new("approval-cancel")
                         .label("Cancel")
-                        .on_click(close_modal),
+                        .on_click(close_prompt),
                 )
                 .child(
                     Button::new("approval-yes")
                         .label(self.agreement.verb)
                         .primary()
                         .on_click(move |window, cx| {
-                            close_modal(window, cx);
+                            close_prompt(window, cx);
                             yes(window, cx);
                         }),
                 ),

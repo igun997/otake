@@ -348,6 +348,15 @@ struct InstallBody {
     approval: Approval,
 }
 
+/// What is installed changed, or how `plugin` runs: its running instances are dropped, and
+/// every open workspace hears that its list of plugins is another one.
+async fn changed(state: &AppState, plugin: &str) {
+    state.plugins.stop(plugin, None);
+    for session in state.open_sessions().await {
+        session.announce_plugins();
+    }
+}
+
 async fn install(
     State(state): App,
     _: Admin,
@@ -355,6 +364,7 @@ async fn install(
 ) -> Api<(StatusCode, Json<Value>)> {
     let store = state.plugins.store()?;
     let installed = store.install(&body.repository, &body.approval).await?;
+    changed(&state, &installed.manifest.id).await;
     Ok((
         StatusCode::CREATED,
         Json(installed_json(&state, &installed)),
@@ -384,14 +394,14 @@ async fn update(
     let before = store.get(&id)?.record.current;
     let updated = store.update(&id, approval.as_ref()).await?;
     if updated.record.current != before {
-        state.plugins.stop(&id, None);
+        changed(&state, &id).await;
     }
     Ok(Json(installed_json(&state, &updated)))
 }
 
 async fn back(State(state): App, _: Admin, Path(id): Path<String>) -> Api {
     let installed = state.plugins.store()?.back(&id).await?;
-    state.plugins.stop(&id, None);
+    changed(&state, &id).await;
     Ok(Json(installed_json(&state, &installed)))
 }
 
@@ -440,7 +450,7 @@ async fn configure(
             instance.save()?;
         }
         // Running instances were started with the settings as they were.
-        state.plugins.stop(&id, None);
+        changed(&state, &id).await;
     }
     if let Some(automatic) = body.automatic {
         installed = store.set_automatic(&id, automatic).await?;
@@ -450,7 +460,7 @@ async fn configure(
 
 async fn remove(State(state): App, _: Admin, Path(id): Path<String>) -> Api<StatusCode> {
     state.plugins.store()?.remove(&id).await?;
-    state.plugins.stop(&id, None);
+    changed(&state, &id).await;
     let mut instance = state.instance();
     if instance.file_mut().plugins.remove(&id).is_some() {
         instance.save()?;
@@ -808,7 +818,7 @@ async fn worker(state: Weak<AppState>) {
                         now.manifest.name,
                         now.record.current
                     );
-                    state.plugins.stop(id, None);
+                    changed(&state, id).await;
                 }
                 Ok(_) | Err(Error::Conflict(_)) => {}
                 Err(e) => tracing::debug!("looking for an update of {id}: {e}"),

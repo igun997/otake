@@ -42,7 +42,7 @@ pub use modal::{
 pub use popover::{
     anchor_bounds, close_popover, open_popover, popover_open, track_anchor, Popover,
 };
-pub use prompt::{ask_confirm, ask_text, ConfirmPrompt, TextPrompt};
+pub use prompt::{ask_confirm, ask_text, close_prompt, open_prompt, ConfirmPrompt, TextPrompt};
 pub use select::{Select, SelectOption};
 pub use toast::{show_action_toast, show_toast, ToastAction, ToastKind};
 

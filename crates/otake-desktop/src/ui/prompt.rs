@@ -130,7 +130,9 @@ pub fn ask_confirm(
     received
 }
 
-fn open_prompt(window: &mut Window, cx: &mut App, modal: Modal) {
+/// Shows `modal` over the dialog of the window, which stays open under it: a question asked
+/// from inside a dialog.
+pub fn open_prompt(window: &mut Window, cx: &mut App, modal: Modal) {
     let layer = overlay::layer(window, cx);
     layer.update(cx, |overlays, cx| {
         overlays.open(Slot::Prompt, modal, window, cx);
@@ -139,7 +141,7 @@ fn open_prompt(window: &mut Window, cx: &mut App, modal: Modal) {
 
 /// Closes the prompt, if one is open. Its answer is dropped, so the asker
 /// gets the cancel.
-fn close_prompt(window: &mut Window, cx: &mut App) {
+pub fn close_prompt(window: &mut Window, cx: &mut App) {
     let layer = overlay::layer(window, cx);
     layer.update(cx, |overlays, cx| {
         overlays.close(Slot::Prompt, window, cx);

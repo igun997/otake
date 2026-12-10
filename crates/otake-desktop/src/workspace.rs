@@ -275,10 +275,8 @@ impl Workspace {
     fn heard(&mut self, change: Live, cx: &mut Context<Self>) {
         match change {
             Live::Tree => self.load_tree(cx),
-            Live::Status => {
-                self.load_status(cx);
-                self.load_plugins(cx);
-            }
+            Live::Status => self.load_status(cx),
+            Live::Plugins => self.load_plugins(cx),
             Live::Remote => self.load_remote(cx),
             Live::Settings => self.load_settings(cx),
             Live::File { path, mtime } => {

@@ -939,6 +939,8 @@ pub enum Live {
     Remote,
     /// The workspace's settings changed, here or from somewhere else.
     Settings,
+    /// What plugins do in the workspace changed: one switched, signed in or out, a link moved on.
+    Plugins,
     /// A run of the agent changed: a step, its end, a plan item applied, pinned or deleted.
     Agent { run: String },
     /// The stream was lost and is back: anything may have changed meanwhile.
@@ -959,6 +961,7 @@ impl Live {
             "status" => Live::Status,
             "remote" => Live::Remote,
             "settings" => Live::Settings,
+            "plugins" => Live::Plugins,
             "agent" => Live::Agent {
                 run: field("run")?.as_str()?.to_owned(),
             },

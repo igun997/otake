@@ -606,7 +606,7 @@ type FolderSummary = { path: string; name: string; status: string | null; counts
 | `status` | `{}` | reload `status` |
 | `remote` | `{}` | reload `remote` |
 | `settings` | `{}` | the settings changed, here or from another device or agent: reload `settings`, and `GET /agent`, whose `ready` follows the chat model |
-| `plugins` | `{}` | what plugins do here changed (one switched on or off, signed in or out, a link made, synced or removed): reload `GET /plugins` and draw its views again |
+| `plugins` | `{}` | what plugins do here changed (one installed, updated or removed, switched on or off, signed in or out, a link made, synced or removed): reload `GET /plugins` and draw its views again |
 | `agent` | `{"run": string}` | an agent run changed (a step, its answer, a plan item applied, pinned, deleted): fetch `GET /agent/runs/{run}` |
 
 `GET /api/live` is the same over one WebSocket, for pages: a browser allows a page six HTTP

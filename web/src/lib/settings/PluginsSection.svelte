@@ -97,7 +97,9 @@
 
         {#if plugin.provides.connector}
           <PluginConnector {plugin} onchange={refresh} />
-        {:else if plugin.permissions.files}
+        {/if}
+        <!-- Linked folders are handed over by the link; these are the ones its tools and views get besides. -->
+        {#if plugin.permissions.files}
           <PluginFolders {plugin} onchange={refresh} />
         {/if}
 

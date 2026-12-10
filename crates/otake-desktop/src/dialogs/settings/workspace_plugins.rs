@@ -917,7 +917,9 @@ impl WorkspacePluginsSection {
         }
         if plugin.provides.connector {
             column = column.child(self.links_block(plugin, this, cx));
-        } else if plugin.permissions.files {
+        }
+        // A link hands its folder over; these are the ones its tools and views get besides.
+        if plugin.permissions.files {
             column = column.child(self.folders_block(plugin, this, cx));
         }
         for view in plugin
