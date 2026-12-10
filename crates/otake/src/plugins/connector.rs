@@ -50,7 +50,7 @@ pub struct Link {
 impl Link {
     /// The link as the plugin is told about it.
     fn wire(&self) -> Value {
-        json!({"id": self.id, "remote": self.remote})
+        json!({"id": self.id, "folder": self.folder, "remote": self.remote})
     }
 
     /// The workspace path of a path of the link.
@@ -350,7 +350,15 @@ async fn run(
     slot.set_progress("syncing", 0, None);
     session.announce_status();
     match pass(&state, &session, &plugin, &link, &slot).await {
-        Ok(()) => slot.set_progress("idle", 0, None),
+        Ok(left) if left.is_empty() => slot.set_progress("idle", 0, None),
+        // In step but for these: said with the link, and tried again by every pass.
+        Ok(left) => {
+            let message = match left.len() {
+                1 => format!("One file was left out. {}", left[0]),
+                n => format!("{n} files were left out. The first: {}", left[0]),
+            };
+            slot.set_progress("idle", 0, Some(message));
+        }
         Err(e) => {
             tracing::warn!(
                 "the sync of {} with {plugin} failed: {e}",
@@ -379,7 +387,7 @@ pub(super) async fn pass(
     plugin: &str,
     link: &Link,
     slot: &Slot,
-) -> Result<(), Error> {
+) -> Result<Vec<String>, Error> {
     let live = state.plugins.live(state, session, plugin)?;
     let dir = Local::dir(session, plugin);
     if live.manifest.auth.oauth.is_some() && auth::Account::load(&dir).is_none() {
@@ -437,111 +445,33 @@ pub(super) async fn pass(
         session,
         link,
     };
+    let mut left = Vec::new();
     for (done, (path, step)) in plan.into_iter().enumerate() {
-        match step {
-            Step::Upload => {
-                let entry = remote.get(&path);
-                match mover.upload(&path, &local[&path], entry).await {
-                    Ok(stored) => {
-                        ledger.files.insert(
-                            path.clone(),
-                            Seen {
-                                hash: local[&path].hash.clone(),
-                                version: stored.version,
-                                id: stored.id,
-                            },
-                        );
-                    }
-                    // Changed in the store meanwhile: the next pass decides with what is
-                    // there then.
-                    Err(Error::Conflict(_)) => {}
-                    Err(e) => return Err(e),
-                }
-            }
-            Step::Download => {
-                let entry = &remote[&path];
-                let base = local.get(&path).map_or("", |file| file.hash.as_str());
-                match mover.download(entry, &link.local(&path), base).await {
-                    Ok(stored) => {
-                        ledger.files.insert(path.clone(), seen(&stored.hash, entry));
-                    }
-                    // Changed here meanwhile.
-                    Err(Error::Conflict(_)) => {}
-                    Err(e) => return Err(e),
-                }
-            }
-            Step::Trash => {
-                let base = ledger.files[&path].hash.clone();
-                let removed =
-                    acting(live.actor(), session.sync_remove(&link.local(&path), &base)).await;
-                match removed {
-                    Ok(()) => {
-                        ledger.files.remove(&path);
-                    }
-                    // Edited here meanwhile: the next pass keeps it.
-                    Err(Error::Conflict(_)) => {}
-                    Err(e) => return Err(e),
-                }
-            }
-            Step::DeleteRemote => {
-                let removed = live
-                    .call(
-                        "connector.remove",
-                        json!({"link": link.wire(), "entry": remote[&path]}),
-                    )
-                    .await;
-                match removed {
-                    Ok(_) | Err(Error::NotFound(_)) => {
-                        ledger.files.remove(&path);
-                    }
-                    Err(Error::Conflict(_)) => {}
-                    Err(e) => return Err(e),
-                }
-            }
-            Step::Conflict => {
-                // The store's version is kept beside the local one, under a name that says
-                // where it is from. The local one then is the file, here and there.
-                let entry = &remote[&path];
-                let when = chrono::Local::now().format("%Y-%m-%d %H%M%S").to_string();
-                let name = conflict_name(paths::name(&path), &live.manifest.name, &when);
-                let copy = paths::join(paths::parent(&path), &name);
-                mover.download(entry, &link.local(&copy), "").await?;
-                if entry.read_only {
-                    ledger
-                        .files
-                        .insert(path.clone(), seen(&local[&path].hash, entry));
-                } else {
-                    match mover.upload(&path, &local[&path], Some(entry)).await {
-                        Ok(stored) => {
-                            ledger.files.insert(
-                                path.clone(),
-                                Seen {
-                                    hash: local[&path].hash.clone(),
-                                    version: stored.version,
-                                    id: stored.id,
-                                },
-                            );
-                        }
-                        Err(Error::Conflict(_)) => {}
-                        Err(e) => return Err(e),
-                    }
-                }
-            }
-            Step::Record => {
-                ledger
-                    .files
-                    .insert(path.clone(), seen(&local[&path].hash, &remote[&path]));
-            }
-            Step::Forget => {
-                ledger.files.remove(&path);
-            }
-            Step::Keep => {}
+        let carried = mover
+            .carry_out(
+                step,
+                &path,
+                local.get(&path),
+                remote.get(&path),
+                &mut ledger,
+            )
+            .await;
+        match carried {
+            Ok(()) => {}
+            // Changed on one side while the pass ran: the next pass decides with what is
+            // there then.
+            Err(Error::Conflict(_)) => {}
+            // The store will not give or take this one file (too large to export, a name it
+            // refuses): the others are not held up by it.
+            Err(e @ (Error::Invalid(_) | Error::NotFound(_))) => left.push(format!("{path}: {e}")),
+            Err(e) => return Err(e),
         }
         slot.set_progress("syncing", total - done - 1, None);
         ledger.save(&dir, &link.id)?;
     }
     ledger.last_sync = Some(now_ms());
-    ledger.save(&dir, &link.id)
+    ledger.save(&dir, &link.id)?;
+    Ok(left)
 }
 
 fn seen(hash: &str, entry: &Entry) -> Seen {
@@ -560,6 +490,96 @@ struct Mover<'a> {
 }
 
 impl Mover<'_> {
+    /// Carries out what a pass decided for one path, and writes down what the two sides hold
+    /// afterwards.
+    async fn carry_out(
+        &self,
+        step: Step,
+        path: &str,
+        local: Option<&FileState>,
+        remote: Option<&Entry>,
+        ledger: &mut Ledger,
+    ) -> Result<(), Error> {
+        let here = || local.ok_or_else(|| Error::internal("a step without its file"));
+        let there = || remote.ok_or_else(|| Error::internal("a step without its entry"));
+        let sent = |file: &FileState, stored: Stored| Seen {
+            hash: file.hash.clone(),
+            version: stored.version,
+            id: stored.id,
+        };
+        match step {
+            Step::Upload => {
+                let file = here()?;
+                let stored = self.upload(path, file, remote).await?;
+                ledger.files.insert(path.to_owned(), sent(file, stored));
+            }
+            Step::Download => {
+                let entry = there()?;
+                let base = local.map_or("", |file| file.hash.as_str());
+                let stored = self.download(entry, &self.link.local(path), base).await?;
+                ledger
+                    .files
+                    .insert(path.to_owned(), seen(&stored.hash, entry));
+            }
+            Step::Trash => {
+                let base = ledger
+                    .files
+                    .get(path)
+                    .map(|seen| seen.hash.clone())
+                    .unwrap_or_default();
+                acting(
+                    self.live.actor(),
+                    self.session.sync_remove(&self.link.local(path), &base),
+                )
+                .await?;
+                ledger.files.remove(path);
+            }
+            Step::DeleteRemote => {
+                let removed = self
+                    .live
+                    .call(
+                        "connector.remove",
+                        json!({"link": self.link.wire(), "entry": there()?}),
+                    )
+                    .await;
+                match removed {
+                    // Gone there already is what was wanted.
+                    Ok(_) | Err(Error::NotFound(_)) => {
+                        ledger.files.remove(path);
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            Step::Conflict => {
+                // The store's version is kept beside the local one, under a name that says
+                // where it is from. The local one then is the file, here and there.
+                let (file, entry) = (here()?, there()?);
+                let when = chrono::Local::now().format("%Y-%m-%d %H%M%S").to_string();
+                let name = conflict_name(paths::name(path), &self.live.manifest.name, &when);
+                let copy = paths::join(paths::parent(path), &name);
+                self.download(entry, &self.link.local(&copy), "").await?;
+                if entry.read_only {
+                    ledger
+                        .files
+                        .insert(path.to_owned(), seen(&file.hash, entry));
+                } else {
+                    let stored = self.upload(path, file, Some(entry)).await?;
+                    ledger.files.insert(path.to_owned(), sent(file, stored));
+                }
+            }
+            Step::Record => {
+                ledger
+                    .files
+                    .insert(path.to_owned(), seen(&here()?.hash, there()?));
+            }
+            Step::Forget => {
+                ledger.files.remove(path);
+            }
+            Step::Keep => {}
+        }
+        Ok(())
+    }
+
     /// Sends the local file at `path` of the link, in place of `entry` when there is one.
     async fn upload(
         &self,
@@ -984,6 +1004,10 @@ mod tests {
                         if at.path.starts_with("exports/") {
                             return Err(StatusCode::FORBIDDEN);
                         }
+                        // A name this store does not take.
+                        if at.path.contains("refused") {
+                            return Err(StatusCode::BAD_REQUEST);
+                        }
                         let current = bucket.files.get(&at.path).map(|(_, version)| format!("v{version}"));
                         if !at.base.is_empty() && current.as_deref() != Some(at.base.as_str()) {
                             return Err(StatusCode::CONFLICT);
@@ -1183,6 +1207,18 @@ mod tests {
             read("Drive/exports/report.docx").as_deref(),
             Some("scribbled on")
         );
+
+        // A file the store does not take is left out and said; the others are not held up.
+        write("Drive/refused.bin", "not for this store").await;
+        write("Drive/taken.md", "for this store").await;
+        let left = sync().await;
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].starts_with("refused.bin: "), "{left:?}");
+        assert_eq!(
+            lock(&store).text("taken.md").as_deref(),
+            Some("for this store")
+        );
+        session.trash("Drive/refused.bin").await.expect("trashed");
 
         // Deletions follow, to the trash here.
         session.trash("Drive/b.md").await.expect("trashed");

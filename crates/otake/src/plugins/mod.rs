@@ -196,7 +196,13 @@ impl Plugins {
         auth::Client::of(
             manifest.auth.oauth.as_ref(),
             &Plugins::settings_of(state, &manifest.id),
-            lock(&self.provider).clone(),
+            // The author of a plugin can stand a sign-in service of their own in its place.
+            lock(&self.provider).clone().or_else(|| {
+                std::env::var("OTAKE_PLUGIN_PROVIDER")
+                    .ok()
+                    .map(|base| base.trim().trim_end_matches('/').to_owned())
+                    .filter(|base| !base.is_empty())
+            }),
         )
     }
 
@@ -253,11 +259,13 @@ impl Plugins {
             settings,
             client,
         ));
-        // Tests talk to services on this machine, without TLS.
-        #[cfg(not(test))]
-        let calls = HostCalls::new(&manifest, host.clone(), Limits::default())?;
-        #[cfg(test)]
-        let calls = HostCalls::for_tests(&manifest, host.clone(), Limits::default())?;
+        // Tests, and the author of a plugin who says so, talk to services on this machine
+        // without TLS.
+        let calls = if cfg!(test) || std::env::var_os("OTAKE_PLUGIN_LOOPBACK").is_some() {
+            HostCalls::with_loopback(&manifest, host.clone(), Limits::default())?
+        } else {
+            HostCalls::new(&manifest, host.clone(), Limits::default())?
+        };
         let live = Arc::new(Live {
             instance: Instance::new(store.runtime(), module, calls),
             host,

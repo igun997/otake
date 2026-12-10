@@ -260,6 +260,7 @@ impl Connector for Sample {
         let sent = http::Request::new("PUT", address).upload(&upload.from)?;
         match sent.status {
             200 => sent.json(),
+            400 => Err(Error::invalid("the store does not take this file")),
             409 => Err(Error::conflict("the store holds another version by now")),
             other => Err(Error::unavailable(format!("the store answered {other}"))),
         }

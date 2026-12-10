@@ -204,9 +204,19 @@ impl HostCalls {
         })
     }
 
-    /// As [`HostCalls::new`], and reaching services on this machine without TLS.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn for_tests(
+    /// As [`HostCalls::new`], and reaching services on this machine without TLS and whatever
+    /// the manifest lists: for the author of a plugin who runs the service it talks to on
+    /// their own machine.
+    pub fn with_loopback(
+        manifest: &Manifest,
+        host: Arc<dyn Host>,
+        limits: Limits,
+    ) -> Result<HostCalls> {
+        Self::build(manifest, host, limits, true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_tests(
         manifest: &Manifest,
         host: Arc<dyn Host>,
         limits: Limits,

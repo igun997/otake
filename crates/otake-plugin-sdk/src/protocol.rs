@@ -126,8 +126,11 @@ pub struct Describe {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Link {
     pub id: String,
-    /// What the plugin answered for the chosen folder in `connector.browse`: at least its
-    /// `id`.
+    /// The folder of the workspace it joins; `""` is all of it. A path of a link, with this
+    /// before it, is a path of the workspace.
+    #[serde(default)]
+    pub folder: String,
+    /// What the plugin answered for the chosen folder in `connector.browse`.
     pub remote: RemoteFolder,
 }
 
