@@ -1,6 +1,6 @@
 name: Release
 
-# Runs only for a pushed version tag (v0.6.0). The tag must match the version in
+# Runs only for a pushed version tag (v0.7.0). The tag must match the version in
 # Cargo.toml. Publishes the server image to GHCR, and to a GitHub Release the Linux desktop
 # AppImage, the tarball of both binaries and the macOS disk image.
 on:
