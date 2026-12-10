@@ -974,6 +974,266 @@ impl Live {
     }
 }
 
+// ----- plugins (docs/api.md: Plugins) -------------------------------------------
+
+/// What a plugin runs in: the sandbox, or a program of its own outside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Runtime {
+    Wasm,
+    Native,
+}
+
+/// What installing a version means agreeing to. An install or an update sends back the one
+/// that was shown.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct Approval {
+    pub runtime: Runtime,
+    pub network: Vec<String>,
+    pub files: bool,
+    pub scopes: Vec<String>,
+}
+
+/// The parts of a plugin's manifest the UI shows.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Manifest {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub repository: String,
+}
+
+/// A newer release of an installed plugin that is waiting to be installed.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Available {
+    pub version: String,
+    pub asks_more: bool,
+    pub approval: Approval,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct InstalledRecord {
+    /// The version that runs.
+    pub current: String,
+    /// The version before it, kept as the way back.
+    pub previous: Option<String>,
+    pub listed: bool,
+    pub automatic: bool,
+    pub available: Option<Available>,
+    /// Why a newer release is not offered, or why an update failed.
+    pub note: Option<String>,
+}
+
+/// One setting of an installed plugin. A secret is never answered: `set` says whether there is one.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct InstalledSetting {
+    pub key: String,
+    pub label: String,
+    pub hint: Option<String>,
+    pub secret: bool,
+    pub set: bool,
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Installed {
+    pub manifest: Manifest,
+    pub record: InstalledRecord,
+    pub settings: Vec<InstalledSetting>,
+}
+
+/// A plugin of the list of reviewed plugins.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Listed {
+    pub name: String,
+    pub repository: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PluginsAnswer {
+    pub installed: Vec<Installed>,
+    pub listed: Vec<Listed>,
+}
+
+/// The newest release of a repository that this Otake can install, read and checked.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Offer {
+    pub manifest: Manifest,
+    pub approval: Approval,
+    pub listed: bool,
+    pub notes: Option<String>,
+}
+
+/// A folder of a plugin's store, as a link or a browse answer names it.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct StoreFolder {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct StoreFolders {
+    pub folders: Vec<StoreFolder>,
+}
+
+/// Where a workspace folder is kept in step with a plugin's store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkState {
+    Idle,
+    Syncing,
+    Failed,
+    /// The server this workspace is linked to runs the link.
+    Elsewhere,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FolderLink {
+    pub id: String,
+    /// The workspace folder; "" is all of it.
+    pub folder: String,
+    pub remote: StoreFolder,
+    pub state: LinkState,
+    pub pending: u64,
+    pub message: Option<String>,
+    /// Unix milliseconds.
+    pub last_sync: Option<i64>,
+}
+
+/// Where a view is drawn: a settings page, a line of status, a card on home, a file's menu, or a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewPlace {
+    Settings,
+    Status,
+    Home,
+    File,
+    Page,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ViewRef {
+    pub id: String,
+    pub title: String,
+    pub place: ViewPlace,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PluginAccount {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PluginAuth {
+    /// The admin filled in the OAuth client id and secret.
+    pub ready: bool,
+    /// The address the OAuth client has to allow.
+    pub redirect_uri: String,
+    pub account: Option<PluginAccount>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PluginProvides {
+    pub connector: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PluginPermissions {
+    pub files: bool,
+}
+
+/// A plugin as one workspace has it: on or off, its folders, its links and its views.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct WorkspacePlugin {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub version: String,
+    pub provides: PluginProvides,
+    pub permissions: PluginPermissions,
+    pub enabled: bool,
+    /// The folders of the workspace handed to the plugin; "" is all of it.
+    pub folders: Vec<String>,
+    pub links: Vec<FolderLink>,
+    pub views: Vec<ViewRef>,
+    /// Why the plugin does not run, when it is on and does not.
+    pub problem: Option<String>,
+    pub auth: Option<PluginAuth>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct WorkspacePlugins {
+    pub plugins: Vec<WorkspacePlugin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SignIn {
+    /// Open it in a browser.
+    pub url: String,
+}
+
+/// A field's value: text, or a switch.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum FieldValue {
+    Text(String),
+    Flag(bool),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FieldKind {
+    Text,
+    Secret,
+    Select,
+    Toggle,
+    Folder,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FieldOption {
+    pub value: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ViewField {
+    pub key: String,
+    pub label: String,
+    pub kind: FieldKind,
+    pub value: FieldValue,
+    pub options: Vec<FieldOption>,
+    pub hint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ViewAction {
+    pub id: String,
+    pub label: String,
+    /// The question to ask before the action runs, if any.
+    pub confirm: Option<String>,
+    pub primary: bool,
+}
+
+/// A view of a plugin: data drawn by the app with the parts it has.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct View {
+    pub title: String,
+    pub blocks: Vec<Block>,
+    pub fields: Vec<ViewField>,
+    pub actions: Vec<ViewAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ActionAnswer {
+    pub message: Option<String>,
+    /// The view again, when the action changed what it shows.
+    pub view: Option<View>,
+}
+
 // ----- errors --------------------------------------------------------------
 
 /// Why a call failed, in the API's own terms: `code` is `not_found`,
@@ -1836,6 +2096,193 @@ impl Api {
         )
     }
 
+    // ----- plugins: the installation (admin) ----------------------------------------
+
+    pub fn plugins(&self) -> Call<PluginsAnswer> {
+        self.get("/api/plugins".into())
+    }
+
+    /// The newest release of `repository` (`owner/name`) that this Otake can install. Read and
+    /// checked, not installed.
+    pub fn plugin_offer(&self, repository: &str) -> Call<Offer> {
+        self.get_with(
+            "/api/plugins/offer".into(),
+            vec![("repository", repository.to_owned())],
+        )
+    }
+
+    /// Installs the release of an offer. `approval` is the one the offer showed.
+    pub fn install_plugin(&self, repository: &str, approval: &Approval) -> Call<Installed> {
+        self.post(
+            "/api/plugins".into(),
+            json!({"repository": repository, "approval": approval}),
+        )
+    }
+
+    /// Sets whether the plugin updates by itself, and its settings. A setting given as `None`
+    /// or `""` is cleared; one that is not in `settings` stays as it is.
+    pub fn save_plugin(
+        &self,
+        id: &str,
+        automatic: Option<bool>,
+        settings: Option<&BTreeMap<String, Option<String>>>,
+    ) -> Call<Installed> {
+        let mut body = serde_json::Map::new();
+        if let Some(automatic) = automatic {
+            body.insert("automatic".into(), json!(automatic));
+        }
+        if let Some(settings) = settings {
+            body.insert("settings".into(), json!(settings));
+        }
+        self.put(format!("/api/plugins/{id}"), Value::Object(body))
+    }
+
+    /// Looks for a newer release now.
+    pub fn check_plugin(&self, id: &str) -> Call<Installed> {
+        self.post(format!("/api/plugins/{id}/check"), Value::Null)
+    }
+
+    /// Installs the newer release that `record.available` names. A release that asks for more
+    /// than was approved is refused unless `approval` is exactly what it asks.
+    pub fn install_plugin_update(&self, id: &str, approval: Option<&Approval>) -> Call<Installed> {
+        let body = match approval {
+            Some(approval) => json!({"approval": approval}),
+            None => json!({}),
+        };
+        self.post(format!("/api/plugins/{id}/update"), body)
+    }
+
+    /// Runs the version before the current one again.
+    pub fn back_plugin(&self, id: &str) -> Call<Installed> {
+        self.post(format!("/api/plugins/{id}/back"), Value::Null)
+    }
+
+    /// Removes the plugin with every version and its settings.
+    pub fn remove_plugin(&self, id: &str) -> Call<()> {
+        self.remove(format!("/api/plugins/{id}"))
+    }
+
+    // ----- plugins: a workspace -----------------------------------------------------
+
+    pub fn workspace_plugins(&self, ws: &str) -> Call<WorkspacePlugins> {
+        self.get(Self::of(ws, "/plugins"))
+    }
+
+    /// Switches a plugin on or off, and sets the folders of the workspace handed to it. `""` in
+    /// `folders` is all of the workspace.
+    pub fn set_workspace_plugin(
+        &self,
+        ws: &str,
+        plugin: &str,
+        enabled: Option<bool>,
+        folders: Option<&[String]>,
+    ) -> Call<WorkspacePlugin> {
+        let mut body = serde_json::Map::new();
+        if let Some(enabled) = enabled {
+            body.insert("enabled".into(), json!(enabled));
+        }
+        if let Some(folders) = folders {
+            body.insert("folders".into(), json!(folders));
+        }
+        self.put(
+            Self::of(ws, &format!("/plugins/{plugin}")),
+            Value::Object(body),
+        )
+    }
+
+    /// Starts the sign-in of the plugin. The caller opens `url` in a browser.
+    pub fn plugin_signin(&self, ws: &str, plugin: &str) -> Call<SignIn> {
+        self.post(
+            Self::of(ws, &format!("/plugins/{plugin}/signin")),
+            Value::Null,
+        )
+    }
+
+    /// Takes the sign-in back at the provider and forgets it. The files stay.
+    pub fn plugin_signout(&self, ws: &str, plugin: &str) -> Call<()> {
+        self.remove(Self::of(ws, &format!("/plugins/{plugin}/signin")))
+    }
+
+    /// The folders of the plugin's store below `parent`, or at its top.
+    pub fn plugin_browse(
+        &self,
+        ws: &str,
+        plugin: &str,
+        parent: Option<&str>,
+    ) -> Call<StoreFolders> {
+        let query = parent
+            .map(|parent| ("parent", parent.to_owned()))
+            .into_iter()
+            .collect();
+        self.get_with(Self::of(ws, &format!("/plugins/{plugin}/browse")), query)
+    }
+
+    /// Links a folder of the workspace to a folder of the store. The answer is the new link
+    /// without its state; the list of links is read again for that.
+    pub fn link_plugin_folder(
+        &self,
+        ws: &str,
+        plugin: &str,
+        folder: &str,
+        remote: &StoreFolder,
+    ) -> Call<Value> {
+        self.post(
+            Self::of(ws, &format!("/plugins/{plugin}/links")),
+            json!({"folder": folder, "remote": remote}),
+        )
+    }
+
+    /// Unlinks a folder. The files stay on both sides.
+    pub fn unlink_plugin_folder(&self, ws: &str, plugin: &str, link: &str) -> Call<()> {
+        self.remove(Self::of(ws, &format!("/plugins/{plugin}/links/{link}")))
+    }
+
+    /// Runs a pass of every link of the plugin now.
+    pub fn sync_plugin(&self, ws: &str, plugin: &str) -> Call<()> {
+        self.post(
+            Self::of(ws, &format!("/plugins/{plugin}/sync")),
+            Value::Null,
+        )
+    }
+
+    /// A view of the plugin. `path` is the file a file view is about.
+    pub fn plugin_view(
+        &self,
+        ws: &str,
+        plugin: &str,
+        view: &str,
+        path: Option<&str>,
+    ) -> Call<View> {
+        let query = path.map(Self::at).unwrap_or_default();
+        self.get_with(
+            Self::of(ws, &format!("/plugins/{plugin}/views/{view}")),
+            query,
+        )
+    }
+
+    /// Runs an action of a view with the values of its fields.
+    pub fn plugin_action(
+        &self,
+        ws: &str,
+        plugin: &str,
+        view: &str,
+        action: &str,
+        values: Value,
+        path: Option<&str>,
+    ) -> Call<ActionAnswer> {
+        let mut body = json!({"values": values});
+        if let Some(path) = path {
+            body["path"] = json!(path);
+        }
+        self.post(
+            Self::of(
+                ws,
+                &format!("/plugins/{plugin}/views/{view}/actions/{action}"),
+            ),
+            body,
+        )
+    }
+
     // ----- changes ------------------------------------------------------------
 
     /// What changes in the app (`None`) or in one workspace, for as long as
@@ -1976,5 +2423,40 @@ mod tests {
         assert_eq!(media.suggestions[0].heard, "MUM");
         assert_eq!(media.suggestions[0].meant, "MOM");
         assert_eq!(media.suggestions[0].count, 4);
+    }
+
+    #[test]
+    fn a_plugin_of_a_workspace_is_understood() {
+        let plugins: WorkspacePlugins = serde_json::from_value(json!({
+            "plugins": [{
+                "id": "invoices", "name": "Invoices", "description": "", "version": "1.2.0",
+                "provides": {"connector": true, "tools": true, "processors": [], "views": true},
+                "permissions": {"network": ["api.example.com"], "files": false},
+                "enabled": true, "folders": [], "tools": [],
+                "links": [{"id": "l1", "folder": "", "remote": {"id": "r1", "name": "Shared"},
+                           "state": "elsewhere", "pending": 0, "message": null, "last_sync": null}],
+                "views": [{"id": "settings", "title": "Settings", "place": "settings"}],
+                "problem": null,
+                "auth": {"ready": true, "redirect_uri": "https://otake.example/cb", "account": null}
+            }]
+        }))
+        .unwrap();
+        let plugin = &plugins.plugins[0];
+        assert!(plugin.provides.connector);
+        assert_eq!(plugin.links[0].state, LinkState::Elsewhere);
+        assert_eq!(plugin.views[0].place, ViewPlace::Settings);
+
+        let view: View = serde_json::from_value(json!({
+            "title": "Settings",
+            "blocks": [{"type": "text", "text": "Hi"}],
+            "fields": [
+                {"key": "token", "label": "Token", "kind": "secret", "value": "", "options": [], "hint": null},
+                {"key": "on", "label": "On", "kind": "toggle", "value": true, "options": [], "hint": null}
+            ],
+            "actions": [{"id": "save", "label": "Save", "confirm": null, "primary": true}]
+        }))
+        .unwrap();
+        assert_eq!(view.fields[0].kind, FieldKind::Secret);
+        assert_eq!(view.fields[1].value, FieldValue::Flag(true));
     }
 }

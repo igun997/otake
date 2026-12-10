@@ -328,11 +328,11 @@ fn table_block(
 }
 
 /// "From" and the files the answer rests on, each a link that opens the file.
-fn sources_block(items: &[crate::api::SourceItem], handlers: &Handlers, palette: &Palette) -> Div {
+fn sources_block(items: &[crate::api::SourceItem], open: &OpenFn, palette: &Palette) -> Div {
     let mut list = div().flex().flex_col().gap(px(4.));
     for (index, item) in items.iter().take(12).enumerate() {
         let path = item.path.clone();
-        let open = handlers.open.clone();
+        let open = open.clone();
         list = list.child(
             div()
                 .id(("source", index))
@@ -360,7 +360,7 @@ fn sources_block(items: &[crate::api::SourceItem], handlers: &Handlers, palette:
 
 /// The blocks of an answer, one after the other. A block of a kind this build does not know
 /// is left out.
-pub fn blocks(blocks: &[Block], handlers: &Handlers, grow: bool, palette: &Palette) -> Div {
+pub fn blocks(blocks: &[Block], open: &OpenFn, grow: bool, palette: &Palette) -> Div {
     let mut column = div().flex().flex_col().gap(px(16.));
     for (index, block) in blocks.iter().enumerate() {
         let part = match block {
@@ -372,7 +372,7 @@ pub fn blocks(blocks: &[Block], handlers: &Handlers, grow: bool, palette: &Palet
                 columns,
                 rows,
             } => table_block(index, title, columns, rows, palette),
-            Block::Sources { items } => sources_block(items, handlers, palette),
+            Block::Sources { items } => sources_block(items, open, palette),
             Block::Unknown => continue,
         };
         column = column.child(part);
@@ -856,7 +856,7 @@ pub fn card(
     let mut column = div().flex().flex_col().gap(px(16.)).child(head);
     column = column.child(blocks(
         &run.blocks,
-        handlers,
+        &handlers.open,
         arrivals.run(&run.id),
         palette,
     ));

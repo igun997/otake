@@ -7,11 +7,13 @@ use std::collections::HashSet;
 use gpui_kit::{App, AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
 
 use crate::api::{
-    Api, ApiError, Entry, Kind, Live, RemoteStatus, Revision, Settings, Status, WorkspaceInfo,
+    Api, ApiError, Entry, Kind, Live, RemoteStatus, Revision, Settings, Status, ViewPlace,
+    WorkspaceInfo, WorkspacePlugin,
 };
 use crate::app::Otake;
 use crate::docs::Docs;
 use crate::paths::{self, TreeRow};
+use crate::plugins::first_text;
 use crate::prefs::SavedTab;
 
 /// The key of the graph's tab. No file has this path.
@@ -23,6 +25,8 @@ pub const HOME_KEY: &str = "\u{0}home";
 pub const AGENT_KEY: &str = "\u{0}agent";
 /// The prefix of a folder page's key, before the folder's path.
 pub const FOLDER_KEY: &str = "\u{0}folder:";
+/// The prefix of a plugin page's key, before the plugin's id and the view's id.
+pub const PLUGIN_KEY: &str = "\u{0}plugin:";
 
 /// A row of the file tree to show and, with `rename`, to rename in place.
 #[derive(Debug, Clone, PartialEq)]
@@ -47,6 +51,13 @@ pub enum Target {
         path: String,
         key: String,
     },
+    /// A page of a plugin's view. `key` is what tells the tab apart, see [`Target::plugin`].
+    Plugin {
+        plugin: String,
+        view: String,
+        title: SharedString,
+        key: String,
+    },
 }
 
 impl Target {
@@ -58,6 +69,16 @@ impl Target {
         }
     }
 
+    /// A page of a plugin's view.
+    pub fn plugin(plugin: &str, view: &str, title: &str) -> Target {
+        Target::Plugin {
+            plugin: plugin.to_owned(),
+            view: view.to_owned(),
+            title: title.to_owned().into(),
+            key: format!("{PLUGIN_KEY}{plugin}/{view}"),
+        }
+    }
+
     /// What tells this tab from the others: the path, or the key of a view that is not a file.
     pub fn key(&self) -> &str {
         match self {
@@ -66,6 +87,7 @@ impl Target {
             Target::Home => HOME_KEY,
             Target::Agent => AGENT_KEY,
             Target::Folder { key, .. } => key,
+            Target::Plugin { key, .. } => key,
         }
     }
 
@@ -73,7 +95,11 @@ impl Target {
     pub fn path(&self) -> Option<&str> {
         match self {
             Target::File { path, .. } => Some(path),
-            Target::Graph | Target::Home | Target::Agent | Target::Folder { .. } => None,
+            Target::Graph
+            | Target::Home
+            | Target::Agent
+            | Target::Folder { .. }
+            | Target::Plugin { .. } => None,
         }
     }
 
@@ -94,6 +120,7 @@ impl Target {
             Target::Home => "Home".into(),
             Target::Agent => "Agent".into(),
             Target::Folder { path, .. } => paths::basename(path).to_owned().into(),
+            Target::Plugin { title, .. } => title.clone(),
         }
     }
 }
@@ -126,6 +153,8 @@ pub enum Changed {
     Status,
     /// The link to a server.
     Remote,
+    /// The plugins of the workspace, or the status lines they show, changed.
+    Plugins,
     Settings,
     /// The open tabs or the active one.
     Tabs,
@@ -176,6 +205,10 @@ pub struct Workspace {
     pub revision: Option<Viewing>,
     /// Whether the saved state marks what differs from the note.
     pub show_changes: bool,
+    /// The plugins of the workspace: which are on, their links and their views.
+    pub plugins: Vec<WorkspacePlugin>,
+    /// The first line of each status view of a plugin that is on, in the order of the plugins.
+    pub plugin_lines: Vec<String>,
 }
 
 impl EventEmitter<Changed> for Workspace {}
@@ -218,11 +251,14 @@ impl Workspace {
             tree_request: None,
             revision: None,
             show_changes: false,
+            plugins: Vec::new(),
+            plugin_lines: Vec::new(),
         };
         workspace.load_settings(cx);
         workspace.load_tree(cx);
         workspace.load_status(cx);
         workspace.load_remote(cx);
+        workspace.load_plugins(cx);
         workspace
     }
 
@@ -239,7 +275,10 @@ impl Workspace {
     fn heard(&mut self, change: Live, cx: &mut Context<Self>) {
         match change {
             Live::Tree => self.load_tree(cx),
-            Live::Status => self.load_status(cx),
+            Live::Status => {
+                self.load_status(cx);
+                self.load_plugins(cx);
+            }
             Live::Remote => self.load_remote(cx),
             Live::Settings => self.load_settings(cx),
             Live::File { path, mtime } => {
@@ -253,6 +292,7 @@ impl Workspace {
                 self.load_status(cx);
                 self.load_remote(cx);
                 self.load_settings(cx);
+                self.load_plugins(cx);
             }
             Live::Workspaces | Live::Requirements => {}
         }
@@ -322,6 +362,50 @@ impl Workspace {
         self.settings = Some(settings);
         cx.emit(Changed::Settings);
         cx.notify();
+    }
+
+    /// The plugins of the workspace as the server has them. Their status views are read too.
+    pub fn load_plugins(&mut self, cx: &mut Context<Self>) {
+        self.fetch(
+            self.api.workspace_plugins(self.id()),
+            cx,
+            |this, answer, cx| {
+                if let Ok(list) = answer {
+                    this.plugins = list.plugins;
+                    cx.emit(Changed::Plugins);
+                    cx.notify();
+                    this.load_plugin_lines(cx);
+                }
+            },
+        );
+    }
+
+    /// Reads the status views of the plugins that are on: the line each one shows.
+    fn load_plugin_lines(&self, cx: &mut Context<Self>) {
+        let mut calls = Vec::new();
+        for plugin in self.plugins.iter().filter(|plugin| plugin.enabled) {
+            for view in plugin
+                .views
+                .iter()
+                .filter(|view| view.place == ViewPlace::Status)
+            {
+                calls.push(self.api.plugin_view(self.id(), &plugin.id, &view.id, None));
+            }
+        }
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let mut lines = Vec::new();
+            for call in calls {
+                if let Some(text) = call.await.ok().and_then(|view| first_text(&view.blocks)) {
+                    lines.push(text);
+                }
+            }
+            this.update(cx, |this, cx| {
+                this.plugin_lines = lines;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     // ----- files ----------------------------------------------------------------
@@ -415,6 +499,17 @@ impl Workspace {
         self.open(Target::folder(path), cx);
     }
 
+    /// Opens a plugin's page in a tab, or goes to its tab.
+    pub fn open_plugin_page(
+        &mut self,
+        plugin: &str,
+        view: &str,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.open(Target::plugin(plugin, view, title), cx);
+    }
+
     pub fn open(&mut self, target: Target, cx: &mut Context<Self>) {
         let key = target.key().to_owned();
         if !self.tabs.iter().any(|tab| tab.key() == key) {
@@ -471,13 +566,17 @@ impl Workspace {
                     *path = paths::remap(path, from, to);
                     *key = format!("{FOLDER_KEY}{path}");
                 }
-                Target::Graph | Target::Home | Target::Agent => {}
+                Target::Graph | Target::Home | Target::Agent | Target::Plugin { .. } => {}
             }
         }
         if let Some(active) = &mut self.active {
             if let Some(folder) = active.strip_prefix(FOLDER_KEY) {
                 *active = format!("{FOLDER_KEY}{}", paths::remap(folder, from, to));
-            } else if active != GRAPH_KEY && active != HOME_KEY && active != AGENT_KEY {
+            } else if active != GRAPH_KEY
+                && active != HOME_KEY
+                && active != AGENT_KEY
+                && !active.starts_with(PLUGIN_KEY)
+            {
                 *active = paths::remap(active, from, to);
             }
         }
@@ -586,7 +685,7 @@ impl Workspace {
                     self.entry(path).is_none() && !self.docs.dirty(path, cx)
                 }
                 Target::Folder { path, .. } => self.kind_of(path) != Some(Kind::Folder),
-                Target::Graph | Target::Home | Target::Agent => false,
+                Target::Graph | Target::Home | Target::Agent | Target::Plugin { .. } => false,
             })
             .map(|tab| tab.key().to_owned())
             .collect();
@@ -600,6 +699,7 @@ impl Workspace {
         let tabs = self
             .tabs
             .iter()
+            .filter(|tab| !matches!(tab, Target::Plugin { .. }))
             .map(|tab| SavedTab {
                 path: tab
                     .path()

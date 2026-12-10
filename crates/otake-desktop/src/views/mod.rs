@@ -18,6 +18,7 @@ use gpui_kit::{AnyView, App, Entity, Window};
 
 use crate::agent::Agent;
 use crate::api::Kind;
+use crate::plugins::{self, ViewPick};
 use crate::shell::room;
 use crate::workspace::{Target, Workspace};
 
@@ -32,7 +33,7 @@ pub fn build(
     let workspace = workspace.clone();
     match target {
         Target::Home => cx
-            .new(|cx| home::HomeView::new(workspace, agent.clone(), cx))
+            .new(|cx| home::HomeView::new(workspace, agent.clone(), window, cx))
             .into(),
         Target::Agent => cx
             .new(|cx| room::Room::new(agent.clone(), workspace, room::Place::Page, window, cx))
@@ -42,6 +43,22 @@ pub fn build(
             .into(),
         Target::Graph => cx
             .new(|cx| graph::GraphView::new(workspace, None, window, cx))
+            .into(),
+        Target::Plugin {
+            plugin,
+            view,
+            title,
+            ..
+        } => cx
+            .new(|cx| {
+                let pick = ViewPick {
+                    plugin: plugin.clone(),
+                    view: view.clone(),
+                    title: title.to_string(),
+                    path: None,
+                };
+                plugins::PluginView::new(workspace, pick, plugins::Shape::Page, window, cx)
+            })
             .into(),
         Target::File { path, kind } => {
             let path = path.clone();
