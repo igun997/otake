@@ -1232,6 +1232,11 @@ impl Api {
         )
     }
 
+    /// The server of a connection moved to another address.
+    pub fn move_connection(&self, id: &str, url: &str) -> Call<Connection> {
+        self.put(format!("/api/connections/{id}"), json!({"url": url}))
+    }
+
     pub fn remove_connection(&self, id: &str) -> Call<()> {
         self.call(
             Method::DELETE,

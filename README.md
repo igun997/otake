@@ -204,7 +204,9 @@ in with the email and password of your account there (admins: with an access tok
 a workspace to it or clone one from it. Both sides keep working
 offline; a file changed on both sides is kept twice, the server's version as
 `Name (conflict <server> <date> <time>).md`. While linked, recordings are transcribed and
-minutes are written by the server.
+minutes are written by the server. When the server moves to another address, change the
+address of the server under Settings, Servers (the pencil): the linked workspaces go on
+syncing from where they were, with no conflict copies.
 
 ### Team: members, mail, history
 

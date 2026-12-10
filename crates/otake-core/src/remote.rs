@@ -910,7 +910,8 @@ where
 }
 
 /// What the link agreed on at its last sync, and the conflict copies it made.
-/// Only valid for the server address and workspace id it was written for.
+/// It belongs to the workspace on the server (`remote`), whose id the server made; `server` is
+/// the address it was last reached at.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Base {
     server: String,
@@ -922,12 +923,18 @@ struct Base {
 }
 
 impl Base {
+    /// The base of the link to `remote`. A server that moved to another address keeps it:
+    /// without it every file changed on one side since the last sync would be taken for a
+    /// conflict, and every file deleted on one side would come back.
     fn load(path: &Path, server: &str, remote: &str) -> Base {
         let saved = std::fs::read(path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Base>(&bytes).ok());
         match saved {
-            Some(base) if base.server == server && base.remote == remote => base,
+            Some(base) if base.remote == remote => Base {
+                server: server.to_string(),
+                ..base
+            },
             _ => Base {
                 server: server.to_string(),
                 remote: remote.to_string(),
@@ -1614,6 +1621,25 @@ mod tests {
         let tmp = ws.temp_path().expect("temp path");
         std::fs::write(&tmp, bytes).expect("stage");
         tmp
+    }
+
+    #[test]
+    fn a_server_that_moved_keeps_the_base_and_another_workspace_starts_anew() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(SYNC_FILE);
+        let mut base = Base::load(&path, "https://old.example", "workspace-1");
+        base.set("Note.md", Some("abc".into()));
+        base.conflicts.push("Note (conflict).md".into());
+        base.save(&path).expect("saved");
+
+        let moved = Base::load(&path, "https://new.example", "workspace-1");
+        assert_eq!(moved.server, "https://new.example");
+        assert_eq!(moved.files.get("Note.md").map(String::as_str), Some("abc"));
+        assert_eq!(moved.conflicts, ["Note (conflict).md"]);
+
+        let other = Base::load(&path, "https://new.example", "workspace-2");
+        assert!(other.files.is_empty() && other.conflicts.is_empty());
+        assert_eq!(other.remote, "workspace-2");
     }
 
     #[test]

@@ -75,6 +75,14 @@ impl Session {
         }
     }
 
+    /// Starts the sync again after the connection of the link changed, such as the address
+    /// of its server.
+    pub async fn restart_remote(self: &Arc<Self>) {
+        self.stop_remote().await;
+        self.start_remote();
+        self.emit(Event::Remote);
+    }
+
     pub(crate) fn remote_sync_now(&self) {
         if let Some(sync) = lock(&self.remote).as_ref() {
             sync.sync_now();

@@ -13,8 +13,8 @@ use crate::api::{Api, Connection};
 use crate::assets::IconName;
 use crate::theme::{self, ActivePalette as _};
 use crate::ui::{
-    ask_confirm, field, field_hint, icon_button, notice, row, rows, stack, Button, ConfirmPrompt,
-    TextField, Tone,
+    ask_confirm, ask_text, field, field_hint, icon_button, notice, row, rows, stack, Button,
+    ConfirmPrompt, TextField, TextPrompt, Tone,
 };
 use crate::workspace::Workspace;
 
@@ -198,6 +198,45 @@ impl ServersSection {
         .detach();
     }
 
+    /// A server that moved (a new domain) keeps its links: only its address changes.
+    fn change_address(
+        &mut self,
+        connection: &Connection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = ask_text(
+            window,
+            cx,
+            TextPrompt::new("Change address", "Server URL")
+                .value(connection.url.clone())
+                .ok("Change"),
+        );
+        let api = self.api.clone();
+        let (id, current) = (connection.id.clone(), connection.url.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(url) = answer.await else {
+                return;
+            };
+            if url.is_empty() || url == current {
+                return;
+            }
+            let outcome = api.move_connection(&id, &url).await;
+            this.update_in(cx, |this, _window, cx| {
+                match outcome {
+                    Ok(_) => {
+                        this.connection_error.clear();
+                        this.load_connections(cx);
+                    }
+                    Err(e) => this.connection_error = e.message,
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn remove(&mut self, connection: &Connection, window: &mut Window, cx: &mut Context<Self>) {
         let answer = ask_confirm(
             window,
@@ -253,7 +292,7 @@ impl Render for ServersSection {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
         let mut body = stack().child(field_hint(
-            "Other Otake servers this one can sync workspaces with. The sign-in is kept here and never shown again.",
+            "Other Otake servers this one can sync workspaces with. The sign-in is kept here and never shown again. When a server moves to another address, change the address here: linked workspaces go on syncing where they were.",
             cx,
         ));
 
@@ -353,7 +392,8 @@ fn link_button(
         })
 }
 
-/// One server: its name over its URL, and a remove button for admins.
+/// One server: its name over its URL, and for admins the buttons that change its address and
+/// remove it.
 fn server_row(
     i: usize,
     connection: &Connection,
@@ -362,6 +402,8 @@ fn server_row(
     cx: &App,
 ) -> Div {
     let muted = cx.palette().text_muted;
+    let move_this = this.clone();
+    let move_connection = connection.clone();
     let remove_this = this.clone();
     let remove_connection = connection.clone();
     row(cx)
@@ -386,6 +428,22 @@ fn server_row(
         )
         .when(admin, |line| {
             line.child(
+                icon_button(
+                    ("move-server", i),
+                    IconName::PenLine,
+                    "Change address",
+                    px(28.),
+                    cx,
+                )
+                .on_click(move |_, window, cx| {
+                    move_this
+                        .update(cx, |this, cx| {
+                            this.change_address(&move_connection, window, cx)
+                        })
+                        .ok();
+                }),
+            )
+            .child(
                 icon_button(("remove-server", i), IconName::Trash, "Remove", px(28.), cx).on_click(
                     move |_, window, cx| {
                         remove_this

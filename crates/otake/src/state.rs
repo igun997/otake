@@ -800,12 +800,7 @@ impl AppState {
             token: token.trim().to_owned(),
             name: name.clone(),
         };
-        server.workspaces().await.map_err(|e| match e {
-            Error::Invalid(message) if message.contains("refused the token") => {
-                ApiError::unauthorized_with(message)
-            }
-            other => other.into(),
-        })?;
+        server.workspaces().await.map_err(refused)?;
         let mut instance = self.instance();
         let entry = instance.add_connection(&name, &url, token)?;
         instance.save()?;
@@ -826,6 +821,43 @@ impl AppState {
         instance.remove_connection(id)?;
         instance.save()?;
         Ok(())
+    }
+
+    /// Point a connection at the address its server moved to. The server there must take the
+    /// connection's sign-in and have every open workspace that is linked through it; those
+    /// go on syncing from where they were.
+    pub async fn move_connection(&self, id: &str, url: &str) -> Result<Value, ApiError> {
+        let moved = Server {
+            url: crate::instance::normalize_url(url)?,
+            ..self.server(id)?
+        };
+        let there = moved.workspaces().await.map_err(refused)?;
+        let mut linked = Vec::new();
+        for session in self.open_sessions().await {
+            let status = session.remote_status();
+            if status["connection"]["id"] != id {
+                continue;
+            }
+            if !there.iter().any(|w| status["workspace"]["id"] == w.id) {
+                return Err(Error::conflict(format!(
+                    "the server at {} does not have the workspace {} is linked to: it is another server",
+                    moved.url,
+                    session.workspace().name()
+                ))
+                .into());
+            }
+            linked.push(session);
+        }
+        let entry = {
+            let mut instance = self.instance();
+            let entry = instance.move_connection(id, &moved.url)?;
+            instance.save()?;
+            entry
+        };
+        for session in linked {
+            session.restart_remote().await;
+        }
+        Ok(json!({"id": entry.id, "name": entry.name, "url": entry.url}))
     }
 
     /// Link a workspace to one on a server; without `remote` a workspace of
@@ -872,6 +904,16 @@ impl AppState {
         session.link_remote(connection, &target).await?;
         self.notify(AppEvent::Workspaces);
         self.workspace_info(&created.id).await
+    }
+}
+
+/// What a server said to a sign-in it does not take, as this API reports it.
+fn refused(e: Error) -> ApiError {
+    match e {
+        Error::Invalid(message) if message.contains("refused the token") => {
+            ApiError::unauthorized_with(message)
+        }
+        other => other.into(),
     }
 }
 

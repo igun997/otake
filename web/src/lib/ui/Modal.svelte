@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import type { Snippet } from 'svelte';
   import { X } from '@lucide/svelte';
   import { modals } from '../stores/modals.svelte';
@@ -43,10 +43,12 @@
 
   // Messages raised while this dialog is the one in front are shown in it: a toast outside a modal
   // dialog can be neither read out nor dismissed, and what is done in here has no other answer.
+  // The list of open dialogs is read while it is changed: untracked, or a dialog opening over
+  // another makes each of the two run this again for the other, without end.
   const id = Symbol('modal');
   $effect(() => {
     if (!open) return;
-    modals.opened(id);
+    untrack(() => modals.opened(id));
     return () => modals.closed(id);
   });
 

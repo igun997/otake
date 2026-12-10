@@ -719,6 +719,7 @@ type RemoteStatus = {
 |---|---|---|
 | `GET /api/connections` | | `Connection[]` |
 | `POST /api/connections` | `{"url": "https://otake.example", "email": "...", "password": "...", "name"?: string}`, or with `"token"` instead of the two | `Connection`; the server is contacted first. With an email and password this machine signs in there as that member and keeps the personal token it gets (the password is not stored). 400 when the URL does not answer as Otake, 401 when it refuses the password or the token (admin) |
+| `PUT /api/connections/{id}` | `{"url": "https://new.example"}` | `Connection`. The server moved to another address: the new address is contacted first with the sign-in kept for the connection. Workspaces linked through it go on syncing from where they were. 401 when the server there refuses the sign-in; 409 when it does not have a workspace that an open workspace is linked to, which makes it another server (admin) |
 | `DELETE /api/connections/{id}` | | 204; 409 while a workspace is linked through it (admin) |
 | `GET /api/connections/{id}/workspaces` | | `RemoteWorkspace[]`: what the server has |
 | `POST /api/connections/{id}/clone` | `{"workspace": remote id, "parent": abs}` | `WorkspaceInfo`; creates `<parent>/<name>` here, linked, and starts fetching. Desktop only |

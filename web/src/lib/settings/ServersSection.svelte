@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Trash2 } from '@lucide/svelte';
+  import { Pencil, Trash2 } from '@lucide/svelte';
   import { api, ApiError, team, type Connection } from '../api';
   import { prompts } from '../stores/prompts.svelte';
   import { session } from '../stores/session.svelte';
@@ -61,6 +61,23 @@
     }
   }
 
+  // A server that moved (a new domain) keeps its links: only its address changes here.
+  async function moveServer(connection: Connection): Promise<void> {
+    const url = await prompts.text({
+      title: 'Change address',
+      label: `Where "${connection.name}" is reached now`,
+      value: connection.url,
+      okLabel: 'Change',
+    });
+    if (url === null || url.trim() === '' || url.trim() === connection.url) return;
+    try {
+      await api.moveConnection(connection.id, url.trim());
+      await loadConnections();
+    } catch (err) {
+      connectionError = errorMessage(err);
+    }
+  }
+
   async function removeServer(connection: Connection): Promise<void> {
     const ok = await prompts.confirm({
       title: 'Remove server?',
@@ -80,7 +97,8 @@
 
 <div class="stack">
   <p class="field-hint">
-    Other Otake servers this one can sync workspaces with. The sign-in is kept here and never shown again.
+    Other Otake servers this one can sync workspaces with. The sign-in is kept here and never shown again. When
+    a server moves to another address, change the address here: linked workspaces go on syncing where they were.
   </p>
 
   {#if connectionError}
@@ -95,6 +113,15 @@
           <span class="server-url">{connection.url}</span>
         </span>
         {#if session.admin}
+          <button
+            type="button"
+            class="icon-btn"
+            aria-label="Change the address of {connection.name}"
+            title="Change address"
+            onclick={() => moveServer(connection)}
+          >
+            <Pencil size={15} aria-hidden="true" />
+          </button>
           <button
             type="button"
             class="icon-btn"

@@ -408,6 +408,9 @@ export const api = {
   connections: () => request<Connection[]>('/api/connections'),
   addConnection: (url: string, token: string, name?: string) =>
     request<Connection>('/api/connections', { json: { url, token, name } }),
+  /** The server of a connection moved to another address. */
+  moveConnection: (id: string, url: string) =>
+    request<Connection>(`/api/connections/${id}`, { method: 'PUT', json: { url } }),
   removeConnection: (id: string) => request<void>(`/api/connections/${id}`, { method: 'DELETE' }),
   remoteWorkspaces: (connection: string) => request<RemoteWorkspace[]>(`/api/connections/${connection}/workspaces`),
   cloneWorkspace: (connection: string, workspace: string, parent: string) =>

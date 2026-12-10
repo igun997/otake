@@ -967,6 +967,19 @@ impl Instance {
         Ok(self.file.connections.remove(index))
     }
 
+    /// Changes the address a connection reaches its server at.
+    pub fn move_connection(&mut self, id: &str, url: &str) -> Result<ConnectionEntry> {
+        let url = normalize_url(url)?;
+        let entry = self
+            .file
+            .connections
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| Error::not_found(format!("no connection {id}")))?;
+        entry.url = url;
+        Ok(entry.clone())
+    }
+
     pub fn connection(&self, id: &str) -> Option<&ConnectionEntry> {
         self.file.connections.iter().find(|c| c.id == id)
     }

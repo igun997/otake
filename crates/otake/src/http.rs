@@ -631,6 +631,21 @@ async fn connections_delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+struct ConnectionMove {
+    url: String,
+}
+
+/// The server of a connection moved to another address.
+async fn connections_move(
+    State(state): App,
+    _: Admin,
+    Path(id): Path<String>,
+    Json(body): Json<ConnectionMove>,
+) -> Api {
+    Ok(Json(state.move_connection(&id, &body.url).await?))
+}
+
 /// What this machine is called, for the token a server gives it.
 fn device_name() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
@@ -1598,7 +1613,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/connections",
             get(connections_list).post(connections_create),
         )
-        .route("/api/connections/{id}", delete(connections_delete))
+        .route(
+            "/api/connections/{id}",
+            put(connections_move).delete(connections_delete),
+        )
         .route(
             "/api/connections/{id}/workspaces",
             get(connection_workspaces),
@@ -1895,6 +1913,115 @@ mod tests {
             .body(Body::from(body))
             .expect("a request");
         app.clone().oneshot(request).await.expect("a response")
+    }
+
+    /// A server that is reached at another address from one day to the next (a new domain):
+    /// the connection follows it and the linked workspace goes on syncing. An address where
+    /// the linked workspace is not is another server, and is refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_connection_follows_its_server_to_a_new_address() {
+        use crate::uploads::testing::{call, As};
+
+        async fn wait_for(what: &str, done: impl Fn() -> bool) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while !done() && std::time::Instant::now() < deadline {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            assert!(done(), "{what}");
+        }
+
+        let server_root = tempfile::tempdir().expect("a folder");
+        let (server, remote, token) = crate::state::testing::served(server_root.path()).await;
+        // The same server, answering at two addresses.
+        let mut urls = Vec::new();
+        let mut serving = Vec::new();
+        for _ in 0..2 {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("a port");
+            urls.push(format!(
+                "http://{}",
+                listener.local_addr().expect("an address")
+            ));
+            let app = router(server.clone());
+            serving.push(tokio::spawn(
+                async move { axum::serve(listener, app).await },
+            ));
+        }
+
+        let home = tempfile::tempdir().expect("a folder");
+        let instance = crate::instance::Instance::load(&home.path().join("instance.toml"))
+            .expect("an instance");
+        let local = "the-desktop-token-0123";
+        let desktop = Arc::new(AppState::new(
+            Mode::Desktop,
+            None,
+            Some(local.into()),
+            instance,
+            AppStore::at(&home.path().join("app.json")),
+        ));
+        let mine = desktop
+            .create_workspace("Mine", Some(&home.path().to_string_lossy()), false)
+            .await
+            .expect("a workspace");
+        let session = desktop.session(&mine.id).await.expect("the session");
+        let connection = desktop
+            .add_connection(&urls[0], &token, None)
+            .await
+            .expect("a connection");
+        let id = connection["id"].as_str().expect("an id").to_owned();
+        desktop
+            .link(&session, &id, Some(&remote))
+            .await
+            .expect("linked");
+
+        std::fs::write(home.path().join("Mine/First.md"), "# First\n").expect("a note");
+        session.rescan(Vec::new()).await.expect("a scan");
+        let first = server_root.path().join("Notes/First.md");
+        wait_for("the first note reaches the server", || first.is_file()).await;
+
+        let ui = router(desktop.clone());
+        let me = As::Token(local.into());
+        let path = format!("/api/connections/{id}");
+        let moved = call(
+            &ui,
+            &me,
+            Method::PUT,
+            &path,
+            Some(json!({"url": format!("{}/", urls[1])})),
+        )
+        .await;
+        assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+        assert_eq!(moved.body["url"], urls[1]);
+        assert_eq!(session.remote_status()["connection"]["url"], urls[1]);
+
+        // The link goes on over the new address, with the base it had.
+        std::fs::write(home.path().join("Mine/Second.md"), "# Second\n").expect("a note");
+        session.rescan(Vec::new()).await.expect("a scan");
+        let second = server_root.path().join("Notes/Second.md");
+        wait_for("the second note reaches the server", || second.is_file()).await;
+        let base = || -> Value {
+            std::fs::read(home.path().join("Mine/.otake/sync.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default()
+        };
+        wait_for("the base is written for the new address", || {
+            base()["server"] == urls[1]
+        })
+        .await;
+        assert!(base()["files"]["First.md"].is_string(), "{}", base());
+        assert_eq!(session.remote_status()["conflicts"], json!([]));
+
+        // The server forgets the workspace: an address without it is not this link's server.
+        server.forget(&remote).await.expect("forgotten");
+        let refused = call(&ui, &me, Method::PUT, &path, Some(json!({"url": urls[0]}))).await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+        assert_eq!(desktop.connections()[0]["url"], urls[1]);
+
+        for task in serving {
+            task.abort();
+        }
     }
 
     #[tokio::test]
