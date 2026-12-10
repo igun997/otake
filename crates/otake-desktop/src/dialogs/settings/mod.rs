@@ -16,11 +16,13 @@ mod files;
 mod mail;
 mod media;
 mod members;
+mod plugins;
 mod requirements;
 mod server;
 mod speech;
 mod storage;
 mod terms;
+mod workspace_plugins;
 
 use std::collections::HashMap;
 
@@ -54,12 +56,14 @@ enum Section {
     Chat,
     Files,
     Sync,
+    WorkspacePlugins,
     Members,
     Mail,
     Storage,
     Requirements,
     Tokens,
     Mcp,
+    Plugins,
     Servers,
     Appearance,
     About,
@@ -75,6 +79,7 @@ const GROUPS: [(&str, &[Section]); 3] = [
             Section::Chat,
             Section::Files,
             Section::Sync,
+            Section::WorkspacePlugins,
         ],
     ),
     // What an Otake server has and this app does not: managed through a connection to one.
@@ -88,6 +93,7 @@ const GROUPS: [(&str, &[Section]); 3] = [
             Section::Requirements,
             Section::Tokens,
             Section::Mcp,
+            Section::Plugins,
             Section::Servers,
             Section::Appearance,
             Section::About,
@@ -103,12 +109,14 @@ impl Section {
             Section::Speech => "sec-speech",
             Section::Chat => "sec-chat",
             Section::Files => "sec-files",
+            Section::WorkspacePlugins => "sec-workspace-plugins",
             Section::Sync => "sec-sync",
             Section::Members => "sec-members",
             Section::Mail => "sec-mail",
             Section::Storage => "sec-storage",
             Section::Requirements => "sec-requirements",
             Section::Tokens => "sec-tokens",
+            Section::Plugins => "sec-plugins",
             Section::Mcp => "sec-mcp",
             Section::Servers => "sec-servers",
             Section::Appearance => "sec-appearance",
@@ -123,12 +131,14 @@ impl Section {
             Section::Speech => "Speech to text",
             Section::Chat => "Chat model",
             Section::Files => "Files",
+            Section::WorkspacePlugins => "Plugins in this workspace",
             Section::Sync => "Sync",
             Section::Members => "Members",
             Section::Mail => "Email",
             Section::Storage => "Storage",
             Section::Requirements => "Requirements",
             Section::Tokens => "Access tokens",
+            Section::Plugins => "Plugins",
             Section::Mcp => "AI agents (MCP)",
             Section::Servers => "Servers",
             Section::Appearance => "Appearance",
@@ -385,6 +395,12 @@ impl SettingsDialog {
             Section::Mcp => cx
                 .new(|cx| mcp::McpSection::new(workspace, window, cx))
                 .into(),
+            Section::Plugins => cx
+                .new(|cx| plugins::PluginsSection::new(workspace, window, cx))
+                .into(),
+            Section::WorkspacePlugins => cx
+                .new(|cx| workspace_plugins::WorkspacePluginsSection::new(workspace, window, cx))
+                .into(),
             Section::Servers => cx
                 .new(|cx| servers::ServersSection::new(workspace, window, cx))
                 .into(),
@@ -479,6 +495,8 @@ impl SettingsDialog {
             Section::About => about::render(&self.workspace, cx).into_any_element(),
             Section::Sync
             | Section::Mcp
+            | Section::WorkspacePlugins
+            | Section::Plugins
             | Section::Servers
             | Section::Tokens
             | Section::Members
@@ -515,7 +533,7 @@ impl Render for SettingsDialog {
                 .into_any_element()
         } else {
             let admin = self.loaded.as_ref().is_some_and(|loaded| loaded.app.admin);
-            if !self.active.local() && admin {
+            if !self.active.local() && (admin || self.active == Section::WorkspacePlugins) {
                 // A server may have been added or removed under Servers since.
                 if self.shown != Some(self.active) && self.active.of_server() {
                     if let Some(target) = &self.server {

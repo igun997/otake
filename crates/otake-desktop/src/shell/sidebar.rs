@@ -13,13 +13,13 @@ use gpui_kit::{
 };
 
 use crate::actions::*;
-use crate::api::Kind;
+use crate::api::{Kind, ViewPlace};
 use crate::assets;
 use crate::assets::IconName;
 use crate::paths::{self, TreeRow};
 use crate::theme::{self, ActivePalette as _, Palette};
 use crate::ui::{self, Menu, Opens};
-use crate::workspace::{Workspace, AGENT_KEY, GRAPH_KEY, HOME_KEY};
+use crate::workspace::{Target, Workspace, AGENT_KEY, GRAPH_KEY, HOME_KEY};
 
 use super::file_menu;
 use super::Frame;
@@ -88,13 +88,14 @@ fn nav(
 
 /// A row of the sidebar with the glyph given.
 fn nav_row(
-    id: &'static str,
+    id: impl Into<gpui_kit::ElementId>,
     glyph: Div,
-    label: &'static str,
+    label: impl Into<SharedString>,
     selected: bool,
     palette: &Palette,
     action: impl Fn(&mut Window, &mut gpui_kit::App) + 'static,
 ) -> Stateful<Div> {
+    let label: SharedString = label.into();
     row(id, palette)
         .gap_2()
         .pl(px(4.))
@@ -751,7 +752,7 @@ fn dot(color: Hsla) -> Div {
     div().size(px(7.)).flex_none().rounded_full().bg(color)
 }
 
-fn status_line(id: &'static str) -> Stateful<Div> {
+fn status_line(id: impl Into<gpui_kit::ElementId>) -> Stateful<Div> {
     div()
         .id(id)
         .h(px(22.))
@@ -829,7 +830,12 @@ fn footer(workspace: &Workspace, palette: &Palette) -> Option<Div> {
             None => format!("{} files waiting", media.queued),
         });
 
-    if engine.is_none() && sync.is_none() && index.is_none() && media.is_none() {
+    if engine.is_none()
+        && sync.is_none()
+        && index.is_none()
+        && media.is_none()
+        && workspace.plugin_lines.is_empty()
+    {
         return None;
     }
     Some(
@@ -891,8 +897,53 @@ fn footer(workspace: &Workspace, palette: &Palette) -> Option<Div> {
                 footer.child(
                     status_line("media-status").child(div().min_w_0().truncate().child(media)),
                 )
-            }),
+            })
+            .children(
+                workspace
+                    .plugin_lines
+                    .iter()
+                    .enumerate()
+                    .map(|(index, line)| {
+                        status_line(SharedString::from(format!("plugin-status-{index}")))
+                            .child(div().min_w_0().truncate().child(line.clone()))
+                    }),
+            ),
     )
+}
+
+/// The pages the plugins that are on put in the sidebar, below the places of the app.
+fn plugin_pages(
+    workspace: &Workspace,
+    entity: &Entity<Workspace>,
+    open: &str,
+    palette: &Palette,
+) -> Vec<Stateful<Div>> {
+    let mut pages = Vec::new();
+    for plugin in workspace.plugins.iter().filter(|plugin| plugin.enabled) {
+        for view in plugin
+            .views
+            .iter()
+            .filter(|view| view.place == ViewPlace::Page)
+        {
+            let target = Target::plugin(&plugin.id, &view.id, &view.title);
+            let (plugin_id, view_id, title) =
+                (plugin.id.clone(), view.id.clone(), view.title.clone());
+            let entity = entity.clone();
+            pages.push(nav_row(
+                SharedString::from(format!("nav-plugin-{}-{}", plugin.id, view.id)),
+                icon_box(IconName::Puzzle, palette),
+                view.title.clone(),
+                open == target.key(),
+                palette,
+                move |_, cx| {
+                    entity.update(cx, |workspace, cx| {
+                        workspace.open_plugin_page(&plugin_id, &view_id, &title, cx)
+                    })
+                },
+            ));
+        }
+    }
+    pages
 }
 
 pub(super) fn render(
@@ -981,7 +1032,8 @@ pub(super) fn render(
                     false,
                     &palette,
                     dispatch(OpenTags),
-                )),
+                ))
+                .children(plugin_pages(workspace, &workspace_entity, &open, &palette)),
         )
         .child(files)
         .child(

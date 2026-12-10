@@ -13,9 +13,10 @@ use gpui_kit::{
 };
 
 use crate::agent::{Agent, AgentChanged};
-use crate::api::{Briefing, Kind, Revision, Waiting};
+use crate::api::{Briefing, Kind, Revision, ViewPlace, Waiting};
 use crate::assets::IconName;
 use crate::paths;
+use crate::plugins::{PluginView, Shape, ViewPick};
 use crate::theme::{self, ActivePalette as _, Palette};
 use crate::times::{now_ms, relative_time};
 use crate::ui::agent::{self as parts, Arrivals, Handlers};
@@ -32,6 +33,9 @@ pub struct HomeView {
     person: Option<String>,
     /// Counts the reads, so that an old answer does not overwrite a newer one.
     asked: u64,
+    /// The plugin views that show on home, and the plugin and view each one is.
+    cards: Vec<Entity<PluginView>>,
+    card_keys: Vec<(String, String)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -39,6 +43,7 @@ impl HomeView {
     pub fn new(
         workspace: Entity<Workspace>,
         agent: Entity<Agent>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> HomeView {
         let following = cx.subscribe(&workspace, |this: &mut Self, _, change: &Changed, cx| {
@@ -56,6 +61,15 @@ impl HomeView {
         let watching = cx.subscribe(&agent, |this: &mut Self, _, _: &AgentChanged, cx| {
             this.load(cx);
         });
+        let plugins = cx.subscribe_in(
+            &workspace,
+            window,
+            |this: &mut Self, _, change: &Changed, window, cx| {
+                if matches!(change, Changed::Plugins) {
+                    this.sync_cards(window, cx);
+                }
+            },
+        );
         let handlers = parts::handlers(&workspace, &agent, Rc::new(|_, _, _, _, _| {}));
         let mut view = HomeView {
             workspace,
@@ -64,11 +78,53 @@ impl HomeView {
             error: None,
             person: None,
             asked: 0,
-            _subscriptions: vec![following, watching],
+            cards: Vec::new(),
+            card_keys: Vec::new(),
+            _subscriptions: vec![following, watching, plugins],
         };
         view.load(cx);
         view.load_person(cx);
+        view.sync_cards(window, cx);
         view
+    }
+
+    /// Makes the cards of the plugin views that show on home, when the plugins change.
+    fn sync_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picks: Vec<ViewPick> = self
+            .workspace
+            .read(cx)
+            .plugins
+            .iter()
+            .filter(|plugin| plugin.enabled)
+            .flat_map(|plugin| {
+                plugin
+                    .views
+                    .iter()
+                    .filter(|view| view.place == ViewPlace::Home)
+                    .map(|view| ViewPick {
+                        plugin: plugin.id.clone(),
+                        view: view.id.clone(),
+                        title: view.title.clone(),
+                        path: None,
+                    })
+            })
+            .collect();
+        let keys: Vec<(String, String)> = picks
+            .iter()
+            .map(|pick| (pick.plugin.clone(), pick.view.clone()))
+            .collect();
+        if keys == self.card_keys {
+            return;
+        }
+        let workspace = self.workspace.clone();
+        self.cards = picks
+            .into_iter()
+            .map(|pick| {
+                cx.new(|cx| PluginView::new(workspace.clone(), pick, Shape::Card, window, cx))
+            })
+            .collect();
+        self.card_keys = keys;
+        cx.notify();
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -407,6 +463,9 @@ impl Render for HomeView {
         for (index, run) in briefing.views.iter().enumerate() {
             let shown = parts::card(run, &[], false, &self.handlers, &Arrivals::default(), cx);
             column = column.child(div().id(("view", index)).child(shown));
+        }
+        for (index, card) in self.cards.iter().enumerate() {
+            column = column.child(div().id(("plugin-card", index)).child(card.clone()));
         }
 
         if !briefing.waiting.is_empty() {

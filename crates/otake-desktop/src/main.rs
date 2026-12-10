@@ -19,6 +19,7 @@ mod media;
 mod ops;
 mod panels;
 mod paths;
+mod plugins;
 mod prefs;
 mod shell;
 mod theme;
