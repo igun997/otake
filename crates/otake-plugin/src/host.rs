@@ -118,6 +118,10 @@ const TRANSPORT_HEADERS: [&str; 4] = ["host", "content-length", "transfer-encodi
 /// How much of a failed transfer's answer is handed back for the plugin to read.
 const ERROR_BODY: usize = 64 * 1024;
 
+/// The header that carries the address a request was meant for, when it is answered from a
+/// record instead ([`HostCalls::rerouted`]).
+pub const MEANT_FOR: &str = "x-otake-meant-for";
+
 /// The calls of one plugin in one workspace, checked and carried out.
 pub struct HostCalls {
     plugin: String,
@@ -130,11 +134,28 @@ pub struct HostCalls {
     limits: Limits,
     /// Tests reach a server on this machine without TLS.
     loopback: bool,
+    /// Tests of a plugin answer its requests from a record: every request goes here
+    /// instead, with the address it was meant for in a header.
+    reroute: Option<String>,
 }
 
 impl HostCalls {
     pub fn new(manifest: &Manifest, host: Arc<dyn Host>, limits: Limits) -> Result<HostCalls> {
         Self::build(manifest, host, limits, false)
+    }
+
+    /// As [`HostCalls::new`], for the tests of a plugin: what it asks is checked as ever, and
+    /// then sent to `service` with the address it was meant for in the header
+    /// [`MEANT_FOR`], so that a recorded answer comes back and nothing leaves the machine.
+    pub fn rerouted(
+        manifest: &Manifest,
+        host: Arc<dyn Host>,
+        limits: Limits,
+        service: &str,
+    ) -> Result<HostCalls> {
+        let mut calls = Self::build(manifest, host, limits, false)?;
+        calls.reroute = Some(service.to_owned());
+        Ok(calls)
     }
 
     fn build(
@@ -179,6 +200,7 @@ impl HostCalls {
             http,
             limits,
             loopback,
+            reroute: None,
         })
     }
 
@@ -430,7 +452,14 @@ impl HostCalls {
             })?;
             headers.insert(name, value);
         }
-        let mut builder = self.http.request(method, url).headers(headers);
+        let mut builder = match &self.reroute {
+            Some(service) => self
+                .http
+                .request(method, service)
+                .headers(headers)
+                .header(MEANT_FOR, url.as_str()),
+            None => self.http.request(method, url).headers(headers),
+        };
         if request.auth {
             builder = builder.bearer_auth(self.host.access_token().await?);
         }

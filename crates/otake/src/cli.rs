@@ -98,6 +98,11 @@ enum Command {
         #[command(subcommand)]
         action: ToolAction,
     },
+    /// Install, update and test plugins
+    Plugin {
+        #[command(subcommand)]
+        action: crate::plugins::Command,
+    },
 }
 
 #[derive(Subcommand)]
@@ -697,6 +702,7 @@ pub async fn run(mut cli: Cli) -> Result<(), String> {
         },
         Some(Command::Doctor) => setup::doctor().await,
         Some(Command::Update { check }) => update::command(check).await,
+        Some(Command::Plugin { action }) => crate::plugins::command(&config, action).await,
         Some(Command::Mcp { url }) => {
             let bridge = match (url, cli.token.clone()) {
                 (Some(url), Some(token)) => Some((url, token)),

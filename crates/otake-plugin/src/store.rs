@@ -550,7 +550,8 @@ impl Store {
             .await?;
         vouched(&candidate.sums, &asset, &program)?;
         if manifest.runtime == Kind::Wasm {
-            self.prove(manifest, &program).await?;
+            let module = self.runtime.compile(&program)?;
+            prove(&self.runtime, manifest, &module).await?;
         }
         let folder = self.folder(&manifest.id)?;
         let staged = folder.join(format!(".staged-{}", manifest.version));
@@ -566,37 +567,6 @@ impl Store {
         let place = folder.join(manifest.version.to_string());
         let _ = std::fs::remove_dir_all(&place);
         Ok(std::fs::rename(staged, place)?)
-    }
-
-    /// Loads the module in the sandbox and asks it to describe itself; what it describes has
-    /// to be what its manifest announced.
-    async fn prove(&self, manifest: &Manifest, wasm: &[u8]) -> Result<()> {
-        let module = self.runtime.compile(wasm)?;
-        let calls = HostCalls::new(manifest, Arc::new(Nobody), Limits::default())?;
-        let instance = Instance::new(&self.runtime, module, calls);
-        let described = instance.describe().await.map_err(|e| {
-            Error::invalid(format!("version {} does not start: {e}", manifest.version))
-        })?;
-        let unannounced = if !described.tools.is_empty() && !manifest.provides.tools {
-            Some("tools")
-        } else if !described.views.is_empty() && !manifest.provides.views {
-            Some("views")
-        } else if described
-            .processors
-            .iter()
-            .any(|extension| !manifest.provides.processors.contains(extension))
-        {
-            Some("file processors")
-        } else {
-            None
-        };
-        match unannounced {
-            Some(what) => Err(Error::invalid(format!(
-                "version {} has {what} its manifest does not announce",
-                manifest.version
-            ))),
-            None => Ok(()),
-        }
     }
 
     // ----- releases ---------------------------------------------------------
@@ -873,4 +843,39 @@ impl Host for Nobody {
 
 fn nothing() -> Error {
     Error::unavailable("the plugin is not in a workspace yet")
+}
+
+/// Loads a module in the sandbox, handed nothing, and asks it to describe itself. What it
+/// describes has to be what its manifest announces.
+pub async fn prove(
+    runtime: &Runtime,
+    manifest: &Manifest,
+    module: &wasmtime::Module,
+) -> Result<crate::protocol::Describe> {
+    let calls = HostCalls::new(manifest, Arc::new(Nobody), Limits::default())?;
+    let instance = Instance::new(runtime, module.clone(), calls);
+    let described = instance
+        .describe()
+        .await
+        .map_err(|e| Error::invalid(format!("version {} does not start: {e}", manifest.version)))?;
+    let unannounced = if !described.tools.is_empty() && !manifest.provides.tools {
+        Some("tools")
+    } else if !described.views.is_empty() && !manifest.provides.views {
+        Some("views")
+    } else if described
+        .processors
+        .iter()
+        .any(|extension| !manifest.provides.processors.contains(extension))
+    {
+        Some("file processors")
+    } else {
+        None
+    };
+    match unannounced {
+        Some(what) => Err(Error::invalid(format!(
+            "version {} has {what} its manifest does not announce",
+            manifest.version
+        ))),
+        None => Ok(described),
+    }
 }

@@ -7,6 +7,7 @@
 //! behind [`host::WorkspaceHost`] as the only thing it can reach.
 
 mod auth;
+mod check;
 mod connector;
 mod host;
 mod readers;
@@ -804,6 +805,205 @@ async fn worker(state: Weak<AppState>) {
                 Ok(_) | Err(Error::Conflict(_)) => {}
                 Err(e) => tracing::debug!("looking for an update of {id}: {e}"),
             }
+        }
+    }
+}
+// ----- the command line -------------------------------------------------------
+
+/// `otake plugin ...`
+#[derive(clap::Subcommand)]
+pub enum Command {
+    /// Show the plugins installed in this Otake
+    List,
+    /// Install the newest release of a plugin: `owner/name` of its public repository on GitHub
+    Install {
+        repository: String,
+        /// Agree to what the plugin asks for without being asked
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Install the newer release of a plugin, if there is one
+    Update {
+        id: String,
+        /// Agree to what the newer release asks for, should it ask for more
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Go back to the version of a plugin that ran before
+    Back { id: String },
+    /// Remove a plugin from this Otake
+    Remove { id: String },
+    /// Check a plugin as installing checks it, and run its fixtures: for the authors of plugins
+    Test {
+        /// The folder with `plugin.toml` and `plugin.wasm`
+        dir: PathBuf,
+        /// A folder of fixtures (`*.json`): recorded answers, calls, and what has to come of them
+        #[arg(long, value_name = "DIR")]
+        fixtures: Option<PathBuf>,
+    },
+    /// Of the Otake versions given, print the lowest one a plugin says it runs on
+    Lowest {
+        /// The folder with `plugin.toml`
+        dir: PathBuf,
+        versions: Vec<String>,
+    },
+}
+
+/// What a plugin asks for, one line each, for a person to agree to.
+fn asks(approval: &Approval) -> Vec<String> {
+    let mut lines = Vec::new();
+    if approval.runtime == otake_plugin::Kind::Native {
+        lines
+            .push("runs as a program of its own, outside the sandbox, with your rights".to_owned());
+    }
+    for host in &approval.network {
+        lines.push(format!("reaches {host}"));
+    }
+    if approval.files {
+        lines.push("reads and writes the folders a workspace hands to it".to_owned());
+    }
+    for scope in &approval.scopes {
+        lines.push(format!("signs in with {scope}"));
+    }
+    if lines.is_empty() {
+        lines.push("nothing beyond its own store".to_owned());
+    }
+    lines
+}
+
+fn agreed(question: &str) -> bool {
+    use std::io::Write as _;
+    print!("{question} [y/N] ");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).is_ok()
+        && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// Runs `otake plugin ...` for the installation whose configuration is `config`.
+pub async fn command(config: &std::path::Path, command: Command) -> Result<(), String> {
+    let root = config
+        .parent()
+        .map_or_else(|| PathBuf::from("plugins"), |dir| dir.join("plugins"));
+    let store = || {
+        Plugins::new(root.clone())
+            .store()
+            .map_err(|e| e.to_string())
+    };
+    match command {
+        Command::Test { dir, fixtures } => check::test(&dir, fixtures.as_deref()).await,
+        Command::Lowest { dir, versions } => {
+            let text = std::fs::read_to_string(dir.join("plugin.toml"))
+                .map_err(|e| format!("{}: {e}", dir.join("plugin.toml").display()))?;
+            let manifest = Manifest::parse(&text).map_err(|e| e.to_string())?;
+            let lowest = versions
+                .iter()
+                .filter_map(|given| {
+                    let version: semver::Version = given.trim_start_matches('v').parse().ok()?;
+                    manifest.fits(&version).then_some(version)
+                })
+                .min()
+                .ok_or_else(|| {
+                    format!("none of these is an Otake that {} runs on", manifest.name)
+                })?;
+            println!("{lowest}");
+            Ok(())
+        }
+        Command::List => {
+            let installed = store()?.list().map_err(|e| e.to_string())?;
+            if installed.is_empty() {
+                println!("No plugin is installed.");
+            }
+            for plugin in installed {
+                let update = plugin
+                    .record
+                    .available
+                    .as_ref()
+                    .map(|available| format!(", {} is available", available.version))
+                    .unwrap_or_default();
+                println!(
+                    "{} {} ({}, from {}{update})",
+                    plugin.manifest.name,
+                    plugin.record.current,
+                    plugin.manifest.id,
+                    plugin.record.repository
+                );
+            }
+            Ok(())
+        }
+        Command::Install { repository, yes } => {
+            let store = store()?;
+            let offer = store.offer(&repository).await.map_err(|e| e.to_string())?;
+            println!("{} {}", offer.manifest.name, offer.manifest.version);
+            if !offer.manifest.description.is_empty() {
+                println!("{}", offer.manifest.description);
+            }
+            if !offer.listed {
+                println!("Nobody reviewed this plugin.");
+            }
+            println!("It asks for:");
+            for line in asks(&offer.approval) {
+                println!("  {line}");
+            }
+            if !yes && !agreed("Install it?") {
+                return Err("nothing was installed".to_owned());
+            }
+            let installed = store
+                .install(&repository, &offer.approval)
+                .await
+                .map_err(|e| e.to_string())?;
+            println!(
+                "Installed {} {}. Switch it on in a workspace's settings, under Plugins.",
+                installed.manifest.name, installed.record.current
+            );
+            Ok(())
+        }
+        Command::Update { id, yes } => {
+            let store = store()?;
+            let checked = store.check(&id).await.map_err(|e| e.to_string())?;
+            let Some(available) = checked.record.available else {
+                match checked.record.note {
+                    Some(note) => println!(
+                        "{} {} is the newest that runs here. {note}",
+                        checked.manifest.name, checked.record.current
+                    ),
+                    None => println!(
+                        "{} {} is the newest.",
+                        checked.manifest.name, checked.record.current
+                    ),
+                }
+                return Ok(());
+            };
+            let mut approval = None;
+            if available.asks_more {
+                println!("Version {} asks for:", available.version);
+                for line in asks(&available.approval) {
+                    println!("  {line}");
+                }
+                if !yes && !agreed("Update to it?") {
+                    return Err("nothing was updated".to_owned());
+                }
+                approval = Some(available.approval);
+            }
+            let updated = store
+                .update(&id, approval.as_ref())
+                .await
+                .map_err(|e| e.to_string())?;
+            println!(
+                "{} is at {} now.",
+                updated.manifest.name, updated.record.current
+            );
+            Ok(())
+        }
+        Command::Back { id } => {
+            let back = store()?.back(&id).await.map_err(|e| e.to_string())?;
+            println!("{} is back at {}.", back.manifest.name, back.record.current);
+            Ok(())
+        }
+        Command::Remove { id } => {
+            store()?.remove(&id).await.map_err(|e| e.to_string())?;
+            println!("Removed {id}.");
+            Ok(())
         }
     }
 }
