@@ -590,6 +590,20 @@ impl Render for MediaView {
                     ))
             });
 
+        // A document is read in the viewer itself: a second copy of its text beside it says
+        // nothing.
+        let side = (!matches!(self.body, Body::Document(_))).then(|| {
+            div()
+                .w(theme::RIGHT_W)
+                .flex_none()
+                .h_full()
+                .overflow_hidden()
+                .border_l_1()
+                .border_color(palette.border)
+                .bg(palette.bg)
+                .child(self.panel.clone())
+        });
+
         div()
             .size_full()
             .flex()
@@ -610,17 +624,7 @@ impl Render for MediaView {
                             .flex_col()
                             .child(viewer),
                     )
-                    .child(
-                        div()
-                            .w(theme::RIGHT_W)
-                            .flex_none()
-                            .h_full()
-                            .overflow_hidden()
-                            .border_l_1()
-                            .border_color(palette.border)
-                            .bg(palette.bg)
-                            .child(self.panel.clone()),
-                    ),
+                    .children(side),
             )
     }
 }

@@ -63,6 +63,7 @@ icon_assets!(
         PenLine,
         Play,
         Plus,
+        Puzzle,
         Quote,
         RefreshCw,
         RotateCcw,

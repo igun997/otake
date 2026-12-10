@@ -206,3 +206,18 @@ Rooms+ — decided from `web/proto/revamp` (branch `proto-revamp`), mixed from C
   bars, a table, sources. A view can be pinned to home.
 - The agent changes a workspace only through a plan: every change is a line a person can
   untick, nothing happens before Apply, and what is removed goes to the trash.
+
+## Plugins
+
+- A plugin brings no styling. Its views are data, drawn with the parts the agent's answers use
+  (text, figures, bars, a table, sources), the fields of the settings and the app's buttons,
+  so a plugin's page looks like a page of Otake in both apps and under both themes.
+- A view has one of five places: a block in the plugin's part of Settings, Plugins; a card on
+  home; a line in the status area of the sidebar (its first text, cut to one line); an entry in
+  a file's menu that opens a dialog; a page with a row in the sidebar under Tags, with the
+  puzzle icon. A phone lists the pages and the status lines on You.
+- What a plugin asks for is shown before it is installed, in a prompt over the settings: how
+  it runs, the hosts it reaches, whether it gets folders, what its sign-in gives. The button
+  says Install or Update, never OK.
+- A Word or PowerPoint file, and a file a plugin read, opens in the reading view of a note at
+  the note's width, with no panel beside it.

@@ -914,11 +914,13 @@ pub async fn command(config: &std::path::Path, command: Command) -> Result<(), S
             let text = std::fs::read_to_string(dir.join("plugin.toml"))
                 .map_err(|e| format!("{}: {e}", dir.join("plugin.toml").display()))?;
             let manifest = Manifest::parse(&text).map_err(|e| e.to_string())?;
+            // No Otake before 0.8.0 runs plugins, whatever a manifest says.
+            let first = semver::Version::new(0, 8, 0);
             let lowest = versions
                 .iter()
                 .filter_map(|given| {
                     let version: semver::Version = given.trim_start_matches('v').parse().ok()?;
-                    manifest.fits(&version).then_some(version)
+                    (version >= first && manifest.fits(&version)).then_some(version)
                 })
                 .min()
                 .ok_or_else(|| {
