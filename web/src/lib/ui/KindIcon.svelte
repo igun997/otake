@@ -7,7 +7,7 @@
 
 {#if kind === 'folder'}
   <Folder {size} aria-hidden="true" />
-{:else if kind === 'note' || kind === 'pdf'}
+{:else if kind === 'note' || kind === 'pdf' || kind === 'document'}
   <FileText {size} aria-hidden="true" />
 {:else if kind === 'image'}
   <Image {size} aria-hidden="true" />

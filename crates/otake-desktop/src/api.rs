@@ -247,6 +247,7 @@ pub enum Kind {
     Note,
     Image,
     Pdf,
+    Document,
     Audio,
     Video,
     Other,

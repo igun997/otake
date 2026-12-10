@@ -389,10 +389,10 @@ impl Render for AiPanel {
 
 impl AiPanel {
     fn body(&self, palette: &Palette, cx: &mut Context<Self>) -> Div {
-        let is_pdf = self
+        let is_text = self
             .meta
             .as_ref()
-            .is_some_and(|meta| meta.kind == Kind::Pdf);
+            .is_some_and(|meta| matches!(meta.kind, Kind::Pdf | Kind::Document));
         let mut body = div().flex().flex_col().gap(px(16.)).p(px(16.));
         let Some(meta) = &self.meta else {
             return body.child(spinning("Loading…", palette));
@@ -434,7 +434,7 @@ impl AiPanel {
                 body = body.child(hint(&made, palette));
             }
         }
-        if !is_pdf {
+        if !is_text {
             body = body.child(self.process_button(meta.kind, status, cx));
         }
         body

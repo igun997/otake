@@ -78,8 +78,8 @@ impl Render for MediaForm {
         let pdf_on = self.draft.read(cx).value().flag("media.pdf_text");
         let draft = self.draft.clone();
         stack.child(setting(
-            "Extract text from PDFs",
-            "The text of PDF files is indexed, so search finds words inside them.",
+            "Extract text from documents",
+            "The text of PDF, Word and PowerPoint files is indexed, so search finds words inside them.",
             Switch::new("media-pdf", pdf_on)
                 .disabled(!editable)
                 .on_change(move |on, _, cx| {

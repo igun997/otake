@@ -250,7 +250,7 @@ type Settings = {
     image: MediaMode;                  // reference: indexed by name and by the notes that embed it
     audio: MediaMode;                  // advanced: transcribed (see stt) and, with a model, summarised
     video: MediaMode;                  // advanced: key frames to the model, audio track transcribed
-    pdf_text: boolean;                 // extract and index the text of PDFs
+    pdf_text: boolean;                 // extract and index the text of PDFs, Word and PowerPoint files
   };
   stt: {                               // speech to text for audio and for the audio track of video
     mode: "local" | "remote" | "chat"; // local: whisper.cpp on this machine; remote: an
@@ -333,12 +333,12 @@ type Status = {
 | `GET /api/w/{id}/status` | | `Status` |
 | `POST /api/w/{id}/reindex` | `{"full": bool}` | 202; `full` forgets what was sent and sends everything again |
 
-A media job (and a PDF being read) lists its stages in `media.stages`, and `media.stage` is the one running. Only the stages that will run are listed. Names by kind:
+A media job (and a PDF, Word or PowerPoint file being read) lists its stages in `media.stages`, and `media.stage` is the one running. Only the stages that will run are listed. Names by kind:
 
 - video: "Watching the video", "Listening", "Telling the speakers apart", "Checking the spelling", "Writing the summary"
 - audio: "Cleaning the audio", "Listening", "Telling the speakers apart", "Checking the spelling", "Writing the summary"
 - image: "Describing the picture"
-- pdf: "Reading the text"
+- pdf, document: "Reading the text"
 
 "Telling the speakers apart" is listed only with speakers on, "Checking the spelling" and "Writing the summary" only with a chat model, "Watching the video" only when the model looks at the video. A job with no stages sends `stages: []` and `stage: null`.
 
@@ -349,7 +349,7 @@ A media job (and a PDF being read) lists its stages in `media.stages`, and `medi
 Folders and their pages: see [Folders](#folders).
 
 ```ts
-type Kind = "folder" | "note" | "image" | "pdf" | "audio" | "video" | "other";
+type Kind = "folder" | "note" | "image" | "pdf" | "document" | "audio" | "video" | "other";
 type Entry = { path: string; name: string; kind: Kind; size: number; mtime: number; tables?: number };
 // tables: notes only, when the note holds at least one table
 type Sheet = {
@@ -372,7 +372,7 @@ type Link = {
 };
 type Backlink = { path: string; title: string; line: number; context: string /* the line, as text */; embed: boolean };
 type MediaState = {
-  mode: "reference" | "advanced" | "text";   // text: PDF text extraction
+  mode: "reference" | "advanced" | "text";   // text: PDF, Word and PowerPoint text extraction
   status: "reference" | "queued" | "processing" | "done" | "failed";
   text: string | null;       // generated description / transcript / extracted text (Markdown)
   error: string | null;
@@ -408,7 +408,7 @@ type FileMeta = {
   headings: { level: number; text: string; line: number }[];
   links: Link[];                                    // outgoing, notes only
   backlinks: Backlink[];
-  media: MediaState | null;                         // image, pdf, audio, video only
+  media: MediaState | null;                         // image, pdf, document, audio, video only
   minutes: MinutesState | null;                     // audio and video only
 };
 ```

@@ -49,7 +49,7 @@ pub fn build(
                 Kind::Note => cx
                     .new(|cx| note::NoteView::new(path, workspace, window, cx))
                     .into(),
-                Kind::Image | Kind::Audio | Kind::Video | Kind::Pdf => cx
+                Kind::Image | Kind::Audio | Kind::Video | Kind::Pdf | Kind::Document => cx
                     .new(|cx| media::MediaView::new(path, *kind, workspace, window, cx))
                     .into(),
                 Kind::Folder | Kind::Other => cx

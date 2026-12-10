@@ -1,5 +1,5 @@
-//! Turning non-text files into indexable text: PDF text extraction, and
-//! descriptions or transcripts of images, audio and video from a multimodal
+//! Turning non-text files into indexable text: PDF, Word and PowerPoint text
+//! extraction, and descriptions or transcripts of images, audio and video from a multimodal
 //! model. Results are cached by content hash, so a file is processed once
 //! however often it is moved or renamed.
 
@@ -18,10 +18,11 @@ use crate::llm::{LlmClient, Part};
 use crate::settings::{LlmSettings, SttMode, SttSettings, VideoStrategy};
 use crate::spelling::Suggestion;
 use crate::terms::{self, Term};
-use crate::{paths, spelling, whisper, Error, Result};
+use crate::{office, paths, spelling, whisper, Error, Result};
 
 const MAX_TEXT_CHARS: usize = 1_500_000;
-const PDF_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long a PDF or Office file may take to yield its text.
+const EXTRACT_TIMEOUT: Duration = Duration::from_secs(180);
 const FFMPEG_TIMEOUT: Duration = Duration::from_secs(900);
 /// Bitrate of audio converted for the model (mono, 16 kHz).
 const AUDIO_KBPS: u64 = 48;
@@ -45,7 +46,7 @@ pub struct Derived {
     pub text: Option<String>,
     pub error: Option<String>,
     pub model: Option<String>,
-    /// [`crate::settings::Settings::media_signature`] at processing time (`""` for PDF text).
+    /// [`crate::settings::Settings::media_signature`] at processing time (`""` for extracted text).
     pub config: String,
     pub processed_at: i64,
     /// The voices told apart in a recording, first to speak first.
@@ -141,7 +142,7 @@ pub async fn pdf_text(path: &Path) -> Result<String> {
         pdf_extract::extract_text_from_mem(&bytes)
             .map_err(|e| Error::invalid(format!("PDF text extraction failed: {e}")))
     });
-    let text = match tokio::time::timeout(PDF_TIMEOUT, task).await {
+    let text = match tokio::time::timeout(EXTRACT_TIMEOUT, task).await {
         Err(_) => return Err(Error::invalid("PDF text extraction timed out")),
         // The extractor panics on some malformed files; the task boundary contains it.
         Ok(Err(_)) => {
@@ -156,6 +157,42 @@ pub async fn pdf_text(path: &Path) -> Result<String> {
         return Err(Error::invalid(
             "the PDF has no text layer (scanned document?)",
         ));
+    }
+    Ok(text)
+}
+
+/// The text of a Word or PowerPoint file, as Markdown. A file with no text is an error.
+pub async fn document_text(path: &Path) -> Result<String> {
+    let path = path.to_path_buf();
+    let task = tokio::task::spawn_blocking(move || -> Result<String> {
+        // The file is read through the ZIP index: only its text parts are read.
+        let file = std::io::BufReader::new(std::fs::File::open(&path)?);
+        let slides = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pptx"));
+        if slides {
+            office::pptx(file, office::LIMITS)
+        } else {
+            office::docx(file, office::LIMITS)
+        }
+    });
+    let text = match tokio::time::timeout(EXTRACT_TIMEOUT, task).await {
+        Err(_) => {
+            return Err(Error::invalid(
+                "Word or PowerPoint text extraction timed out",
+            ))
+        }
+        // The reader panics on some malformed files; the task boundary contains it.
+        Ok(Err(_)) => {
+            return Err(Error::invalid(
+                "text extraction failed: the file could not be parsed",
+            ))
+        }
+        Ok(Ok(result)) => result?,
+    };
+    let text = cap_text(text.trim().to_string());
+    if text.is_empty() {
+        return Err(Error::invalid("the document has no text"));
     }
     Ok(text)
 }
@@ -290,7 +327,7 @@ pub enum Stage {
     Summary,
     /// The model describes a picture.
     Describing,
-    /// The text of a PDF is read.
+    /// The text of a PDF, Word or PowerPoint file is read.
     Reading,
 }
 
@@ -326,7 +363,7 @@ pub(crate) async fn planned_stages(
     let mut stages = Vec::new();
     match kind {
         Kind::Image => stages.push(Stage::Describing),
-        Kind::Pdf => stages.push(Stage::Reading),
+        Kind::Pdf | Kind::Document => stages.push(Stage::Reading),
         Kind::Audio if !speech => stages.push(Stage::Listening),
         Kind::Audio => {
             stages.extend([Stage::Cleaning, Stage::Listening]);
@@ -1430,6 +1467,10 @@ mod tests {
         );
         assert_eq!(
             planned_stages(Kind::Pdf, nowhere, &chat, &local).await,
+            [Stage::Reading]
+        );
+        assert_eq!(
+            planned_stages(Kind::Document, nowhere, &no_chat, &local).await,
             [Stage::Reading]
         );
         // A video without audio that the model does not look at runs nothing.

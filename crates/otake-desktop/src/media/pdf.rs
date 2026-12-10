@@ -238,20 +238,8 @@ impl PdfPages {
         let api = workspace.api().clone();
         let id = workspace.id().to_owned();
         let path = self.path.clone();
-        let name = crate::paths::basename(&self.path).to_owned();
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            // The copy is written as it arrives, so a large file is not held in memory.
-            let note = match external::viewer_copy(&name) {
-                Ok(copy) => match api.save_raw(&id, &path, copy.clone()).await {
-                    Ok(_) => cx
-                        .background_spawn(async move { external::open_in_system_viewer(&copy) })
-                        .await
-                        .err()
-                        .map(|e| format!("The system viewer could not be started: {e}")),
-                    Err(e) => Some(e.message),
-                },
-                Err(e) => Some(format!("The file could not be copied: {e}")),
-            };
+            let note = external::open_copy(&api, &id, &path, cx).await;
             this.update(cx, |this, cx| {
                 this.note = note;
                 cx.notify();

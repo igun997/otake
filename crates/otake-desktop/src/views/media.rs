@@ -14,19 +14,25 @@ use gpui_kit::{
     MouseUpEvent, ObjectFit, Pixels, Stateful, Subscription, WeakEntity, Window,
 };
 
-use crate::api::Kind;
+use crate::api::{ApiError, FileMeta, Kind, MediaState};
 use crate::assets::IconName;
+use crate::dialogs::tags;
 use crate::media::download;
+use crate::media::external;
 use crate::media::format::{format_bytes, format_clock};
 use crate::media::pdf::PdfPages;
 use crate::media::player::{Load, Player};
 use crate::media::source::Source;
 use crate::panels::ai::AiPanel;
+use crate::panels::model::reference_hint;
 use crate::paths;
 use crate::shell::header::Header;
 use crate::theme::{self, ActivePalette as _, Palette};
-use crate::ui;
+use crate::ui::{self, Tone};
 use crate::workspace::{Changed, Workspace};
+
+use super::note::open_link;
+use super::reader::{Reader, ReaderEvent};
 
 /// How far the arrow keys move a recording, in seconds.
 const SEEK_STEP: f64 = 5.0;
@@ -59,6 +65,27 @@ enum Body {
     },
     Failed(String),
     Pdf(Entity<PdfPages>),
+    /// A Word or PowerPoint file: its extracted text, read as a note is read.
+    Document(Document),
+}
+
+/// A Word or PowerPoint file as the reading view has it.
+struct Document {
+    reader: Entity<Reader>,
+    /// Keeps the links and tags of the text working.
+    _following: Subscription,
+    /// Counts the loads asked for, so that only the last answer is shown.
+    loads: u64,
+    /// What the view says in place of the text, while there is none.
+    note: Option<DocumentNote>,
+    /// What went wrong when the file was opened in the system's viewer.
+    problem: Option<String>,
+}
+
+/// What the reading view says in place of the text.
+enum DocumentNote {
+    Plain(String),
+    Failed(String),
 }
 
 /// What a mouse drag on a bar is changing.
@@ -79,24 +106,27 @@ impl MediaView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> MediaView {
-        let changes =
-            cx.subscribe(
-                &workspace,
-                |this: &mut Self, _, change: &Changed, cx| match change {
-                    Changed::File { path, .. }
-                        if *path == this.path && this.kind == Kind::Image =>
-                    {
-                        this.fetch_image(cx)
-                    }
-                    Changed::Tabs => this.follow_tab(cx),
-                    Changed::Moved { from, to } if paths::is_within(&this.path, from) => {
-                        this.path = paths::remap(&this.path, from, to);
-                        this.reopen(cx);
-                    }
-                    _ => {}
-                },
-            );
-        let (body, panel) = Self::open(&path, kind, &workspace, cx);
+        let changes = cx.subscribe_in(
+            &workspace,
+            window,
+            |this: &mut Self, _, change: &Changed, window, cx| match change {
+                Changed::File { path, .. } if *path == this.path && this.kind == Kind::Image => {
+                    this.fetch_image(cx)
+                }
+                Changed::Meta { path } | Changed::File { path, .. }
+                    if *path == this.path && this.kind == Kind::Document =>
+                {
+                    this.fetch_document(cx)
+                }
+                Changed::Tabs => this.follow_tab(cx),
+                Changed::Moved { from, to } if paths::is_within(&this.path, from) => {
+                    this.path = paths::remap(&this.path, from, to);
+                    this.reopen(window, cx);
+                }
+                _ => {}
+            },
+        );
+        let (body, panel) = Self::open(&path, kind, &workspace, window, cx);
         let mut view = MediaView {
             workspace,
             path,
@@ -116,6 +146,8 @@ impl MediaView {
         window.focus(&view.focus, cx);
         if matches!(view.body, Body::Loading) {
             view.fetch_image(cx);
+        } else if matches!(view.body, Body::Document(_)) {
+            view.fetch_document(cx);
         }
         view
     }
@@ -125,6 +157,7 @@ impl MediaView {
         path: &str,
         kind: Kind,
         workspace: &Entity<Workspace>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Body, Entity<AiPanel>) {
         let body = match kind {
@@ -141,6 +174,7 @@ impl MediaView {
             },
             Kind::Image => Body::Loading,
             Kind::Pdf => Body::Pdf(PdfPages::open(workspace.clone(), path.to_owned(), cx)),
+            Kind::Document => Body::Document(Self::document(path, workspace, window, cx)),
             Kind::Folder | Kind::Note | Kind::Other => {
                 Body::Failed("This file cannot be shown here.".into())
             }
@@ -154,14 +188,213 @@ impl MediaView {
     }
 
     /// The file moved: show it from its new place.
-    fn reopen(&mut self, cx: &mut Context<Self>) {
-        let (body, panel) = Self::open(&self.path, self.kind, &self.workspace, cx);
+    fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (body, panel) = Self::open(&self.path, self.kind, &self.workspace, window, cx);
         self.body = body;
         self.panel = panel;
-        if matches!(self.body, Body::Loading) {
-            self.fetch_image(cx);
+        match self.body {
+            Body::Loading => self.fetch_image(cx),
+            Body::Document(_) => self.fetch_document(cx),
+            _ => {}
         }
         cx.notify();
+    }
+
+    /// A Word or PowerPoint file: the reader of its extracted text, with a note until the text comes.
+    fn document(
+        path: &str,
+        workspace: &Entity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Document {
+        let reader = cx.new(|cx| Reader::new(workspace.clone(), path.to_owned(), window, cx));
+        let following = cx.subscribe_in(
+            &reader,
+            window,
+            |this: &mut Self, _, event: &ReaderEvent, window, cx| {
+                this.document_event(event, window, cx)
+            },
+        );
+        Document {
+            reader,
+            _following: following,
+            loads: 0,
+            note: Some(DocumentNote::Plain("Loading…".into())),
+            problem: None,
+        }
+    }
+
+    /// Asks the server for the text of the document. Only the last load asked for is shown.
+    fn fetch_document(&mut self, cx: &mut Context<Self>) {
+        let Body::Document(document) = &mut self.body else {
+            return;
+        };
+        document.loads += 1;
+        let seq = document.loads;
+        let (api, id) = {
+            let workspace = self.workspace.read(cx);
+            (workspace.api().clone(), workspace.id().to_owned())
+        };
+        let call = api.meta(&id, &self.path);
+        let path = self.path.clone();
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let answer = call.await;
+            this.update(cx, |view, cx| {
+                if view.path == path {
+                    view.show_document(seq, answer, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Shows the answer to a document load, unless a later load was asked for.
+    fn show_document(
+        &mut self,
+        seq: u64,
+        answer: Result<FileMeta, ApiError>,
+        cx: &mut Context<Self>,
+    ) {
+        let path = self.path.clone();
+        let Body::Document(document) = &mut self.body else {
+            return;
+        };
+        if document.loads != seq {
+            return;
+        }
+        match answer {
+            Ok(FileMeta {
+                media: Some(media), ..
+            }) => match media.text.as_deref() {
+                Some(text) => {
+                    document.note = None;
+                    document
+                        .reader
+                        .update(cx, |reader, cx| reader.set_source(&path, text, cx));
+                }
+                None => document.note = Some(document_note(&media)),
+            },
+            Ok(_) => {}
+            // The file is gone: its tab says so.
+            Err(err) if err.status == 404 => {}
+            Err(err) => document.note = Some(DocumentNote::Failed(err.message)),
+        }
+        cx.notify();
+    }
+
+    /// A link or a tag in the text is followed as it is in a note. The text stays read only.
+    fn document_event(&mut self, event: &ReaderEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            ReaderEvent::Open(path) => {
+                let path = path.clone();
+                self.workspace
+                    .update(cx, |workspace, cx| workspace.open_path(&path, cx));
+            }
+            ReaderEvent::Link(target) => open_link(&self.workspace, target, &self.path, cx),
+            ReaderEvent::Tag(tag) => tags::open_with(&self.workspace, tag, window, cx),
+            ReaderEvent::Create(_) | ReaderEvent::ToggleTask { .. } => {}
+        }
+    }
+
+    /// Copies the document to the system's viewer, which opens it in the program it belongs to.
+    fn open_externally(&mut self, cx: &mut Context<Self>) {
+        let (api, id) = {
+            let workspace = self.workspace.read(cx);
+            (workspace.api().clone(), workspace.id().to_owned())
+        };
+        let path = self.path.clone();
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let problem = external::open_copy(&api, &id, &path, cx).await;
+            this.update(cx, |view, cx| {
+                if let Body::Document(document) = &mut view.body {
+                    document.problem = problem;
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The reading view: the file's own actions above the text, which scrolls.
+    fn render_document(&self, document: &Document, cx: &mut Context<Self>) -> Div {
+        let palette = cx.palette().clone();
+        let actions = div()
+            .flex_none()
+            .h(px(40.))
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(palette.border)
+            .child(
+                div()
+                    .id("document-open-external")
+                    .h(px(28.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .rounded(theme::RADIUS)
+                    .text_color(palette.text_muted)
+                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .hover({
+                        let hover = palette.bg_hover;
+                        move |style| style.bg(hover)
+                    })
+                    .child(ui::icon(IconName::ExternalLink, px(14.), palette.icon))
+                    .child(div().ml(px(6.)).child("Open in the system viewer"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_externally(cx))),
+            )
+            .child(
+                ui::icon_button(
+                    "document-download",
+                    IconName::Download,
+                    "Download",
+                    px(28.),
+                    cx,
+                )
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.download(window, cx)),
+                ),
+            );
+        let text = match &document.note {
+            Some(DocumentNote::Plain(text)) => div()
+                .text_color(palette.text_muted)
+                .child(text.clone())
+                .into_any_element(),
+            Some(DocumentNote::Failed(text)) => ui::notice(text.clone(), Tone::Danger, None, cx)
+                .w_full()
+                .into_any_element(),
+            None => document.reader.clone().into_any_element(),
+        };
+        let problem = document
+            .problem
+            .clone()
+            .map(|text| ui::notice(text, Tone::Danger, None, cx).w_full());
+        let page = div()
+            .mx_auto()
+            .w_full()
+            .max_w(theme::PAGE_W + theme::PAGE_PAD * 2.)
+            .px(theme::PAGE_PAD)
+            .pt(px(48.))
+            .pb(px(96.))
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .text_size(theme::TEXT_PAGE)
+            .line_height(relative(1.5))
+            .children(problem)
+            .child(text);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(actions)
+            .child(div().flex_1().min_h_0().child(page).overflow_y_scrollbar())
     }
 
     fn fetch_image(&mut self, cx: &mut Context<Self>) {
@@ -330,6 +563,7 @@ impl Render for MediaView {
             Body::Image(image) => self.render_image(image.clone(), cx).into_any_element(),
             Body::Player { player, .. } => self.render_player(player, cx).into_any_element(),
             Body::Pdf(pages) => pages.clone().into_any_element(),
+            Body::Document(document) => self.render_document(document, cx).into_any_element(),
         };
 
         // The job on this file, when it is being processed: one bar and its stages.
@@ -707,7 +941,24 @@ fn kind_label(kind: Kind) -> &'static str {
         Kind::Pdf => "PDF",
         Kind::Folder => "Folder",
         Kind::Note => "Note",
+        Kind::Document => "Document",
         Kind::Other => "File",
+    }
+}
+
+/// What the reading view says for a document with no text yet, or with none to read.
+fn document_note(media: &MediaState) -> DocumentNote {
+    match media.status.as_str() {
+        "reference" => DocumentNote::Plain(reference_hint(Kind::Document).to_owned()),
+        "queued" => DocumentNote::Plain("Waiting for its turn.".to_owned()),
+        "processing" => DocumentNote::Plain("Reading the text…".to_owned()),
+        "failed" => DocumentNote::Failed(
+            media
+                .error
+                .clone()
+                .unwrap_or_else(|| "The text could not be read.".to_owned()),
+        ),
+        _ => DocumentNote::Plain("The file has no text.".to_owned()),
     }
 }
 

@@ -8,6 +8,7 @@ pub enum Kind {
     Note,
     Image,
     Pdf,
+    Document,
     Audio,
     Video,
     Other,
@@ -20,6 +21,7 @@ impl Kind {
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "avif" | "heic" | "heif"
             | "tif" | "tiff" | "ico" => Kind::Image,
             "pdf" => Kind::Pdf,
+            "docx" | "pptx" => Kind::Document,
             "mp3" | "wav" | "m4a" | "ogg" | "oga" | "flac" | "aac" | "opus" | "wma" | "weba" => {
                 Kind::Audio
             }
@@ -28,6 +30,11 @@ impl Kind {
             }
             _ => Kind::Other,
         }
+    }
+
+    /// A PDF, Word or PowerPoint file: a file whose text is read out of it.
+    pub fn extracts_text(self) -> bool {
+        matches!(self, Kind::Pdf | Kind::Document)
     }
 
     /// Image, audio or video: the kinds a multimodal model can describe.
@@ -41,6 +48,7 @@ impl Kind {
             Kind::Note => "Note",
             Kind::Image => "Image",
             Kind::Pdf => "PDF",
+            Kind::Document => "Document",
             Kind::Audio => "Audio",
             Kind::Video => "Video",
             Kind::Other => "File",

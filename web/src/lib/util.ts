@@ -83,6 +83,8 @@ export function kindLabel(kind: Kind): string {
       return 'Image';
     case 'pdf':
       return 'PDF';
+    case 'document':
+      return 'Document';
     case 'audio':
       return 'Audio';
     case 'video':
@@ -93,7 +95,7 @@ export function kindLabel(kind: Kind): string {
 }
 
 export function isMedia(kind: Kind): boolean {
-  return kind === 'image' || kind === 'pdf' || kind === 'audio' || kind === 'video';
+  return kind === 'image' || kind === 'pdf' || kind === 'document' || kind === 'audio' || kind === 'video';
 }
 
 /** Fuzzy subsequence match. Returns a score (higher is better) or -1 for no match. */
