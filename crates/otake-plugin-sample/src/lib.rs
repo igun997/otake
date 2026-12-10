@@ -1,8 +1,9 @@
 //! A plugin that does nothing useful. The host's tests build it for WebAssembly and run it,
 //! so that the SDK and the host are tested against each other and not each against itself.
 
+use otake_plugin_sdk::connector::{self, Connector, Entry, Link, RemoteFolder, Stored, Upload};
 use otake_plugin_sdk::host::{self, files, http, state};
-use otake_plugin_sdk::{export, json, Describe, Error, Plugin, Result, Tool, Value};
+use otake_plugin_sdk::{export, json, serde_json, Describe, Error, Plugin, Result, Tool, Value};
 
 // Built for the test machine itself, nothing constructs it: only the module does.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -26,6 +27,9 @@ impl Plugin for Sample {
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         self.calls += 1;
+        if let Some(answer) = connector::dispatch(self, method, &params) {
+            return answer;
+        }
         match method {
             "echo" => Ok(params),
             "count" => Ok(json!(self.calls)),
@@ -71,6 +75,60 @@ impl Plugin for Sample {
             other => Err(Error::not_found(format!(
                 "the sample has no method `{other}`"
             ))),
+        }
+    }
+}
+
+/// A connector to a small store over HTTP that the tests run: the id of the linked folder is
+/// the store's address.
+impl Connector for Sample {
+    fn browse(&mut self, parent: Option<&str>) -> Result<Vec<RemoteFolder>> {
+        Ok(match parent {
+            None => vec![RemoteFolder {
+                id: "root".to_owned(),
+                name: "Bucket".to_owned(),
+            }],
+            Some(_) => Vec::new(),
+        })
+    }
+
+    fn list(&mut self, link: &Link) -> Result<Vec<Entry>> {
+        let answer = http::Request::get(format!("{}/list", link.remote.id)).send()?;
+        let mut listed: Value = answer.json()?;
+        serde_json::from_value(listed["entries"].take())
+            .map_err(|e| Error::unavailable(format!("the store lists something else: {e}")))
+    }
+
+    fn fetch(&mut self, link: &Link, entry: &Entry, to: &str) -> Result<()> {
+        let address = format!("{}/file?path={}", link.remote.id, http::encode(&entry.path));
+        let fetched = http::Request::get(address).download(to)?;
+        match fetched.status {
+            200 => Ok(()),
+            404 => Err(Error::not_found("the store has no such file any more")),
+            other => Err(Error::unavailable(format!("the store answered {other}"))),
+        }
+    }
+
+    fn store(&mut self, link: &Link, upload: &Upload) -> Result<Stored> {
+        let address = format!(
+            "{}/file?path={}&base={}",
+            link.remote.id,
+            http::encode(&upload.path),
+            http::encode(upload.base.as_deref().unwrap_or_default()),
+        );
+        let sent = http::Request::new("PUT", address).upload(&upload.from)?;
+        match sent.status {
+            200 => sent.json(),
+            409 => Err(Error::conflict("the store holds another version by now")),
+            other => Err(Error::unavailable(format!("the store answered {other}"))),
+        }
+    }
+
+    fn remove(&mut self, link: &Link, entry: &Entry) -> Result<()> {
+        let address = format!("{}/file?path={}", link.remote.id, http::encode(&entry.path));
+        match http::Request::new("DELETE", address).send()?.status {
+            200 | 204 | 404 => Ok(()),
+            other => Err(Error::unavailable(format!("the store answered {other}"))),
         }
     }
 }

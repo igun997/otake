@@ -32,6 +32,8 @@ pub struct WorkspaceHost {
     client: Option<Client>,
     /// One refresh of the access token at a time.
     refreshing: tokio::sync::Mutex<()>,
+    /// Files handed to the plugin for one transfer each, by the name it knows them by.
+    lent: std::sync::Mutex<std::collections::HashMap<String, PathBuf>>,
 }
 
 impl WorkspaceHost {
@@ -56,13 +58,23 @@ impl WorkspaceHost {
                 kind: ActorKind::Token,
             },
             session,
-            folders: local.folders,
+            // A linked folder is in the plugin's hands like one that was handed to it.
+            folders: local
+                .folders
+                .into_iter()
+                .chain(local.links.into_iter().map(|link| link.folder))
+                .collect(),
             settings,
             secrets,
             state: tokio::sync::Mutex::new(None),
             client,
             refreshing: tokio::sync::Mutex::new(()),
+            lent: std::sync::Mutex::default(),
         }
+    }
+
+    pub fn actor(&self) -> Actor {
+        self.actor.clone()
     }
 
     fn info(&self, path: &str, meta: &std::fs::Metadata) -> FileInfo {
@@ -226,5 +238,35 @@ impl Host for WorkspaceHost {
         acting(self.actor.clone(), self.session.sync_replace(path, staged))
             .await
             .map(drop)
+    }
+
+    fn transfer(&self, handle: &str) -> Option<PathBuf> {
+        crate::storage::lock(&self.lent).get(handle).cloned()
+    }
+}
+
+/// A file handed to a plugin for one transfer. The plugin knows it as [`Lent::name`] until
+/// this is dropped.
+pub struct Lent {
+    host: Arc<WorkspaceHost>,
+    handle: String,
+}
+
+impl Lent {
+    pub fn new(host: Arc<WorkspaceHost>, file: PathBuf) -> Lent {
+        let handle = uuid::Uuid::new_v4().simple().to_string();
+        crate::storage::lock(&host.lent).insert(handle.clone(), file);
+        Lent { host, handle }
+    }
+
+    /// What the plugin names as the `to` of a download or the `from` of an upload.
+    pub fn name(&self) -> String {
+        format!("@{}", self.handle)
+    }
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        crate::storage::lock(&self.host.lent).remove(&self.handle);
     }
 }

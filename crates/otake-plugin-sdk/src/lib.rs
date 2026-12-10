@@ -23,6 +23,7 @@
 
 #[doc(hidden)]
 pub mod abi;
+pub mod connector;
 pub mod host;
 pub mod protocol;
 

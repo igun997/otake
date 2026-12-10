@@ -1542,8 +1542,9 @@ async fn activity_get(Ws(session): Ws, Query(query): Query<ActivityQuery>) -> Js
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
-    // Keeps plugins up to date for as long as this state lives.
-    tokio::spawn(crate::plugins::worker(Arc::downgrade(&state)));
+    // Keeps plugins up to date and their linked folders in step, for as long as this state
+    // lives.
+    crate::plugins::start(&state);
     let workspace = Router::new()
         .route("/close", post(workspace_close))
         .route("/settings", get(settings_get).put(settings_put))

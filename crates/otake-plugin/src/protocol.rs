@@ -2,7 +2,9 @@
 //! become Otake's errors and back.
 
 use otake_core::Error;
-pub use otake_plugin_sdk::protocol::{Answer, Call, Describe, Failure, Tool, View};
+pub use otake_plugin_sdk::protocol::{
+    Answer, Call, Describe, Entry, Failure, Link, RemoteFolder, Stored, Tool, Upload, View,
+};
 use serde_json::Value;
 
 /// An error of Otake as a plugin sees it.

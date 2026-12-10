@@ -7,6 +7,7 @@
 //! behind [`host::WorkspaceHost`] as the only thing it can reach.
 
 mod auth;
+mod connector;
 mod host;
 
 use std::collections::{BTreeMap, HashMap};
@@ -49,6 +50,8 @@ pub struct Local {
     pub enabled: bool,
     /// The folders of the workspace handed to the plugin; `""` is all of it.
     pub folders: Vec<String>,
+    /// The folders joined to folders of the plugin's outside store (`connector.rs`).
+    pub links: Vec<connector::Link>,
 }
 
 impl Local {
@@ -77,6 +80,7 @@ impl Local {
 pub struct Live {
     pub manifest: Manifest,
     instance: Instance,
+    host: Arc<host::WorkspaceHost>,
     described: tokio::sync::OnceCell<Describe>,
 }
 
@@ -90,6 +94,17 @@ impl Live {
         self.described
             .get_or_try_init(|| self.instance.describe())
             .await
+    }
+
+    /// Whose doing the plugin's changes are, in the history of the files it touches.
+    pub fn actor(&self) -> otake_core::history::Actor {
+        self.host.actor()
+    }
+
+    /// Hands the plugin one file by a name of its own, for as long as the answer is kept: a
+    /// transfer the sync engine checks itself, outside the folders the plugin was handed.
+    pub fn lend(&self, file: PathBuf) -> host::Lent {
+        host::Lent::new(self.host.clone(), file)
     }
 }
 
@@ -105,6 +120,10 @@ pub struct Plugins {
     signins: auth::Pending,
     /// Tests put a sign-in service of their own in place of a plugin's.
     provider: Mutex<Option<String>>,
+    /// What is installed, as it was when last read, and when that was.
+    catalog: Mutex<Option<(std::time::Instant, Vec<Installed>)>>,
+    /// The sync of each link (`connector.rs`).
+    pub(crate) links: connector::Links,
 }
 
 impl Plugins {
@@ -117,6 +136,8 @@ impl Plugins {
             live: Mutex::default(),
             signins: auth::Pending::default(),
             provider: Mutex::default(),
+            catalog: Mutex::default(),
+            links: connector::Links::default(),
         }
     }
 
@@ -124,6 +145,26 @@ impl Plugins {
     #[cfg(test)]
     pub fn use_source(&self, source: Source) {
         *lock(&self.source) = Some(source);
+    }
+
+    /// What is installed, as of a few seconds ago at most: for what asks often. An
+    /// installation without plugins starts nothing to answer this.
+    pub fn installed(&self) -> Vec<Installed> {
+        const FRESH: Duration = Duration::from_secs(5);
+        if let Some((read, known)) = lock(&self.catalog).as_ref() {
+            if read.elapsed() < FRESH {
+                return known.clone();
+            }
+        }
+        if !self.root.is_dir() {
+            return Vec::new();
+        }
+        let listed = self
+            .store()
+            .and_then(|store| store.list())
+            .unwrap_or_default();
+        *lock(&self.catalog) = Some((std::time::Instant::now(), listed.clone()));
+        listed
     }
 
     /// Reaches every plugin's sign-in service at `base` instead. Only in tests.
@@ -198,14 +239,21 @@ impl Plugins {
         }
         let settings = Plugins::settings_of(state, plugin);
         let client = self.client(state, &manifest);
-        let host = host::WorkspaceHost::new(session.clone(), &manifest, local, settings, client);
+        let host = Arc::new(host::WorkspaceHost::new(
+            session.clone(),
+            &manifest,
+            local,
+            settings,
+            client,
+        ));
         // Tests talk to services on this machine, without TLS.
         #[cfg(not(test))]
-        let calls = HostCalls::new(&manifest, Arc::new(host), Limits::default())?;
+        let calls = HostCalls::new(&manifest, host.clone(), Limits::default())?;
         #[cfg(test)]
-        let calls = HostCalls::for_tests(&manifest, Arc::new(host), Limits::default())?;
+        let calls = HostCalls::for_tests(&manifest, host.clone(), Limits::default())?;
         let live = Arc::new(Live {
             instance: Instance::new(store.runtime(), module, calls),
+            host,
             manifest,
             described: tokio::sync::OnceCell::new(),
         });
@@ -426,6 +474,7 @@ async fn workspace_json(
         "permissions": plugin.manifest.permissions,
         "enabled": local.enabled,
         "folders": local.folders,
+        "links": connector::links_json(state, session, id, &local),
         "tools": [],
         "views": [],
         "problem": null,
@@ -671,6 +720,13 @@ pub fn workspace_routes() -> Router<Arc<AppState>> {
         .route("/plugins", get(workspace_list))
         .route("/plugins/{plugin}", put(workspace_put))
         .route("/plugins/{plugin}/signin", post(signin).delete(signout))
+        .route("/plugins/{plugin}/browse", get(connector::browse))
+        .route("/plugins/{plugin}/links", post(connector::link_create))
+        .route(
+            "/plugins/{plugin}/links/{link}",
+            axum::routing::delete(connector::link_delete),
+        )
+        .route("/plugins/{plugin}/sync", post(connector::sync_now))
 }
 
 /// What needs no token of Otake.
@@ -678,11 +734,21 @@ pub fn public_routes() -> Router<Arc<AppState>> {
     Router::new().route(auth::CALLBACK, get(callback))
 }
 
-// ----- updates by themselves ----------------------------------------------
+// ----- what runs beside the requests ---------------------------------------
+
+/// Starts the workers: updates of plugins, and the sync of linked folders. Tests run their
+/// passes themselves, one at a time.
+pub fn start(state: &Arc<AppState>) {
+    if cfg!(test) {
+        return;
+    }
+    tokio::spawn(worker(Arc::downgrade(state)));
+    tokio::spawn(connector::worker(Arc::downgrade(state)));
+}
 
 /// Runs for as long as the state lives: once a day, looks for a newer release of every
 /// plugin that updates by itself and installs it. One that asks for more waits for a person.
-pub async fn worker(state: Weak<AppState>) {
+async fn worker(state: Weak<AppState>) {
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {

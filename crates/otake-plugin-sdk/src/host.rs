@@ -291,6 +291,19 @@ pub mod http {
         }
     }
 
+    /// `text` as a part of an address: everything but letters, digits and `-._~` escaped.
+    pub fn encode(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for byte in text.bytes() {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+                out.push(byte as char);
+            } else {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        out
+    }
+
     impl Response {
         /// Whether the status is 2xx.
         pub fn ok(&self) -> bool {

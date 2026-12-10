@@ -121,6 +121,68 @@ pub struct Describe {
     pub processors: Vec<String>,
 }
 
+/// A link between a folder of a workspace and a folder of the outside store, as the plugin
+/// sees it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Link {
+    pub id: String,
+    /// What the plugin answered for the chosen folder in `connector.browse`: at least its
+    /// `id`.
+    pub remote: RemoteFolder,
+}
+
+/// A folder of the outside store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteFolder {
+    pub id: String,
+    pub name: String,
+}
+
+/// A file of the outside store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    /// The store's own name for the file: it stays when the file is renamed.
+    pub id: String,
+    /// Relative to the linked folder, `/`-separated.
+    pub path: String,
+    /// Anything that changes whenever the content does: a revision, an ETag, a hash.
+    pub version: String,
+    /// The SHA-256 of the content in hex, when the store knows it: lets Otake see that a
+    /// file changed on both sides to the same content.
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub size: u64,
+    /// Milliseconds since 1970.
+    #[serde(default)]
+    pub modified: i64,
+    /// Fetched and never sent back: an export of something the store keeps in its own form.
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+/// A file to send to the outside store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Upload {
+    /// Relative to the linked folder.
+    pub path: String,
+    /// The file to send, for `http.upload`.
+    pub from: String,
+    pub size: u64,
+    /// The file it replaces in the store, if it replaces one, and the version that file had.
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub base: Option<String>,
+}
+
+/// What the store calls a file after it took it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stored {
+    pub id: String,
+    pub version: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
