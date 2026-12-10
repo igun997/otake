@@ -49,6 +49,8 @@ pub struct Room {
     input: Entity<TextareaState>,
     /// The plan ticks of each run: which items the person keeps.
     ticks: HashMap<String, Vec<bool>>,
+    /// The runs whose folded steps the person opened or closed, and which of the two.
+    folds: HashMap<String, bool>,
     /// What arrived while the person watches: the runs and steps that animate.
     arrivals: Arrivals,
     /// The steps each run had when it was last looked at.
@@ -104,6 +106,7 @@ impl Room {
             workspace,
             input,
             ticks: HashMap::new(),
+            folds: HashMap::new(),
             arrivals: Arrivals::default(),
             seen: HashMap::new(),
             opened: agent_loaded,
@@ -181,6 +184,12 @@ impl Room {
             ticks.resize(index + 1, true);
         }
         ticks[index] = value;
+        cx.notify();
+    }
+
+    /// Opens or folds the steps of a run that has ended.
+    fn fold(&mut self, run: &str, open: bool, cx: &mut Context<Self>) {
+        self.folds.insert(run.to_owned(), open);
         cx.notify();
     }
 
@@ -330,7 +339,7 @@ impl Room {
                     .child(if busy { "Working…" } else { "" }),
             )
             .child(send);
-        div()
+        let card = div()
             .w_full()
             .px(px(16.))
             .pt(px(12.))
@@ -344,8 +353,15 @@ impl Room {
             .flex_col()
             .gap(px(6.))
             .child(field)
-            .child(tools)
-            .into_any_element()
+            .child(tools);
+        parts::busy_ring(
+            "room-ring",
+            div().w_full(),
+            card,
+            px(22.),
+            busy,
+            cx.reduce_motion(),
+        )
     }
 
     /// The suggestions the server offers, as pills in a row that wraps.
@@ -507,8 +523,25 @@ impl Room {
             let ticks = self.ticks.get(&run.id).cloned().unwrap_or_default();
             let mut part = div().flex().flex_col().gap(px(12.));
             part = part.child(parts::ask_bubble(&run.ask, &run.scope, &palette));
-            if !run.steps.is_empty() {
+            if run.state == "running" && !run.steps.is_empty() {
                 part = part.child(parts::steps(run, &self.arrivals, &palette));
+            } else if !run.steps.is_empty() {
+                // A failed run shows what it did before it stopped.
+                let open = self
+                    .folds
+                    .get(&run.id)
+                    .copied()
+                    .unwrap_or(run.state == "failed");
+                let (room, id) = (cx.entity().downgrade(), run.id.clone());
+                part = part.child(parts::steps_fold(
+                    run,
+                    open,
+                    &self.arrivals,
+                    &palette,
+                    move |_, cx| {
+                        room.update(cx, |room, cx| room.fold(&id, !open, cx)).ok();
+                    },
+                ));
             } else if run.state == "running" {
                 part = part.child(
                     div()

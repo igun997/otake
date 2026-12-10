@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, relative, Animation, AnimationExt as _, AnyElement, App, Div, ElementId, Entity,
-    FontWeight, Hsla, SharedString, Window,
+    div, hsla, linear_color_stop, linear_gradient, px, relative, Animation, AnimationExt as _,
+    AnyElement, App, Background, Div, ElementId, Entity, FontWeight, Hsla, Pixels, SharedString,
+    Window,
 };
 
 use crate::agent::Agent;
@@ -638,6 +639,103 @@ pub fn steps(run: &Run, arrivals: &Arrivals, palette: &Palette) -> Div {
         ));
     }
     column
+}
+
+/// The steps of a run that has ended, folded into one line: a check, how many there were, and a
+/// chevron. A click opens the list under it and the chevron turns.
+pub fn steps_fold(
+    run: &Run,
+    open: bool,
+    arrivals: &Arrivals,
+    palette: &Palette,
+    on_toggle: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    let label = match run.steps.len() {
+        1 => "1 step".to_owned(),
+        count => format!("{count} steps"),
+    };
+    let hover = palette.text;
+    let line = div()
+        .id(ElementId::from(SharedString::from(format!(
+            "fold:{}",
+            run.id
+        ))))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(theme::TEXT_SMALL)
+        .text_color(palette.text_muted)
+        .cursor_pointer()
+        .hover(move |style| style.text_color(hover))
+        .on_click(move |_, window, cx| on_toggle(window, cx))
+        .child(
+            div()
+                .size(px(14.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(ui::icon(IconName::Check, px(12.), palette.text_muted)),
+        )
+        .child(SharedString::from(label))
+        .child(ui::icon(
+            if open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            },
+            px(12.),
+            palette.text_muted,
+        ));
+    let column = div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(div().flex().child(line));
+    if open {
+        column.child(steps(run, arrivals, palette))
+    } else {
+        column
+    }
+}
+
+/// How long the ring of colour takes to turn once.
+const RING_TURN: Duration = Duration::from_millis(2600);
+
+/// The ring's paint at `turn` (0 to 1) of its round: two hues a third of the wheel apart, the
+/// gradient's angle and both hues moving with the turn. One round ends where it began.
+fn ring_paint(turn: f32) -> Background {
+    linear_gradient(
+        turn * 360.,
+        linear_color_stop(hsla(turn, 0.85, 0.62, 1.), 0.),
+        linear_color_stop(hsla((turn + 0.33).fract(), 0.85, 0.62, 1.), 1.),
+    )
+}
+
+/// The ring of colour around a composer while the agent works. `frame` is the wrapper the caller
+/// sized; it gets 2 px of padding around `card`, whose corners are `radius`. Without work the
+/// wrapper is clear and the card keeps its own border, so nothing shifts when the ring comes.
+/// With `still` (reduced motion) the colours do not move.
+pub fn busy_ring(
+    id: impl Into<ElementId>,
+    frame: Div,
+    card: impl IntoElement,
+    radius: Pixels,
+    busy: bool,
+    still: bool,
+) -> AnyElement {
+    let frame = frame.p(px(2.)).rounded(radius + px(2.)).child(card);
+    if !busy {
+        return frame.into_any_element();
+    }
+    if still {
+        return frame.bg(ring_paint(0.42)).into_any_element();
+    }
+    frame
+        .with_animation(id, Animation::new(RING_TURN).repeat(), |frame, turn| {
+            frame.bg(ring_paint(turn))
+        })
+        .into_any_element()
 }
 
 /// The round send button at the end of a composer, 36 px. It is the accent with the ink arrow when

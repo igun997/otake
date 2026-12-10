@@ -202,8 +202,45 @@ impl Render for Dock {
         let send = parts::send_button("dock-send", busy, sendable, &palette, move |window, cx| {
             view.update(cx, |this, cx| this.run(window, cx)).ok();
         });
+        // A folder asked about is named in the pill, with the way to let go of it.
+        let scope = self.agent.read(cx).scope.clone();
+        let folder = (!scope.is_empty()).then(|| {
+            let name = scope.rsplit('/').next().unwrap_or(&scope).to_owned();
+            let agent = self.agent.clone();
+            div()
+                .flex_none()
+                .max_w(px(220.))
+                .h(px(32.))
+                .pl(px(10.))
+                .pr(px(4.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .rounded(theme::RADIUS_PILL)
+                .bg(palette.bg_input)
+                .text_size(theme::TEXT_SMALL)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(palette.text_muted)
+                .child(ui::icon(IconName::Folder, px(14.), palette.text_muted))
+                .child(div().min_w_0().truncate().child(SharedString::from(name)))
+                .child(
+                    ui::icon_button(
+                        "dock-scope-drop",
+                        IconName::X,
+                        "Ask about the whole workspace",
+                        px(24.),
+                        cx,
+                    )
+                    .on_click(move |_, _, cx| {
+                        agent.update(cx, |agent, cx| {
+                            agent.scope.clear();
+                            cx.notify();
+                        });
+                    }),
+                )
+        });
         let pill = div()
-            .flex_1()
+            .w_full()
             .min_w_0()
             .flex()
             .items_center()
@@ -216,6 +253,8 @@ impl Render for Dock {
             .border_1()
             .border_color(palette.border)
             .shadow(palette.shadow())
+            .when(folder.is_some(), |pill| pill.pl(px(8.)))
+            .when_some(folder, |pill, folder| pill.child(folder))
             .child(
                 div()
                     .flex_1()
@@ -224,6 +263,14 @@ impl Render for Dock {
                     .child(Input::new(&self.input).appearance(false).disabled(!ready)),
             )
             .child(send);
+        let pill = parts::busy_ring(
+            "dock-ring",
+            div().flex_1().min_w_0(),
+            pill,
+            px(26.),
+            busy,
+            cx.reduce_motion(),
+        );
         let open = ui::icon_button(
             "dock-open",
             IconName::Maximize2,

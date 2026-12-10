@@ -1282,16 +1282,44 @@ fn agent_sections(cx: &App) -> Vec<AnyElement> {
         ],
     );
 
+    let composer = |id: &'static str, busy: bool| {
+        let card = div()
+            .w_full()
+            .px(px(16.))
+            .py(px(10.))
+            .rounded(px(22.))
+            .bg(palette.bg)
+            .border_1()
+            .border_color(palette.border)
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(theme::TEXT_UI)
+                    .text_color(palette.text_faint)
+                    .child("Ask, or tell Otake what to do"),
+            )
+            .child(parts::send_button(id, busy, false, &palette, |_, _| {}));
+        parts::busy_ring(id, div().w_full(), card, px(22.), busy, false)
+    };
     let room = section(
-        "The agent's room",
+        "The agent's conversation",
         cx,
         vec![
+            composer("composer-idle", false),
+            composer("composer-busy", true),
             div()
                 .flex()
                 .flex_col()
                 .gap(px(12.))
                 .child(parts::ask_bubble(&running.ask, &running.scope, &palette))
                 .child(parts::steps(&running, &Arrivals::default(), &palette))
+                .into_any_element(),
+            parts::steps_fold(&view, false, &Arrivals::default(), &palette, |_, _| {})
+                .into_any_element(),
+            parts::steps_fold(&applying, true, &Arrivals::default(), &palette, |_, _| {})
                 .into_any_element(),
             parts::card(&view, &[true], true, &handlers, &Arrivals::default(), cx)
                 .into_any_element(),
