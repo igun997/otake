@@ -15,6 +15,7 @@ import { briefing } from './briefing.svelte';
 import { docs } from './docs.svelte';
 import { followWorkspace, startAppEvents, unfollowWorkspace } from './live.svelte';
 import { meta } from './meta.svelte';
+import { pluginsStore } from './plugins.svelte';
 import { tabs } from './tabs.svelte';
 import { toasts } from './toasts.svelte';
 import { ui } from './ui.svelte';
@@ -251,6 +252,7 @@ class SessionStore {
       // Neither holds the first screen back: the engine may take a moment to answer.
       void workspace.loadStatus().catch((err) => toasts.error(err));
       void workspace.loadRemote().catch((err) => toasts.error(err));
+      void pluginsStore.load().catch((err) => toasts.error(err));
       await this.#showScreen(id, settings);
     } catch (err) {
       this.error = errorMessage(err);
@@ -282,6 +284,7 @@ class SessionStore {
     briefing.reset();
     ui.pendingRename = null;
     workspace.reset();
+    pluginsStore.reset();
     unfollowWorkspace();
     setCurrentWorkspace(null);
     this.workspaceId = null;

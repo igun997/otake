@@ -19,18 +19,18 @@
   import { viewport } from '../stores/viewport.svelte';
   import { workspace } from '../stores/workspace.svelte';
   import Drawer from '../ui/Drawer.svelte';
-  import { isMedia } from '../util';
   import FilesScreen from './FilesScreen.svelte';
   import FolderView from './FolderView.svelte';
   import GraphView from './GraphView.svelte';
   import HomeView from './HomeView.svelte';
   import MediaView from './MediaView.svelte';
   import NoteView from './NoteView.svelte';
-  import OtherView from './OtherView.svelte';
+  import PluginFileDialog from '../plugins/PluginFileDialog.svelte';
   import PlaceBar from './PlaceBar.svelte';
   import TabBar from './TabBar.svelte';
   import ViewHeader from './ViewHeader.svelte';
   import YouScreen from './YouScreen.svelte';
+  import PluginPage from './PluginPage.svelte';
 
   const active = $derived(tabs.active);
   /**
@@ -38,6 +38,7 @@
    * phone-sized one has a screen for each place of its bar.
    */
   const showing = $derived.by(() => {
+    if (ui.place === 'plugin') return 'plugin';
     if (ui.place === 'view' && active) return 'view';
     if (ui.place === 'agent') return 'agent';
     if (!viewport.compact) return 'home';
@@ -125,12 +126,12 @@
             <FolderView path={active.path} />
           {:else if active.kind === 'note'}
             <NoteView path={active.path} />
-          {:else if isMedia(active.kind)}
-            <MediaView path={active.path} kind={active.kind} />
           {:else}
-            <OtherView path={active.path} />
+            <MediaView path={active.path} kind={active.kind} />
           {/if}
         {/key}
+      {:else if showing === 'plugin'}
+        <PluginPage />
       {:else if showing === 'files'}
         <FilesScreen />
       {:else if showing === 'agent'}
@@ -165,6 +166,7 @@
 <SearchDialog open={ui.dialog === 'search'} onclose={() => ui.closeDialog()} />
 <TagsDialog open={ui.dialog === 'tags'} onclose={() => ui.closeDialog()} />
 <SettingsDialog open={ui.dialog === 'settings'} onclose={() => ui.closeDialog()} />
+<PluginFileDialog />
 
 <style>
   .workspace {

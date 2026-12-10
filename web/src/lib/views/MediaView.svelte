@@ -5,6 +5,7 @@
   import { meta } from '../stores/meta.svelte';
   import { workspace } from '../stores/workspace.svelte';
   import NoteReader from './NoteReader.svelte';
+  import OtherView from './OtherView.svelte';
   import ViewHeader from './ViewHeader.svelte';
   import { basename, formatBytes } from '../util';
 
@@ -26,11 +27,18 @@
   };
   const size = $derived(workspace.entry(path)?.size);
 
-  // A Word or PowerPoint file is read as its extracted text. Until that text is there, or when it
-  // never came, the reading view says why it is empty.
-  const documentText = $derived(kind === 'document' ? (data?.media?.text ?? null) : null);
+  // A Word or PowerPoint file is read as its extracted text, and so is a file of another kind that a plugin
+  // read: once the plugin has text for it, while it reads it, or when that failed. Until then the file is
+  // shown as it is (OtherView). When no text came, the reading view says why it is empty.
+  const readsText = $derived.by(() => {
+    if (kind === 'document') return true;
+    const media = data?.media;
+    if (kind !== 'other' || !media) return false;
+    return media.text !== null || media.status === 'queued' || media.status === 'processing' || media.status === 'failed';
+  });
+  const documentText = $derived(readsText ? (data?.media?.text ?? null) : null);
   const documentStatus = $derived.by(() => {
-    if (kind !== 'document' || documentText !== null) return null;
+    if (!readsText || documentText !== null) return null;
     const media = data?.media;
     if (!media) return 'loading';
     switch (media.status) {
@@ -48,12 +56,15 @@
   });
 </script>
 
+{#if kind === 'other' && !readsText}
+  <OtherView {path} />
+{:else}
 <div class="media">
   <ViewHeader>
     {#snippet title()}{basename(path)}{/snippet}
     {#snippet actions()}
       <span class="muted">{KIND_LABEL[kind]}{size === undefined ? '' : ` · ${formatBytes(size)}`}</span>
-      {#if kind === 'document'}
+      {#if readsText}
         <a class="btn btn-ghost" href={src} download={basename(path)}>
           <Download size={14} aria-hidden="true" /> Download
         </a>
@@ -62,7 +73,7 @@
   </ViewHeader>
 
   <div class="media-body">
-    <div class="viewer" class:document={kind === 'pdf' || kind === 'document'}>
+    <div class="viewer" class:document={kind === 'pdf' || readsText}>
       {#if kind === 'image'}
         <div class="image-stage">
           <img class:fit class:actual={!fit} src={src} alt={basename(path)} />
@@ -74,7 +85,7 @@
         </div>
       {:else if kind === 'pdf'}
         <iframe class="pdf" src={src} title={basename(path)}></iframe>
-      {:else if kind === 'document'}
+      {:else if readsText}
         <div class="reading">
           <div class="page">
             {#if documentText !== null}
@@ -105,6 +116,7 @@
     </aside>
   </div>
 </div>
+{/if}
 
 <style>
   .media {

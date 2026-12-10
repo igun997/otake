@@ -11,10 +11,12 @@
   import MembersSection from '../settings/MembersSection.svelte';
   import McpSection from '../settings/McpSection.svelte';
   import MediaForm from '../settings/MediaForm.svelte';
+  import PluginInstallSection from '../settings/PluginInstallSection.svelte';
   import RequirementsList from '../settings/RequirementsList.svelte';
   import ServersSection from '../settings/ServersSection.svelte';
   import SpeechForm from '../settings/SpeechForm.svelte';
   import SyncSection from '../settings/SyncSection.svelte';
+  import PluginsSection from '../settings/PluginsSection.svelte';
   import TokensSection from '../settings/TokensSection.svelte';
   import UpdatePanel from '../settings/UpdatePanel.svelte';
   import { SettingsDraft } from '../settings/draft.svelte';
@@ -47,6 +49,7 @@
         { id: 'sec-chat', label: 'Chat model' },
         { id: 'sec-files', label: 'Files' },
         { id: 'sec-sync', label: 'Sync' },
+        { id: 'sec-plugins', label: 'Plugins' },
         { id: 'sec-members', label: 'Members', admin: true, server: true },
       ],
     },
@@ -59,6 +62,7 @@
         { id: 'sec-requirements', label: 'Requirements' },
         { id: 'sec-tokens', label: 'Access tokens' },
         { id: 'sec-mcp', label: 'AI agents (MCP)' },
+        { id: 'sec-plugin-install', label: 'Installed plugins', admin: true },
         { id: 'sec-servers', label: 'Servers' },
         { id: 'sec-appearance', label: 'Appearance' },
         { id: 'sec-about', label: 'About' },
@@ -68,7 +72,7 @@
   // This browser's own settings and the read-only About stay usable for everyone.
   const LOCAL = new Set(['sec-appearance', 'sec-about']);
   // What a member sees. Every other section is an administrator's and is not shown to a member.
-  const MEMBER_SECTIONS = new Set(['sec-tokens', 'sec-account', 'sec-mcp', 'sec-appearance', 'sec-about']);
+  const MEMBER_SECTIONS = new Set(['sec-tokens', 'sec-account', 'sec-mcp', 'sec-appearance', 'sec-about', 'sec-plugins']);
   // What a member may change: their own account and tokens. The other sections a member sees have no form to change.
   const MEMBER_EDITABLE = new Set(['sec-account', 'sec-tokens', 'sec-mcp']);
   // Sections built from the workspace settings: they wait for the draft.
@@ -235,6 +239,8 @@
                   <ChatForm {draft} ffmpeg={workspace.status?.ffmpeg ?? null} />
                 {:else if active === 'sec-files' && draft}
                   <FilesForm {draft} />
+                {:else if active === 'sec-plugins'}
+                  <PluginsSection />
                 {:else if active === 'sec-sync'}
                   <SyncSection />
                 {:else if active === 'sec-members'}
@@ -251,6 +257,8 @@
                   <TokensSection />
                 {:else if active === 'sec-mcp'}
                   <McpSection />
+                {:else if active === 'sec-plugin-install'}
+                  <PluginInstallSection />
                 {:else if active === 'sec-servers'}
                   <ServersSection />
                 {:else if active === 'sec-appearance'}

@@ -780,3 +780,176 @@ export function putBytes(
   xhr.send(body);
   return promise;
 }
+
+// Plugins (docs/api.md, "Plugins"). The installation is an admin's; a workspace's plugins are switched on there.
+// The type `Link` is taken by the links of Markdown, so a plugin's link is `PluginLink`.
+
+/** What installing a version means agreeing to. */
+export type PluginApproval = {
+  runtime: 'wasm' | 'native';
+  network: string[];
+  files: boolean;
+  scopes: string[];
+};
+export type PluginManifest = {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  repository: string;
+  api: number;
+  otake: string;
+  runtime: 'wasm' | 'native';
+  permissions: { network: string[]; files: boolean };
+  provides: { connector: boolean; tools: boolean; processors: string[]; views: boolean };
+  auth: {
+    oauth: null | {
+      authorize: string;
+      token: string;
+      revoke: string | null;
+      scopes: string[];
+      params: Record<string, string>;
+    };
+  };
+  settings: { key: string; label: string; secret: boolean; hint: string | null }[];
+};
+/** A version installed on this Otake. `available` is a newer release found and not yet installed. */
+export type InstalledPlugin = {
+  manifest: PluginManifest;
+  record: {
+    repository: string;
+    current: string;
+    previous: string | null;
+    approved: PluginApproval;
+    listed: boolean;
+    automatic: boolean;
+    installed: number;
+    updated: number;
+    /** Unix ms of the last look for a release, or null. */
+    checked: number | null;
+    available: null | { version: string; asks_more: boolean; approval: PluginApproval; notes: string | null };
+    /** Why a newer release is not offered, or why an update failed. */
+    note: string | null;
+    /** A version a person went back from. */
+    left: string | null;
+  };
+  settings: {
+    key: string;
+    label: string;
+    hint: string | null;
+    secret: boolean;
+    /** Whether a secret is stored. The value of a secret is never answered. */
+    set: boolean;
+    value: string | null;
+  }[];
+};
+export type PluginOffer = { manifest: PluginManifest; approval: PluginApproval; listed: boolean; notes: string | null };
+export type ListedPlugin = { id: string; name: string; repository: string; description: string };
+export type PluginList = { otake: string; installed: InstalledPlugin[]; listed: ListedPlugin[] };
+
+/** A folder of a plugin's store (a folder of the server or service the plugin talks to). */
+export type PluginFolder = { id: string; name: string };
+export type PluginLinkState = 'idle' | 'syncing' | 'failed' | 'elsewhere';
+export type PluginLink = {
+  id: string;
+  /** A folder of the workspace; "" is all of it. */
+  folder: string;
+  remote: PluginFolder;
+  state: PluginLinkState;
+  pending: number;
+  message: string | null;
+  last_sync: number | null;
+};
+export type PluginViewPlace = 'settings' | 'status' | 'home' | 'file' | 'page';
+export type WorkspacePlugin = {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  provides: PluginManifest['provides'];
+  permissions: PluginManifest['permissions'];
+  enabled: boolean;
+  /** Folders of the workspace handed to the plugin; "" is all of it. */
+  folders: string[];
+  links: PluginLink[];
+  tools: { name: string; description: string; schema: object; changes: boolean }[];
+  views: { id: string; title: string; place: PluginViewPlace }[];
+  /** Why it does not run, when it is switched on and does not. */
+  problem: string | null;
+  auth: null | {
+    ready: boolean;
+    redirect_uri: string;
+    account: null | { name: string; since: number };
+  };
+};
+export type PluginViewField = {
+  key: string;
+  label: string;
+  kind: 'text' | 'secret' | 'select' | 'toggle' | 'folder';
+  value: string | boolean;
+  options: { value: string; label: string }[];
+  hint: string | null;
+};
+export type PluginViewAction = { id: string; label: string; confirm: string | null; primary: boolean };
+/** What a plugin shows: the same blocks as an agent's answer, fields to fill in and actions to run. */
+export type PluginViewData = {
+  title: string;
+  blocks: Block[];
+  fields: PluginViewField[];
+  actions: PluginViewAction[];
+};
+export type PluginActionResult = { message: string | null; view: PluginViewData | null };
+export type PluginSignIn = { url: string; redirect_uri: string };
+
+const pluginPath = (id: string): string => encodeURIComponent(id);
+
+/** Plugins installed on this Otake. Admins only. */
+export const plugins = {
+  list: () => request<PluginList>('/api/plugins'),
+  offer: (repository: string) => request<PluginOffer>(`/api/plugins/offer${qs({ repository })}`),
+  install: (repository: string, approval: PluginApproval) =>
+    request<InstalledPlugin>('/api/plugins', { json: { repository, approval } }),
+  /** A setting given as null or "" is cleared; one that is not named stays as it is. */
+  save: (id: string, body: { automatic?: boolean; settings?: Record<string, string | null> }) =>
+    request<InstalledPlugin>(`/api/plugins/${pluginPath(id)}`, { method: 'PUT', json: body }),
+  check: (id: string) => request<InstalledPlugin>(`/api/plugins/${pluginPath(id)}/check`, { method: 'POST' }),
+  /** Installs the newer release. `approval` is what it asks now, when that is more than was approved. */
+  update: (id: string, approval?: PluginApproval) =>
+    request<InstalledPlugin>(`/api/plugins/${pluginPath(id)}/update`, {
+      json: approval === undefined ? {} : { approval },
+    }),
+  back: (id: string) => request<InstalledPlugin>(`/api/plugins/${pluginPath(id)}/back`, { method: 'POST' }),
+  remove: (id: string) => request<void>(`/api/plugins/${pluginPath(id)}`, { method: 'DELETE' }),
+};
+
+/** The plugins of the workspace on screen. Listing them is open to everyone; changing them is an admin's. */
+export const workspacePlugins = {
+  list: () => request<{ plugins: WorkspacePlugin[] }>(wsUrl('/plugins')),
+  save: (plugin: string, body: { enabled?: boolean; folders?: string[] }) =>
+    request<WorkspacePlugin>(wsUrl(`/plugins/${pluginPath(plugin)}`), { method: 'PUT', json: body }),
+  signIn: (plugin: string) =>
+    request<PluginSignIn>(wsUrl(`/plugins/${pluginPath(plugin)}/signin`), { method: 'POST' }),
+  signOut: (plugin: string) => request<void>(wsUrl(`/plugins/${pluginPath(plugin)}/signin`), { method: 'DELETE' }),
+  browse: (plugin: string, parent?: string) =>
+    request<{ folders: PluginFolder[] }>(wsUrl(`/plugins/${pluginPath(plugin)}/browse${qs({ parent })}`)),
+  link: (plugin: string, folder: string, remote: PluginFolder) =>
+    request<Omit<PluginLink, 'state' | 'pending' | 'message' | 'last_sync'>>(wsUrl(`/plugins/${pluginPath(plugin)}/links`), {
+      json: { folder, remote },
+    }),
+  unlink: (plugin: string, link: string) =>
+    request<void>(wsUrl(`/plugins/${pluginPath(plugin)}/links/${pluginPath(link)}`), { method: 'DELETE' }),
+  sync: (plugin: string) => request<void>(wsUrl(`/plugins/${pluginPath(plugin)}/sync`), { method: 'POST' }),
+  /** `path` is the file a file view is about. */
+  view: (plugin: string, view: string, path?: string) =>
+    request<PluginViewData>(wsUrl(`/plugins/${pluginPath(plugin)}/views/${pluginPath(view)}${qs({ path })}`)),
+  action: (
+    plugin: string,
+    view: string,
+    action: string,
+    body: { values?: Record<string, string | boolean>; path?: string },
+  ) =>
+    request<PluginActionResult>(
+      wsUrl(`/plugins/${pluginPath(plugin)}/views/${pluginPath(view)}/actions/${pluginPath(action)}`),
+      { json: body },
+    ),
+};

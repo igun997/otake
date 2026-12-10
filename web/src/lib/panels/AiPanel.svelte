@@ -27,7 +27,8 @@
   let draft = $state('');
   let renamed = $state(false);
 
-  const isText = $derived(kind === 'pdf' || kind === 'document');
+  // A Word or PowerPoint file, and a file a plugin read, show their text, not a transcript to make.
+  const isText = $derived(kind === 'pdf' || kind === 'document' || kind === 'other');
   const hasMinutes = $derived(kind === 'audio' || kind === 'video');
 
   // Renders the generated text (Markdown) like a note.

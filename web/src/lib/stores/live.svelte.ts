@@ -4,6 +4,7 @@ import { briefing } from './briefing.svelte';
 import { docs } from './docs.svelte';
 import { history } from './history.svelte';
 import { meta } from './meta.svelte';
+import { pluginsStore } from './plugins.svelte';
 import { requirements } from './requirements.svelte';
 import { tabs } from './tabs.svelte';
 import { toasts } from './toasts.svelte';
@@ -49,6 +50,7 @@ function reloadWorkspace(): void {
   void workspace.loadTree().then(closeVanished).catch(report);
   void workspace.loadStatus().catch(report);
   void workspace.loadRemote().catch(report);
+  void pluginsStore.load().catch(report);
   void meta.refresh();
   void agent.load();
   briefing.stale();
@@ -69,6 +71,7 @@ function onMessage(message: LiveMessage): void {
       return;
     case 'status':
       if (workspace.active) void workspace.loadStatus().catch(report);
+      if (workspace.active) void pluginsStore.load().catch(report);
       briefing.stale();
       return;
     case 'agent':

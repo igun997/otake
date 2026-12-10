@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { CalendarDays, ChevronDown, House, Network, PanelLeft, Search, Settings, SquarePen, Tag } from '@lucide/svelte';
+  import { CalendarDays, ChevronDown, House, Network, PanelLeft, Puzzle, Search, Settings, SquarePen, Tag } from '@lucide/svelte';
   import { createNote, openDaily, openGraph, openHome } from '../actions';
+  import { pluginsStore } from '../stores/plugins.svelte';
   import { session } from '../stores/session.svelte';
   import { tabs } from '../stores/tabs.svelte';
   import { ui } from '../stores/ui.svelte';
@@ -10,8 +11,8 @@
   import SidebarFooter from './SidebarFooter.svelte';
 
   const atAgent = $derived(ui.place === 'agent');
-  const atHome = $derived(!atAgent && (ui.place !== 'view' || tabs.active === null));
-  const atGraph = $derived(!atHome && tabs.active?.kind === 'graph');
+  const atHome = $derived(!atAgent && ui.place !== 'plugin' && (ui.place !== 'view' || tabs.active === null));
+  const atGraph = $derived(ui.place !== 'plugin' && !atHome && tabs.active?.kind === 'graph');
 </script>
 
 <aside class="sidebar" aria-label="Sidebar">
@@ -60,6 +61,13 @@
       <span class="ico" aria-hidden="true"><Tag size={16} /></span>
       <span>Tags</span>
     </button>
+    {#each pluginsStore.inPlace('page') as item (`${item.plugin.id}/${item.view.id}`)}
+      {@const current = ui.place === 'plugin' && ui.pluginPage?.plugin === item.plugin.id && ui.pluginPage?.view === item.view.id}
+      <button class="nav-row" aria-current={current ? 'page' : undefined} onclick={() => ui.openPluginPage(item.plugin.id, item.view.id)}>
+        <span class="ico" aria-hidden="true"><Puzzle size={16} /></span>
+        <span>{item.view.title}</span>
+      </button>
+    {/each}
   </nav>
 
   <FilesPanel />
