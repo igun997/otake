@@ -7,7 +7,7 @@
 #       the server and command line: the otake program from the tarball
 #
 # Environment:
-#   OTAKE_VERSION   the release to install, such as v0.7.0 (default: the latest release)
+#   OTAKE_VERSION   the release to install, such as v0.7.1 (default: the latest release)
 #   OTAKE_BIN_DIR   where the program goes (default: $HOME/.local/bin)
 #   OTAKE_BASE_URL  for testing only: a folder with SHA256SUMS and the release files,
 #                   used instead of the GitHub download folder of the chosen release
@@ -133,7 +133,7 @@ main() {
   else
     # The page of the latest release redirects to the page of its tag.
     latest=$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest") \
-      || die "could not read the latest release from GitHub; set OTAKE_VERSION to a release such as v0.7.0"
+      || die "could not read the latest release from GitHub; set OTAKE_VERSION to a release such as v0.7.1"
     tag=${latest##*/}
   fi
   case $tag in
