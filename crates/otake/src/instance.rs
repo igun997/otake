@@ -3,8 +3,10 @@
 //! (only their hashes), the model endpoints it fixes for every workspace, the
 //! defaults new workspaces start from, and the servers it is linked to.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use otake_core::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -394,6 +396,22 @@ pub struct InstanceFile {
 pub struct Instance {
     path: PathBuf,
     file: InstanceFile,
+    outside: Mutex<Outside>,
+}
+
+/// What another process did to the tokens of the file while this one ran.
+#[derive(Debug, Default)]
+struct Outside {
+    /// The ids of the tokens the file held when it was last read or written here: a token
+    /// that is in the file and not among these was added by another process.
+    seen: BTreeSet<String>,
+    /// The tokens another process added: written along with this process's own until that
+    /// process takes them out of the file again.
+    carried: Vec<TokenEntry>,
+}
+
+fn token_ids(file: &InstanceFile) -> BTreeSet<String> {
+    file.tokens.iter().map(|token| token.id.clone()).collect()
 }
 
 impl Instance {
@@ -414,6 +432,10 @@ impl Instance {
         };
         Ok(Instance {
             path: path.to_path_buf(),
+            outside: Mutex::new(Outside {
+                seen: token_ids(&file),
+                carried: Vec::new(),
+            }),
             file,
         })
     }
@@ -421,9 +443,36 @@ impl Instance {
     /// Writes through a temporary file and a rename, so an interrupted save
     /// leaves the previous file intact. The file holds token hashes and
     /// endpoint keys, so it is readable by its owner only.
+    ///
+    /// A token another process added to the file since (`otake server token add` while the
+    /// server runs) is kept: a running server learns of it at its next start, and must not
+    /// drop it before then.
     pub fn save(&self) -> Result<()> {
-        let text =
-            toml::to_string_pretty(&self.file).map_err(|e| Error::internal(e.to_string()))?;
+        let mut outside = self
+            .outside
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut file = self.file.clone();
+        if let Ok(there) = Instance::load(&self.path) {
+            let there = there.file.tokens;
+            outside
+                .carried
+                .retain(|carried| there.iter().any(|token| token.id == carried.id));
+            for token in there {
+                let known = outside.seen.contains(&token.id)
+                    || file.tokens.iter().any(|mine| mine.id == token.id);
+                if !known {
+                    outside.carried.push(token);
+                }
+            }
+        }
+        for token in &outside.carried {
+            if !file.tokens.iter().any(|mine| mine.id == token.id) {
+                file.tokens.push(token.clone());
+            }
+        }
+        outside.seen = token_ids(&file);
+        let text = toml::to_string_pretty(&file).map_err(|e| Error::internal(e.to_string()))?;
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -1113,6 +1162,7 @@ pub(crate) mod testing {
         Instance {
             path: PathBuf::new(),
             file: InstanceFile::default(),
+            outside: Default::default(),
         }
     }
 }
@@ -1121,6 +1171,42 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::{empty_instance, scratch_dir};
     use super::*;
+
+    /// `otake server token add` writes the file while the server runs. The server's next save
+    /// keeps that token, and a token the server itself removed does not come back.
+    #[test]
+    fn a_token_added_by_another_process_survives_a_save() {
+        let dir = scratch_dir();
+        let path = dir.join("instance.toml");
+        let mut server = Instance::load(&path).unwrap();
+        let (laptop, _) = server.add_token("laptop", Role::Device, None).unwrap();
+        server.add_token("owner", Role::Admin, None).unwrap();
+        server.save().unwrap();
+
+        let mut cli = Instance::load(&path).unwrap();
+        cli.add_token("added outside", Role::Admin, None).unwrap();
+        cli.save().unwrap();
+
+        server
+            .file_mut()
+            .tokens
+            .retain(|token| token.id != laptop.id);
+        server.save().unwrap();
+        let names = |instance: &Instance| -> Vec<String> {
+            let tokens = &instance.file().tokens;
+            tokens.iter().map(|token| token.name.clone()).collect()
+        };
+        assert_eq!(
+            names(&Instance::load(&path).unwrap()),
+            ["owner", "added outside"]
+        );
+        // Saved again, it is neither doubled nor lost.
+        server.save().unwrap();
+        assert_eq!(
+            names(&Instance::load(&path).unwrap()),
+            ["owner", "added outside"]
+        );
+    }
 
     #[test]
     fn file_round_trips_through_toml() {
