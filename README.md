@@ -62,7 +62,7 @@ curl -fsSL https://raw.githubusercontent.com/igun997/otake/main/install.sh | sh
 The script downloads the AppImage of the latest release, checks it against the release's
 `SHA256SUMS`, and installs it as `~/.local/bin/otake`, with a menu entry. Start it with `otake`.
 The app stops when its window is closed. `OTAKE_BIN_DIR` picks another folder, and
-`OTAKE_VERSION=v0.8.1` another release.
+`OTAKE_VERSION=v0.9.0` another release.
 
 **Server and command line**, the same app headless and in the browser:
 
@@ -207,8 +207,9 @@ To work on a server's workspace from the desktop: Settings, Servers, add the ser
 in with the email and password of your account there (admins: with an access token), then link
 a workspace to it or clone one from it. Both sides keep working
 offline; a file changed on both sides is kept twice, the server's version as
-`Name (conflict <server> <date> <time>).md`. While linked, recordings are transcribed and
-minutes are written by the server. When the server moves to another address, change the
+`Name (conflict <server> <date> <time>).md`. While linked, the app only syncs files:
+recordings are transcribed, documents are read and minutes are written by the server, also
+when you ask for a transcript in the app. When the server moves to another address, change the
 address of the server under Settings, Servers (the pencil): the linked workspaces go on
 syncing from where they were, with no conflict copies.
 
@@ -327,7 +328,7 @@ sends `Authorization: Bearer <token>`. Settings, Connect shows the exact configu
 | send files and have them processed | `upload_file` (small files), `request_upload` and `finish_upload` (up to 300 MB, straight to the bucket when there is one), `process_media` (transcribe or describe now), `create_minutes`, `reindex` |
 | make documents | `export_note`, `create_document`, `create_spreadsheet` |
 | manage | `create_workspace`, `get_settings`, `update_settings` (admin access) |
-| use what plugins offer | `plugin_tools`, `plugin_call` |
+| use what plugins offer | every tool of a plugin under its own name, such as `google_drive_search`, and `google_drive_sync` to sync the linked folders now |
 
 A read-only token (`otake server token add <name> --role readonly`, or Settings, Tokens) sees
 and can call only the tools that read. To send a recording from your machine to a server, run

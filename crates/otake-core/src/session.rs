@@ -891,9 +891,21 @@ impl Session {
             }
             _ => return None,
         };
-        // A linked workspace takes the server's text whatever its own mode says.
-        let (mode, wanted) = if entry.kind.is_media() && settings.remote.is_linked() {
-            ("advanced", true)
+        // A linked workspace makes no text itself and takes its server's, whatever its own
+        // mode says: of documents as of media, unless the server makes none of the kind.
+        let linked =
+            settings.remote.is_linked() && (entry.kind.is_media() || entry.kind.extracts_text());
+        let hash = self.sync.cached_hash(entry);
+        let (mode, wanted) = if linked {
+            let declined = hash
+                .as_deref()
+                .is_some_and(|hash| self.sync.server_declined(hash));
+            let mode = if entry.kind.is_media() {
+                "advanced"
+            } else {
+                "text"
+            };
+            (mode, !declined)
         } else {
             (mode, wanted)
         };
@@ -911,10 +923,12 @@ impl Session {
             state.status = job;
             return Some(state);
         }
-        let derived = self
-            .sync
-            .cached_hash(entry)
-            .and_then(|hash| self.derived.get(&hash));
+        // The server was asked to make the text anew: what is on record is on its way out.
+        if linked && hash.as_deref().is_some_and(|hash| self.sync.awaited(hash)) {
+            state.status = "queued";
+            return Some(state);
+        }
+        let derived = hash.and_then(|hash| self.derived.get(&hash));
         match derived {
             Some(derived) => {
                 state.status = if derived.text.is_some() {

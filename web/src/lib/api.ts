@@ -847,8 +847,11 @@ export type PluginOffer = { manifest: PluginManifest; approval: PluginApproval; 
 export type ListedPlugin = { id: string; name: string; repository: string; description: string };
 export type PluginList = { otake: string; installed: InstalledPlugin[]; listed: ListedPlugin[] };
 
-/** A folder of a plugin's store (a folder of the server or service the plugin talks to). */
-export type PluginFolder = { id: string; name: string };
+/**
+ * A folder of a plugin's store (a folder of the server or service the plugin talks to).
+ * `container`: a place to open and choose from, which is not linked itself.
+ */
+export type PluginFolder = { id: string; name: string; container?: boolean };
 export type PluginLinkState = 'idle' | 'syncing' | 'failed' | 'elsewhere';
 export type PluginLink = {
   id: string;
@@ -932,6 +935,9 @@ export const workspacePlugins = {
   signOut: (plugin: string) => request<void>(wsUrl(`/plugins/${pluginPath(plugin)}/signin`), { method: 'DELETE' }),
   browse: (plugin: string, parent?: string) =>
     request<{ folders: PluginFolder[] }>(wsUrl(`/plugins/${pluginPath(plugin)}/browse${qs({ parent })}`)),
+  /** The folder at an address a person pasted: a link from the store's own app, or the store's id of it. */
+  find: (plugin: string, address: string) =>
+    request<PluginFolder>(wsUrl(`/plugins/${pluginPath(plugin)}/find${qs({ address })}`)),
   link: (plugin: string, folder: string, remote: PluginFolder) =>
     request<Omit<PluginLink, 'state' | 'pending' | 'message' | 'last_sync'>>(wsUrl(`/plugins/${pluginPath(plugin)}/links`), {
       json: { folder, remote },

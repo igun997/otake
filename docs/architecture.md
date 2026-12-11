@@ -158,8 +158,13 @@ it is not, so two clients cannot overwrite each other. Downloads are hashed befo
 replace anything. Passes are triggered by local changes (debounced), the server's event
 stream, a request, and a five-minute timer; failures retry with backoff.
 
-While linked, media is not processed locally: the text the server made of the same content is
-fetched by content hash, and minutes are requested from the server and arrive as a synced note.
+While linked, nothing is processed locally. The text the server made of the same content (a
+transcript, a description, the text of a PDF or an office file) is fetched by content hash. A
+request to make it anew is handed to the server and its answer is waited for. A server that
+makes no text of a kind of file is taken at its word: the file shows as a reference, not as a
+failure. Minutes are requested from the server and arrive as a synced note, and the readers and
+connectors of plugins are left to the server. What still runs where the app is: the index of
+the workspace, and the agent when it is asked something there.
 
 ## History
 

@@ -169,9 +169,15 @@ impl Ctx {
             .await
             .map_err(|_| invalid(format!("unknown tool: {name}")))?;
         if !offered.tool.changes {
-            let said = plugins::tools::call(&live, &offered.tool, Value::Object(map))
-                .await
-                .map_err(failed)?;
+            let said = plugins::tools::call(
+                &self.state,
+                &self.session,
+                &live,
+                &offered,
+                Value::Object(map),
+            )
+            .await
+            .map_err(failed)?;
             return Ok(ToolOutput::text(format!(
                 "{}\n\n{}",
                 cut(&said, RESULT_MAX),

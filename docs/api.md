@@ -737,8 +737,10 @@ the server's is kept next to it as `Name (conflict <server> <date> <time>).ext`,
 the server; deleted on one side and changed on the other: the change wins. Deletions go to the
 other side's `.otake/trash/`. Hidden files and `.otake` do not sync. Empty folders do not sync.
 
-While a workspace is linked, this side does not process media itself: it takes the server's
-transcript or description of a file (same content, same answer) with its speakers, tells the
+While a workspace is linked, this side makes no text itself: it takes the server's
+transcript, description or document text of a file (same content, same answer) with its
+speakers, hands a request to process a file on to the server (`POST media/process` there) and
+waits for the answer, shows a file the server makes no text of as `reference`, tells the
 server when a speaker is named here, and asks the server to write minutes. Names given on the
 server afterwards arrive when the file is processed again here.
 
@@ -892,8 +894,9 @@ type View = {
 | `PUT /api/w/{id}/plugins/{plugin}` | `{"enabled"?: bool, "folders"?: string[]}` | `WorkspacePlugin` (admin) |
 | `POST /api/w/{id}/plugins/{plugin}/signin` | | `{"url": string, "redirect_uri": string}` (admin). Open `url` in a browser; the provider sends it back to `GET /api/plugins/oauth/callback`, which finishes the sign-in and shows a page saying so. 409 while the OAuth client is not filled in |
 | `DELETE /api/w/{id}/plugins/{plugin}/signin` | | 204 (admin). The sign-in is taken back at the provider and forgotten; files stay |
-| `GET /api/w/{id}/plugins/{plugin}/browse?parent=` | | `{"folders": {"id": string, "name": string}[]}` (admin): the folders of the plugin's store below `parent`, or at its top |
-| `POST /api/w/{id}/plugins/{plugin}/links` | `{"folder": string, "remote": {"id": string, "name": string}}` | 201 `Link` without its state (admin). The folder is made when it is not there. 409 when the folder, one around it or one inside it is linked already |
+| `GET /api/w/{id}/plugins/{plugin}/browse?parent=` | | `{"folders": Folder[]}` (admin): the folders of the plugin's store below `parent`, or at its top. `Folder` is `{"id": string, "name": string, "container"?: true}`; a `container` is a place to open and choose from ("Shared with me"), which cannot be linked itself |
+| `GET /api/w/{id}/plugins/{plugin}/find?address=` | | `Folder` (admin): the folder at an address a person pasted, a link copied from the store's own app or the store's id of the folder. 404 when the store has no such folder for the account, 400 when the address names something else or the plugin does not find folders by address |
+| `POST /api/w/{id}/plugins/{plugin}/links` | `{"folder": string, "remote": Folder}` | 201 `Link` without its state (admin). The folder is made when it is not there. 409 when the folder, one around it or one inside it is linked already; 400 for a `container` |
 | `DELETE /api/w/{id}/plugins/{plugin}/links/{link}` | | 204 (admin). The files stay on both sides |
 | `POST /api/w/{id}/plugins/{plugin}/sync` | | 202; a pass of every link of the plugin now |
 | `GET /api/w/{id}/plugins/{plugin}/views/{view}?path=` | | `View`. `path` is the file a `file` view is about |
@@ -964,5 +967,5 @@ name; it may be left out while exactly one workspace is registered):
 | `create_workspace` | `name`, `parent`? | creates and opens a workspace. A server puts it in its root; the desktop app needs `parent` |
 | `get_settings` | | the workspace's settings as `GET /api/w/{id}/settings` shows them, secrets left out (admin) |
 | `update_settings` | `settings` | changes only what `settings` names, e.g. `{"media": {"audio": "advanced"}}`; answers the settings after the change (admin) |
-| `plugin_tools` | | the tools the workspace's plugins offer: name, what it does, its arguments, whether it changes something |
-| `plugin_call` | `tool`, `arguments`? | calls one of them. A tool that changes something needs a connection that may write |
+| `<plugin>_<tool>` | the tool's own arguments | a tool of a plugin that is switched on in an open workspace, listed like any other tool under the plugin's id and its own name (`google_drive_search`). What it reaches is outside the workspace (`openWorldHint`). One that changes something needs a connection that may write and is not listed for one that only reads |
+| `<plugin>_sync` | | made by Otake for a plugin that syncs folders (`google_drive_sync`): syncs the folders linked through it now and answers how each stands. Needs a connection that may write |

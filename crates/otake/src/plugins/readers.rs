@@ -103,6 +103,10 @@ pub(super) async fn worker(state: Weak<AppState>) {
             continue;
         }
         for session in state.open_sessions().await {
+            // A workspace linked to an Otake server makes no text itself: the server reads.
+            if !super::connector::runs_here(&session) {
+                continue;
+            }
             let id = session.id();
             if !lock(&state.plugins.reading).insert(id.clone()) {
                 continue;

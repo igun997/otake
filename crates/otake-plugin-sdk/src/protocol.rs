@@ -139,6 +139,33 @@ pub struct Link {
 pub struct RemoteFolder {
     pub id: String,
     pub name: String,
+    /// A place that only holds folders and cannot be linked itself ("Shared with me"): a
+    /// person opens it and chooses a folder inside.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub container: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+impl RemoteFolder {
+    /// A folder a person can link.
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            container: false,
+        }
+    }
+
+    /// A place to open and choose from, which is not linked itself.
+    pub fn container(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            container: true,
+            ..Self::new(id, name)
+        }
+    }
 }
 
 /// A file of the outside store.

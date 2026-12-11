@@ -1070,11 +1070,14 @@ pub struct Offer {
     pub notes: Option<String>,
 }
 
-/// A folder of a plugin's store, as a link or a browse answer names it.
+/// A folder of a plugin's store, as a link, a browse answer or a find answer names it.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct StoreFolder {
     pub id: String,
     pub name: String,
+    /// A place to open and choose from, which is not linked itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub container: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -2218,6 +2221,15 @@ impl Api {
             .into_iter()
             .collect();
         self.get_with(Self::of(ws, &format!("/plugins/{plugin}/browse")), query)
+    }
+
+    /// The folder of the plugin's store at an address a person pasted: a link copied from
+    /// the store's own app, or the store's id of the folder.
+    pub fn plugin_find(&self, ws: &str, plugin: &str, address: &str) -> Call<StoreFolder> {
+        self.get_with(
+            Self::of(ws, &format!("/plugins/{plugin}/find")),
+            vec![("address", address.to_owned())],
+        )
     }
 
     /// Links a folder of the workspace to a folder of the store. The answer is the new link

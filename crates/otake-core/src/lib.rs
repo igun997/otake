@@ -37,6 +37,8 @@ pub mod whisper;
 pub mod workspace;
 
 pub use error::{Error, Result};
+#[doc(hidden)]
+pub use sync::retry_media_after;
 
 /// Unix time in milliseconds.
 pub fn now_ms() -> i64 {

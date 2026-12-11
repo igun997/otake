@@ -263,14 +263,29 @@ impl Connector for Sample {
     fn browse(&mut self, parent: Option<&str>) -> Result<Vec<RemoteFolder>> {
         // The store's address is the folder's id: a setting names it, for trying the sample
         // against a store on one's own machine.
-        let store = host::setting("store").ok().flatten();
+        let store = host::setting("store")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "root".to_owned());
         Ok(match parent {
-            None => vec![RemoteFolder {
-                id: store.unwrap_or_else(|| "root".to_owned()),
-                name: "Bucket".to_owned(),
-            }],
+            // A place that only holds folders, as a store with shared folders has one.
+            None => vec![
+                RemoteFolder::new(store, "Bucket"),
+                RemoteFolder::container("shared", "Shared with me"),
+            ],
+            Some("shared") => vec![RemoteFolder::new(store, "Bucket, as shared")],
             Some(_) => Vec::new(),
         })
+    }
+
+    fn find(&mut self, address: &str) -> Result<RemoteFolder> {
+        // The sample's store is its address.
+        if address.starts_with("http://") || address.starts_with("https://") {
+            return Ok(RemoteFolder::new(address.trim_end_matches('/'), "Bucket"));
+        }
+        Err(Error::not_found(format!(
+            "the sample knows no store at `{address}`"
+        )))
     }
 
     fn list(&mut self, link: &Link) -> Result<Vec<Entry>> {

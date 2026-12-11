@@ -24,6 +24,7 @@ use tokio::sync::mpsc;
 
 use crate::http::ApiError;
 use crate::instance::Access;
+use crate::plugins::tools::Offered;
 use crate::state::{AppState, Caller};
 use crate::storage::{xml_text, MAX_UPLOAD};
 use crate::uploads;
@@ -58,12 +59,18 @@ Never absolute, never contains '..'.";
 
 // ----- public interface -------------------------------------------------
 
-/// Name and description of every tool, for `GET /api/mcp`.
-pub fn tool_summaries() -> Vec<Value> {
-    tools()
+/// Name and description of every tool, for `GET /api/mcp`: Otake's own, then those of
+/// the plugins that are switched on somewhere.
+pub fn tool_summaries(plugins: &[Offered]) -> Vec<Value> {
+    let own = tools();
+    let listed = own
         .iter()
-        .map(|tool| json!({"name": tool.name, "description": tool.description}))
-        .collect()
+        .map(|tool| json!({"name": tool.name, "description": tool.description}));
+    let added = plugins
+        .iter()
+        .filter(|offered| !own.iter().any(|tool| tool.name == offered.name))
+        .map(|offered| json!({"name": offered.name, "description": offered.tool.description}));
+    listed.chain(added).collect()
 }
 
 /// Who is on the other end of the protocol.
@@ -80,7 +87,12 @@ pub struct Who {
 /// One JSON-RPC message in, its response out (`None` for notifications and for
 /// responses, which this server never waits for).
 pub async fn handle(state: &Arc<AppState>, who: &Who, message: Value) -> Option<Value> {
-    match route(message, who.caller.access) {
+    // The tools of plugins are tools of this server too: known only when asked for.
+    let plugins = match message.get("method").and_then(Value::as_str) {
+        Some("tools/list" | "tools/call") => crate::plugins::tools::offered_anywhere(state).await,
+        _ => Vec::new(),
+    };
+    match route(message, who.caller.access, &plugins) {
         Routed::Answer(answer) => answer,
         // Over stdio no request wraps the call: what a tool changes is the caller's doing.
         Routed::Invoke { id, invocation } => Some(result_response(
@@ -681,7 +693,7 @@ enum Routed {
     Invoke { id: Value, invocation: Invocation },
 }
 
-fn route(message: Value, access: Access) -> Routed {
+fn route(message: Value, access: Access, plugins: &[Offered]) -> Routed {
     let Some(object) = message.as_object() else {
         return Routed::Answer(Some(error_response(
             Value::Null,
@@ -751,9 +763,9 @@ fn route(message: Value, access: Access) -> Routed {
         "ping" => Routed::Answer(Some(result_response(reply_id, json!({})))),
         "tools/list" => Routed::Answer(Some(result_response(
             reply_id,
-            json!({"tools": tool_catalogue(access)}),
+            json!({"tools": tool_catalogue(access, plugins)}),
         ))),
-        "tools/call" => tool_call(reply_id, params, access),
+        "tools/call" => tool_call(reply_id, params, access, plugins),
         other => Routed::Answer(Some(error_response(
             reply_id,
             METHOD_NOT_FOUND,
@@ -784,7 +796,12 @@ fn negotiate(requested: &str) -> &'static str {
         .unwrap_or(LATEST)
 }
 
-fn tool_call(id: Value, params: &Map<String, Value>, access: Access) -> Routed {
+fn tool_call(
+    id: Value,
+    params: &Map<String, Value>,
+    access: Access,
+    plugins: &[Offered],
+) -> Routed {
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return Routed::Answer(Some(error_response(id, INVALID_PARAMS, "name is required")));
     };
@@ -800,10 +817,18 @@ fn tool_call(id: Value, params: &Map<String, Value>, access: Access) -> Routed {
             )));
         }
     };
-    let needed = tools()
-        .iter()
-        .find(|tool| tool.name == name)
-        .map_or(Access::Read, ToolDef::needs);
+    let own = tools().into_iter().find(|tool| tool.name == name);
+    // A tool of Otake wins over a plugin's of the same name; the plugin's id in the name
+    // keeps the two apart anyway.
+    let plugin = match own {
+        Some(_) => None,
+        None => plugins.iter().find(|offered| offered.name == name),
+    };
+    let needed = match (&own, plugin) {
+        (Some(tool), _) => tool.needs(),
+        (None, Some(offered)) => plugin_needs(offered),
+        (None, None) => Access::Read,
+    };
     if access < needed {
         // A result the model can read and act on, as any failed tool.
         let message = if needed == Access::Admin {
@@ -813,13 +838,71 @@ fn tool_call(id: Value, params: &Map<String, Value>, access: Access) -> Routed {
         };
         return Routed::Answer(Some(result_response(id, tool_text(Err(message)))));
     }
-    match parse_call(name, args) {
+    let parsed = match plugin {
+        Some(offered) => plugin_call(offered, args),
+        None => parse_call(name, args),
+    };
+    match parsed {
         Ok(mut invocation) => {
             invocation.needs = needed;
             Routed::Invoke { id, invocation }
         }
         Err(message) => Routed::Answer(Some(error_response(id, INVALID_PARAMS, &message))),
     }
+}
+
+/// What a plugin's tool needs: one that writes, in the workspace or outside, is not for a
+/// connection that only reads.
+fn plugin_needs(offered: &Offered) -> Access {
+    if offered.writes() {
+        Access::Write
+    } else {
+        Access::Read
+    }
+}
+
+/// A call of a plugin's tool: `workspace` is Otake's, everything else goes to the tool,
+/// which checks its own arguments.
+fn plugin_call(offered: &Offered, args: &Map<String, Value>) -> Result<Invocation, String> {
+    let workspace = text_arg(args, "workspace")?
+        .map(|workspace| workspace.trim().to_string())
+        .filter(|workspace| !workspace.is_empty());
+    let mut arguments = args.clone();
+    arguments.remove("workspace");
+    Ok(Invocation {
+        workspace,
+        call: Call::Session(Action::PluginCall {
+            tool: offered.name.clone(),
+            arguments: Value::Object(arguments),
+        }),
+        needs: Access::Read,
+    })
+}
+
+/// A plugin's tool as this server lists it: under its own name, with the workspace it
+/// works in as one more argument.
+fn plugin_tool_json(offered: &Offered) -> Value {
+    let mut input = offered.tool.schema.clone();
+    // A client is given an object schema, whatever the plugin wrote.
+    if !input.get("properties").is_some_and(Value::is_object) {
+        input = json!({"type": "object", "properties": {}});
+    }
+    input["properties"]["workspace"] = text(WORKSPACE);
+    json!({
+        "name": offered.name,
+        "title": format!("{}: {}", offered.plugin, offered.tool.name.replace('_', " ")),
+        "description": format!(
+            "{} A tool of the plugin {}: it works in a workspace where that plugin is switched on, and what it reaches is outside Otake.",
+            offered.tool.description, offered.plugin
+        ),
+        "inputSchema": input,
+        "annotations": {
+            "readOnlyHint": !offered.writes(),
+            "destructiveHint": offered.tool.changes,
+            "idempotentHint": offered.sync,
+            "openWorldHint": true,
+        },
+    })
 }
 
 /// A tool result that is one line of text.
@@ -1225,30 +1308,6 @@ fn tools() -> Vec<ToolDef> {
             ),
             hints: REPLACE,
         },
-        ToolDef {
-            name: "plugin_tools",
-            title: "Plugin tools",
-            description: "List the tools that the plugins of a workspace offer: each with its name, what it does, the arguments it takes and whether it changes something. Call one with plugin_call.",
-            input: schema(true, Vec::new(), &[]),
-            hints: READ_ONLY,
-        },
-        ToolDef {
-            name: "plugin_call",
-            title: "Call a plugin tool",
-            description: "Call a tool of a plugin by the name plugin_tools shows, with its arguments. What it reaches is outside the workspace, in the service the plugin connects. A tool that changes something needs a connection that may write.",
-            input: schema(
-                true,
-                vec![
-                    ("tool", text("The tool's name, as plugin_tools shows it.")),
-                    (
-                        "arguments",
-                        json!({"type": "object", "description": "The tool's arguments, as plugin_tools shows them."}),
-                    ),
-                ],
-                &["tool"],
-            ),
-            hints: EDIT,
-        },
     ]
 }
 
@@ -1308,15 +1367,19 @@ fn sheets_property() -> Value {
     })
 }
 
-/// The tools a caller with this access may use.
-fn tool_catalogue(access: Access) -> Value {
-    Value::Array(
-        tools()
-            .iter()
-            .filter(|tool| tool.needs() <= access)
-            .map(ToolDef::to_json)
-            .collect(),
-    )
+/// The tools a caller with this access may use: Otake's own, then those of plugins.
+fn tool_catalogue(access: Access, plugins: &[Offered]) -> Value {
+    let own = tools();
+    let listed = own
+        .iter()
+        .filter(|tool| tool.needs() <= access)
+        .map(ToolDef::to_json);
+    let added = plugins
+        .iter()
+        .filter(|offered| !own.iter().any(|tool| tool.name == offered.name))
+        .filter(|offered| plugin_needs(offered) <= access)
+        .map(plugin_tool_json);
+    Value::Array(listed.chain(added).collect())
 }
 
 impl ToolDef {
@@ -1324,8 +1387,6 @@ impl ToolDef {
     fn needs(&self) -> Access {
         match self.name {
             "get_settings" | "update_settings" => Access::Admin,
-            // Decided per tool when it is called: one that only reads needs no more.
-            "plugin_call" => Access::Read,
             _ if self.hints.read_only => Access::Read,
             _ => Access::Write,
         }
@@ -1341,7 +1402,7 @@ impl ToolDef {
                 "readOnlyHint": self.hints.read_only,
                 "destructiveHint": self.hints.destructive,
                 "idempotentHint": self.hints.idempotent,
-                "openWorldHint": self.name == "plugin_call",
+                "openWorldHint": false,
             },
         })
     }
@@ -1512,7 +1573,7 @@ enum Action {
         sheets: Value,
         overwrite: bool,
     },
-    PluginTools,
+    /// A tool of a plugin, by the name this server lists it under.
     PluginCall {
         tool: String,
         arguments: Value,
@@ -1661,15 +1722,6 @@ fn parse_call(name: &str, args: &Map<String, Value>) -> Result<Invocation, Strin
                 None => return Err("`sheets` is required".to_string()),
             },
             overwrite: flag_arg(args, "overwrite")?,
-        }),
-        "plugin_tools" => in_workspace(Action::PluginTools),
-        "plugin_call" => in_workspace(Action::PluginCall {
-            tool: required_text(args, "tool")?,
-            arguments: match args.get("arguments") {
-                Some(arguments @ Value::Object(_)) => arguments.clone(),
-                None | Some(Value::Null) => json!({}),
-                Some(_) => return Err("`arguments` must be an object".to_string()),
-            },
         }),
         _ => Err(format!("unknown tool: {name}")),
     }?;
@@ -1910,7 +1962,7 @@ async fn list_workspaces(state: &AppState, caller: &Caller) -> Output {
 }
 
 async fn session_tool(
-    state: &AppState,
+    state: &Arc<AppState>,
     who: &Who,
     session: &Arc<Session>,
     action: Action,
@@ -2020,57 +2072,20 @@ async fn session_tool(
                 .await?;
             Output::with(format!("Created {}.", entry.path), to_json(&entry))
         }
-        Action::PluginTools => {
-            let tools = crate::plugins::tools::offered(state, session).await;
-            if tools.is_empty() {
-                return Ok(Output::with(
-                    "No plugin of this workspace offers a tool.",
-                    json!({"tools": []}),
-                ));
-            }
-            let lines: Vec<String> = tools
-                .iter()
-                .map(|offered| {
-                    format!(
-                        "- {} ({}{}): {}\n  arguments: {}",
-                        offered.name,
-                        offered.plugin,
-                        if offered.tool.changes {
-                            ", changes data"
-                        } else {
-                            ""
-                        },
-                        offered.tool.description,
-                        offered.tool.schema,
-                    )
-                })
-                .collect();
-            let listed: Vec<Value> = tools
-                .iter()
-                .map(|offered| {
-                    json!({
-                        "name": offered.name,
-                        "plugin": offered.plugin,
-                        "description": offered.tool.description,
-                        "arguments": offered.tool.schema,
-                        "changes": offered.tool.changes,
-                    })
-                })
-                .collect();
-            Output::with(lines.join("\n"), json!({"tools": listed}))
-        }
         Action::PluginCall { tool, arguments } => {
             let (live, offered) = crate::plugins::tools::find(state, session, &tool).await?;
             let may_write = who
                 .caller
                 .in_workspace(&session.id())
                 .is_some_and(|access| access >= Access::Write);
-            if offered.tool.changes && !may_write {
+            if offered.writes() && !may_write {
                 return Err(ApiError::forbidden(format!(
                     "{tool} changes data and this connection is read-only"
                 )));
             }
-            Output::text(crate::plugins::tools::call(&live, &offered.tool, arguments).await?)
+            Output::text(
+                crate::plugins::tools::call(state, session, &live, &offered, arguments).await?,
+            )
         }
     })
 }
@@ -2701,7 +2716,7 @@ mod tests {
     }
 
     fn answer_to(who: Who, message: Value) -> Option<Value> {
-        match route(message, who.caller.access) {
+        match route(message, who.caller.access, &[]) {
             Routed::Answer(answer) => answer,
             Routed::Invoke { .. } => panic!("expected an answer without a tool call"),
         }
@@ -2756,7 +2771,7 @@ mod tests {
         let reply =
             answer(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).expect("a reply");
         let tools = reply["result"]["tools"].as_array().expect("a tools array");
-        assert_eq!(tools.len(), 27);
+        assert_eq!(tools.len(), 25);
         for tool in tools {
             assert!(tool["name"].as_str().is_some_and(|name| !name.is_empty()));
             assert!(tool["title"].is_string());
@@ -2770,10 +2785,9 @@ mod tests {
                     tool["name"]
                 );
             }
-            // Only what a plugin reaches is outside the workspace.
+            // Only what a plugin reaches is outside the workspace, and no plugin is here.
             assert_eq!(
-                tool["annotations"]["openWorldHint"],
-                tool["name"] == "plugin_call",
+                tool["annotations"]["openWorldHint"], false,
                 "{}",
                 tool["name"]
             );
@@ -2860,6 +2874,7 @@ mod tests {
                 json!({"workspace": "  ", "query": "plan", "mode": "fts", "limit": 5}),
             ),
             Access::Admin,
+            &[],
         ) {
             Routed::Invoke { id, invocation } => {
                 assert_eq!(id, json!(9));
@@ -2874,6 +2889,94 @@ mod tests {
                 ));
             }
             Routed::Answer(_) => panic!("expected a tool call"),
+        }
+    }
+
+    /// The tools of plugins are tools of this server: listed under their own names with the
+    /// workspace as one more argument, hidden from a reader when they write, and called
+    /// with everything but the workspace handed on.
+    #[test]
+    fn the_tools_of_plugins_are_listed_and_called_under_their_own_names() {
+        let offered = |name: &str, changes: bool, sync: bool| Offered {
+            name: format!("sample_{name}"),
+            plugin: "Sample".to_owned(),
+            tool: otake_plugin::protocol::Tool {
+                name: name.to_owned(),
+                description: "Does one thing.".to_owned(),
+                schema: json!({"type": "object", "properties": {"n": {"type": "integer"}}}),
+                changes,
+            },
+            sync,
+        };
+        let plugins = [
+            offered("count", false, false),
+            offered("note", true, false),
+            offered("sync", false, true),
+            // A plugin cannot take the place of a tool of Otake.
+            Offered {
+                name: "search".to_owned(),
+                ..offered("search", false, false)
+            },
+        ];
+        let listed = |access| {
+            let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+            match route(list, access, &plugins) {
+                Routed::Answer(Some(reply)) => reply["result"]["tools"]
+                    .as_array()
+                    .expect("the tools")
+                    .clone(),
+                _ => panic!("expected a list"),
+            }
+        };
+        let names = |tools: &[Value]| -> Vec<String> {
+            tools
+                .iter()
+                .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+                .filter(|name| name.starts_with("sample_"))
+                .collect()
+        };
+        assert_eq!(names(&listed(Access::Read)), ["sample_count"]);
+        let writer = listed(Access::Write);
+        assert_eq!(
+            names(&writer),
+            ["sample_count", "sample_note", "sample_sync"]
+        );
+        assert_eq!(
+            writer
+                .iter()
+                .filter(|tool| tool["name"] == "search")
+                .count(),
+            1
+        );
+        let count = writer
+            .iter()
+            .find(|tool| tool["name"] == "sample_count")
+            .expect("the count");
+        assert!(count["inputSchema"]["properties"]["workspace"].is_object());
+        assert!(count["inputSchema"]["properties"]["n"].is_object());
+        assert_eq!(count["annotations"]["openWorldHint"], true);
+        assert_eq!(count["annotations"]["readOnlyHint"], true);
+
+        let asked = call("sample_count", json!({"workspace": "Notes", "n": 2}));
+        match route(asked, Access::Read, &plugins) {
+            Routed::Invoke { invocation, .. } => {
+                assert_eq!(invocation.workspace.as_deref(), Some("Notes"));
+                match invocation.call {
+                    Call::Session(Action::PluginCall { tool, arguments }) => {
+                        assert_eq!(tool, "sample_count");
+                        assert_eq!(arguments, json!({"n": 2}));
+                    }
+                    _ => panic!("expected a call of the plugin's tool"),
+                }
+            }
+            Routed::Answer(_) => panic!("expected a tool call"),
+        }
+        // A sync writes: a connection that only reads is told so.
+        match route(call("sample_sync", json!({})), Access::Read, &plugins) {
+            Routed::Answer(Some(reply)) => {
+                assert_eq!(reply["result"]["isError"], true, "{reply}");
+            }
+            _ => panic!("expected a refusal"),
         }
     }
 
@@ -2999,10 +3102,7 @@ mod tests {
         assert!(writer.contains(&"edit_note".to_owned()));
         assert!(writer.contains(&"create_workspace".to_owned()));
         assert!(!writer.contains(&"update_settings".to_owned()));
-        assert_eq!(names(who(Access::Admin, true)).len(), 27);
-        // A reader may list the tools of plugins and call those that only read.
-        assert!(reader.contains(&"plugin_tools".to_owned()));
-        assert!(reader.contains(&"plugin_call".to_owned()));
+        assert_eq!(names(who(Access::Admin, true)).len(), 25);
 
         // Calling what is hidden is refused in words the model can act on.
         let refused = answer_to(

@@ -796,70 +796,182 @@ mod tests {
     /// What a server saw of one request: method, path, query and the length it announced.
     type Seen = Arc<Mutex<Vec<(String, String, String, Option<u64>)>>>;
 
+    /// A server that listens for real and notes every request it gets, and the app on
+    /// someone's machine with a workspace linked to the server's.
+    struct Linked {
+        server: Arc<AppState>,
+        server_root: tempfile::TempDir,
+        /// The id of the server's workspace.
+        remote: String,
+        seen: Seen,
+        desktop: Arc<AppState>,
+        home: tempfile::TempDir,
+        /// The app's workspace, `Mine` in `home`.
+        session: Arc<otake_core::session::Session>,
+        serving: tokio::task::JoinHandle<std::io::Result<()>>,
+    }
+
+    impl Linked {
+        async fn new() -> Linked {
+            use crate::state::Mode;
+            use otake_core::app::AppStore;
+
+            let server_root = tempfile::tempdir().expect("a folder");
+            let (server, remote, token) = crate::state::testing::served(server_root.path()).await;
+            let seen: Seen = Arc::default();
+            let log = seen.clone();
+            let app = crate::http::router(server.clone()).layer(axum::middleware::from_fn(
+                move |request: axum::extract::Request, next: axum::middleware::Next| {
+                    let log = log.clone();
+                    async move {
+                        let length = request
+                            .headers()
+                            .get(axum::http::header::CONTENT_LENGTH)
+                            .and_then(|value| value.to_str().ok())
+                            .and_then(|value| value.parse().ok());
+                        lock(&log).push((
+                            request.method().to_string(),
+                            request.uri().path().to_owned(),
+                            request.uri().query().unwrap_or_default().to_owned(),
+                            length,
+                        ));
+                        next.run(request).await
+                    }
+                },
+            ));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("a port");
+            let url = format!("http://{}", listener.local_addr().expect("an address"));
+            let serving = tokio::spawn(async move { axum::serve(listener, app).await });
+
+            let home = tempfile::tempdir().expect("a folder");
+            let instance = crate::instance::Instance::load(&home.path().join("instance.toml"))
+                .expect("an instance");
+            let desktop = Arc::new(AppState::new(
+                Mode::Desktop,
+                None,
+                Some("the-desktop-token-0123".into()),
+                instance,
+                AppStore::at(&home.path().join("app.json")),
+            ));
+            let local = desktop
+                .create_workspace("Mine", Some(&home.path().to_string_lossy()), false)
+                .await
+                .expect("a workspace");
+            let session = desktop.session(&local.id).await.expect("the session");
+            let connection = desktop
+                .add_connection(&url, &token, None)
+                .await
+                .expect("a connection");
+            desktop
+                .link(
+                    &session,
+                    connection["id"].as_str().expect("an id"),
+                    Some(&remote),
+                )
+                .await
+                .expect("linked");
+            Linked {
+                server,
+                server_root,
+                remote,
+                seen,
+                desktop,
+                home,
+                session,
+                serving,
+            }
+        }
+
+        async fn close(self) {
+            self.desktop.close_all().await;
+            self.server.close_all().await;
+            self.serving.abort();
+        }
+    }
+
+    /// Waits until `ready` holds, for a minute and a half at most.
+    async fn until(what: &str, ready: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        while !ready() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "never happened: {what}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+
+    /// A linked app makes no text itself. A file the server makes no text of is no failure
+    /// here, asking for its text asks the server, and what the server holds is what shows.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_linked_desktop_leaves_the_text_of_a_file_to_the_server() {
+        otake_core::retry_media_after(std::time::Duration::from_millis(300));
+        let linked = Linked::new().await;
+        let session = &linked.session;
+        std::fs::write(
+            linked.home.path().join("Mine/talk.mp3"),
+            b"not really a recording",
+        )
+        .expect("a file");
+        session.rescan(Vec::new()).await.expect("a scan");
+        let media = || session.meta("talk.mp3").ok().and_then(|meta| meta.media);
+
+        // The server keeps recordings as they are. That is its answer, not a failure of
+        // this side, and nothing was tried here: a try without a model would have failed.
+        until("the server's answer", || {
+            media().is_some_and(|media| media.status == "reference")
+        })
+        .await;
+        assert_eq!(media().and_then(|media| media.error), None);
+
+        // The server comes to hold a text of the recording.
+        let there = linked
+            .server
+            .session(&linked.remote)
+            .await
+            .expect("the server's workspace");
+        there
+            .read_with("talk.mp3", |_| async {
+                Ok("what was said, by the server".to_owned())
+            })
+            .await
+            .expect("a text");
+
+        // Asked for here, it is the server that is asked to make it.
+        session.process_media("talk.mp3").expect("a request");
+        let asked = format!("/api/w/{}/media/process", linked.remote);
+        until("the request to the server", || {
+            lock(&linked.seen)
+                .iter()
+                .any(|(method, path, _, _)| method == "POST" && *path == asked)
+        })
+        .await;
+        // The server has no model either, so its text stays what it was: that is what
+        // this side shows once the server is through.
+        until("the server's text", || {
+            media().is_some_and(|media| {
+                media.status == "done"
+                    && media
+                        .text
+                        .is_some_and(|text| text.contains("what was said, by the server"))
+            })
+        })
+        .await;
+
+        linked.close().await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_linked_desktop_sends_a_large_file_in_parts_and_a_small_one_whole() {
-        use crate::state::Mode;
-        use otake_core::app::AppStore;
-
-        // A server that listens for real, and notes every request it gets.
-        let server_root = tempfile::tempdir().expect("a folder");
-        let (server, remote, token) = crate::state::testing::served(server_root.path()).await;
-        let seen: Seen = Arc::default();
-        let log = seen.clone();
-        let app = crate::http::router(server.clone()).layer(axum::middleware::from_fn(
-            move |request: axum::extract::Request, next: axum::middleware::Next| {
-                let log = log.clone();
-                async move {
-                    let length = request
-                        .headers()
-                        .get(axum::http::header::CONTENT_LENGTH)
-                        .and_then(|value| value.to_str().ok())
-                        .and_then(|value| value.parse().ok());
-                    lock(&log).push((
-                        request.method().to_string(),
-                        request.uri().path().to_owned(),
-                        request.uri().query().unwrap_or_default().to_owned(),
-                        length,
-                    ));
-                    next.run(request).await
-                }
-            },
-        ));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a port");
-        let url = format!("http://{}", listener.local_addr().expect("an address"));
-        let serving = tokio::spawn(async move { axum::serve(listener, app).await });
-
-        // The app on someone's machine, with a workspace linked to the server's.
-        let home = tempfile::tempdir().expect("a folder");
-        let instance = crate::instance::Instance::load(&home.path().join("instance.toml"))
-            .expect("an instance");
-        let desktop = Arc::new(AppState::new(
-            Mode::Desktop,
-            None,
-            Some("the-desktop-token-0123".into()),
-            instance,
-            AppStore::at(&home.path().join("app.json")),
-        ));
-        let local = desktop
-            .create_workspace("Mine", Some(&home.path().to_string_lossy()), false)
-            .await
-            .expect("a workspace");
-        let session = desktop.session(&local.id).await.expect("the session");
-        let connection = desktop
-            .add_connection(&url, &token, None)
-            .await
-            .expect("a connection");
-        desktop
-            .link(
-                &session,
-                connection["id"].as_str().expect("an id"),
-                Some(&remote),
-            )
-            .await
-            .expect("linked");
-
+        let linked = Linked::new().await;
+        let (home, server_root, seen, session) = (
+            &linked.home,
+            &linked.server_root,
+            &linked.seen,
+            &linked.session,
+        );
         // 20 MiB and a bit: three parts. And a note, far below one part.
         let big: Vec<u8> = (0..20 * 1024 * 1024 + 4321u32)
             .map(|n| (n % 251) as u8)
@@ -881,14 +993,14 @@ mod tests {
         assert!(
             complete(),
             "the files did not reach the server: {:?}",
-            lock(&seen)
+            lock(seen)
         );
         assert!(
             std::fs::read(&arrived).expect("the file") == big,
             "the bytes differ"
         );
 
-        let seen = lock(&seen).clone();
+        let seen = lock(seen).clone();
         let parts: Vec<_> = seen
             .iter()
             .filter(|(method, path, _, _)| method == "PUT" && path.starts_with("/api/uploads/"))
@@ -932,9 +1044,7 @@ mod tests {
             .join("tmp");
         assert_eq!(std::fs::read_dir(&tmp).map(Iterator::count).unwrap_or(0), 0);
 
-        desktop.close_all().await;
-        server.close_all().await;
-        serving.abort();
+        linked.close().await;
     }
 
     #[tokio::test]

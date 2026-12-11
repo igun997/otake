@@ -214,7 +214,7 @@ async fn perform(job: &Apply, name: String, args: Value) -> Result<(), String> {
         let (live, offered) = crate::plugins::tools::find(&job.state, &job.session, tool)
             .await
             .map_err(|e| e.to_string())?;
-        return crate::plugins::tools::call(&live, &offered.tool, args)
+        return crate::plugins::tools::call(&job.state, &job.session, &live, &offered, args)
             .await
             .map(drop)
             .map_err(|e| e.to_string());

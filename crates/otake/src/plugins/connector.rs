@@ -291,7 +291,7 @@ impl Links {
 /// Whether the connectors of this workspace run here. A workspace linked to an Otake server
 /// leaves them to the server: there the files meet, and one side talking to the store is
 /// enough.
-fn runs_here(session: &Session) -> bool {
+pub(super) fn runs_here(session: &Session) -> bool {
     session.remote_status()["linked"] != json!(true)
 }
 
@@ -697,6 +697,34 @@ pub(super) async fn browse(
 }
 
 #[derive(Deserialize)]
+pub(super) struct FindQuery {
+    address: String,
+}
+
+/// `GET /api/w/{id}/plugins/{plugin}/find?address=`: the folder of the store at an address a
+/// person pasted, a link copied from the store's own app or the store's id of the folder.
+pub(super) async fn find(
+    State(state): App,
+    _: Admin,
+    Ws(session): Ws,
+    Path(params): Path<BTreeMap<String, String>>,
+    Query(query): Query<FindQuery>,
+) -> Api {
+    let address = query.address.trim();
+    if address.is_empty() || address.len() > 2048 {
+        return Err(ApiError::invalid(
+            "give the link or the id of a folder of the store",
+        ));
+    }
+    let live = state.plugins.live(&state, &session, &plugin_of(&params))?;
+    let answer = live
+        .call("connector.find", json!({"address": address}))
+        .await?;
+    let folder: RemoteFolder = parsed(answer["folder"].clone(), "connector.find")?;
+    Ok(Json(json!(folder)))
+}
+
+#[derive(Deserialize)]
 pub(super) struct LinkBody {
     /// The folder of the workspace; it is made when it is not there.
     folder: String,
@@ -717,6 +745,12 @@ pub(super) async fn link_create(
         return Err(ApiError::invalid(format!(
             "{} does not sync folders",
             installed.manifest.name
+        )));
+    }
+    if body.remote.container {
+        return Err(ApiError::invalid(format!(
+            "{} only holds folders: open it and choose one inside",
+            body.remote.name
         )));
     }
     let folder = paths::normalize(&body.folder)?;
@@ -805,6 +839,67 @@ pub(super) async fn sync_now(
         lock(&state.plugins.links.slot(&session, &plugin, &link.id).queue).requested = true;
     }
     Ok(StatusCode::ACCEPTED)
+}
+
+/// How long a sync someone asked for is waited for before the answer says it goes on.
+const ASKED_WAIT: Duration = Duration::from_secs(90);
+
+/// A sync a caller asked for and waits for (an agent, through the plugin's `sync` tool):
+/// every link of the plugin gets a pass now, and the answer says how each stands when its
+/// pass is over. A pass that takes longer goes on by itself.
+pub(super) async fn sync_for(
+    state: &Arc<AppState>,
+    session: &Arc<Session>,
+    plugin: &str,
+    name: &str,
+) -> Result<String, Error> {
+    let links = Local::load(session, plugin).links;
+    if links.is_empty() {
+        return Ok(format!(
+            "No folder of this workspace is linked with {name} yet. An admin links one under Settings, Plugins."
+        ));
+    }
+    if !runs_here(session) {
+        return Ok(format!(
+            "This workspace is linked to an Otake server, which keeps its folders in step with {name}. Ask for the sync there."
+        ));
+    }
+    let mut lines = Vec::new();
+    for link in links {
+        let slot = state.plugins.links.slot(session, plugin, &link.id);
+        {
+            let mut queue = lock(&slot.queue);
+            queue.requested = false;
+            queue.changed = None;
+            queue.running = true;
+        }
+        // Spawned, so that a caller who stops waiting does not cut a pass in half.
+        let pass = tokio::spawn(run(
+            state.clone(),
+            session.clone(),
+            plugin.to_owned(),
+            link.clone(),
+            slot.clone(),
+        ));
+        let finished = tokio::time::timeout(ASKED_WAIT, pass).await.is_ok();
+        let progress = lock(&slot.progress).clone();
+        let folder = if link.folder.is_empty() {
+            "The workspace"
+        } else {
+            link.folder.as_str()
+        };
+        let stands = match (finished, progress.state, progress.message) {
+            (false, _, _) => "still syncing; it goes on by itself".to_owned(),
+            (true, "failed", message) => format!(
+                "the sync failed: {}",
+                message.unwrap_or_else(|| "no reason given".to_owned())
+            ),
+            (true, _, Some(message)) => format!("in step. {message}"),
+            (true, _, None) => "in step".to_owned(),
+        };
+        lines.push(format!("{folder} and {}: {stands}", link.remote.name));
+    }
+    Ok(lines.join("\n"))
 }
 
 #[cfg(test)]
@@ -1119,6 +1214,51 @@ mod tests {
 
         let folders = call(&app, &admin, Method::GET, &format!("{plugin}/browse"), None).await;
         assert_eq!(folders.body["folders"][0]["name"], "Bucket");
+        // A place that only holds folders says so, and is opened like a folder.
+        assert_eq!(
+            folders.body["folders"][1],
+            json!({"id": "shared", "name": "Shared with me", "container": true})
+        );
+        let inside = call(
+            &app,
+            &admin,
+            Method::GET,
+            &format!("{plugin}/browse?parent=shared"),
+            None,
+        )
+        .await;
+        assert_eq!(inside.body["folders"][0]["name"], "Bucket, as shared");
+        assert!(inside.body["folders"][0].get("container").is_none());
+        // A folder is also found by the address a person pasted; what is no address of the
+        // store is not, and a place that only holds folders is not linked.
+        let found = call(
+            &app,
+            &admin,
+            Method::GET,
+            &format!("{plugin}/find?address=%20{address}/%20"),
+            None,
+        )
+        .await;
+        assert_eq!(found.status, StatusCode::OK, "{}", found.body);
+        assert_eq!(found.body, json!({"id": address, "name": "Bucket"}));
+        let lost = call(
+            &app,
+            &admin,
+            Method::GET,
+            &format!("{plugin}/find?address=nowhere"),
+            None,
+        )
+        .await;
+        assert_eq!(lost.status, StatusCode::NOT_FOUND, "{}", lost.body);
+        let shelf = call(
+            &app,
+            &admin,
+            Method::POST,
+            &format!("{plugin}/links"),
+            Some(json!({"folder": "Drive", "remote": {"id": "shelf", "name": "Shelf", "container": true}})),
+        )
+        .await;
+        assert_eq!(shelf.status, StatusCode::BAD_REQUEST, "{}", shelf.body);
         let linked = call(
             &app,
             &admin,
@@ -1168,6 +1308,19 @@ mod tests {
         let before = lock(&store).serial;
         sync().await;
         assert_eq!(lock(&store).serial, before);
+
+        // An agent asks for a sync through the tool Otake makes for a plugin that syncs:
+        // the pass runs now, and the answer says how the link stands.
+        lock(&store).put("d.md", "d from the store");
+        let (live, offered) = crate::plugins::tools::find(&state, &session, "sample_sync")
+            .await
+            .expect("the sync tool");
+        assert!(offered.sync && offered.writes() && !offered.tool.changes);
+        let said = crate::plugins::tools::call(&state, &session, &live, &offered, json!({}))
+            .await
+            .expect("a sync");
+        assert_eq!(said, "Drive and Bucket: in step");
+        assert_eq!(read("Drive/d.md").as_deref(), Some("d from the store"));
 
         // Changed on both sides: this side's stays the file, the store's is kept beside it.
         write("Drive/a.md", "mine").await;

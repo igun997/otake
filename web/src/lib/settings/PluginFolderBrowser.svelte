@@ -23,6 +23,11 @@
   let loading = $state(false);
   let error = $state('');
   let seq = 0;
+  // A folder named by its address: a link copied from the store's own app, or the store's id of it.
+  let address = $state('');
+  let finding = $state(false);
+  let findError = $state('');
+  const uid = Math.random().toString(36).slice(2, 8);
 
   async function read(): Promise<void> {
     const id = ++seq;
@@ -63,10 +68,66 @@
     onchoose(folder);
     onclose();
   }
+
+  async function find(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    if (finding) return;
+    finding = true;
+    findError = '';
+    try {
+      const folder = await workspacePlugins.find(plugin, address.trim());
+      // What was pasted may name a place that only holds folders: that one is opened instead.
+      if (folder.container) {
+        trail = [folder];
+        void read();
+      } else {
+        address = '';
+        choose(folder);
+      }
+    } catch (err) {
+      findError = errorMessage(err);
+    } finally {
+      finding = false;
+    }
+  }
 </script>
 
 <Modal {open} title="Choose a folder of the store" width="md" {onclose}>
   <div class="stack">
+    <form class="find" aria-label="Find a folder by its link" onsubmit={find}>
+      <div class="field">
+        <label for="find-{uid}">Link or id of the folder</label>
+        <div class="find-row">
+          <input
+            id="find-{uid}"
+            class="input"
+            name="address"
+            required
+            maxlength="2048"
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            inputmode="url"
+            enterkeyhint="go"
+            aria-describedby="find-{uid}-hint"
+            aria-invalid={findError !== ''}
+            bind:value={address}
+            oninput={() => (findError = '')}
+          />
+          <button type="submit" class="btn" disabled={finding} aria-busy={finding}>
+            {#if finding}<span class="spinner"></span>{/if} Find folder
+          </button>
+        </div>
+        <span id="find-{uid}-hint" class="field-hint">
+          Paste the folder's link from the store, also one that was shared with you. Or choose it below.
+        </span>
+      </div>
+      {#if findError}
+        <p class="notice notice-error" role="alert">{findError}</p>
+      {/if}
+    </form>
+
     <nav class="where" aria-label="Where you are">
       <button type="button" class="link" aria-current={trail.length === 0 ? 'location' : undefined} onclick={() => jump(0)}>
         Top of the store
@@ -100,9 +161,11 @@
             <button type="button" class="btn btn-sm" onclick={() => enter(folder)} aria-label="Open {folder.name}">
               Open
             </button>
-            <button type="button" class="btn btn-sm btn-primary" onclick={() => choose(folder)} aria-label="Use {folder.name}">
-              Use
-            </button>
+            {#if !folder.container}
+              <button type="button" class="btn btn-sm btn-primary" onclick={() => choose(folder)} aria-label="Use {folder.name}">
+                Use
+              </button>
+            {/if}
           </li>
         {/each}
       </ul>
@@ -121,6 +184,22 @@
 
   .sep {
     color: var(--text-faint);
+  }
+
+  .field > label {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+
+  .find-row {
+    display: flex;
+    gap: 8px;
+  }
+
+  .find-row .input {
+    flex: 1 1 auto;
+    min-width: 0;
   }
 
   .link {

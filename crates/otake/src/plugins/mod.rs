@@ -751,6 +751,7 @@ pub fn workspace_routes() -> Router<Arc<AppState>> {
         .route("/plugins/{plugin}", put(workspace_put))
         .route("/plugins/{plugin}/signin", post(signin).delete(signout))
         .route("/plugins/{plugin}/browse", get(connector::browse))
+        .route("/plugins/{plugin}/find", get(connector::find))
         .route("/plugins/{plugin}/links", post(connector::link_create))
         .route(
             "/plugins/{plugin}/links/{link}",

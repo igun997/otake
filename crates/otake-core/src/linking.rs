@@ -261,6 +261,24 @@ impl Session {
     /// text, `failed`, `pending` while it is still to come, or `none` when
     /// this side will not make any.
     pub fn sync_derived(&self, hash: &str) -> Value {
+        // A file a linked app sent is known by its hash from the moment it was stored.
+        let path = self
+            .sync
+            .path_of_hash(hash)
+            .or_else(|| self.hashes.path_of(hash));
+        // Being made now, perhaps anew: what is on record is about to be replaced.
+        let working = path
+            .as_deref()
+            .is_some_and(|path| self.sync.job_status(path).is_some());
+        if working {
+            return json!({
+                "status": "pending",
+                "text": null,
+                "model": null,
+                "error": null,
+                "processed_at": null,
+            });
+        }
         if let Some(derived) = self.derived.get(hash) {
             let status = if derived.text.is_some() {
                 "done"
@@ -282,10 +300,11 @@ impl Session {
         // Not processed yet. A file that just arrived may not be hashed
         // yet either: then the answer is `pending` until the index knows.
         let index = self.index();
-        let wanted = match self.sync.path_of_hash(hash) {
+        let wanted = match path {
+            // Stored a moment ago and not listed yet: the kind is not known, so wait.
             Some(path) => index
                 .entry(&path)
-                .is_some_and(|entry| self.wants_media(entry.kind)),
+                .is_none_or(|entry| self.wants_media(entry.kind)),
             None => true,
         };
         json!({

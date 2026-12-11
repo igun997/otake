@@ -120,6 +120,14 @@ impl HashCache {
         self.save(&entries);
     }
 
+    /// The path last recorded with this content, if any.
+    pub(crate) fn path_of(&self, hash: &str) -> Option<String> {
+        self.entries()
+            .iter()
+            .find(|(_, cached)| cached.hash == hash)
+            .map(|(path, _)| path.clone())
+    }
+
     fn forget(&self, path: &str) {
         let mut entries = self.entries();
         if entries.remove(path).is_some() {
@@ -806,6 +814,16 @@ impl Server {
             .query(&[("hash", hash)]);
         let derived: RemoteDerived = Http::json(http.send(request).await?).await?;
         Ok((derived.status != "pending").then_some(derived))
+    }
+
+    /// `POST media/process` on the server: has it make the text of a file anew.
+    pub async fn process_media(&self, workspace: &str, path: &str) -> Result<()> {
+        let http = Http::new(self)?;
+        let request = http
+            .call(Method::POST, &["api", "w", workspace, "media", "process"])?
+            .json(&serde_json::json!({ "path": path }));
+        http.send(request).await?;
+        Ok(())
     }
 
     /// `PUT speakers?path=` on the server: names the voices of a recording there.

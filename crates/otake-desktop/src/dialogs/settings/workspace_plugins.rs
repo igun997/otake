@@ -30,6 +30,8 @@ use crate::workspace::{Changed, Workspace};
 struct LinkForm {
     /// A workspace folder typed here, made when it is not there. Empty: the folder picked is used.
     typed: Entity<InputState>,
+    /// A link or an id of a folder of the store, to find it without browsing.
+    address: Entity<InputState>,
     /// Whether the form is open.
     open: bool,
     /// The store folders the browse went through, from the top.
@@ -98,10 +100,13 @@ impl WorkspacePluginsSection {
         for plugin in &plugins {
             if plugin.provides.connector && !self.links.contains_key(&plugin.id) {
                 let typed = cx.new(|cx| InputState::new(window, cx).placeholder("Folder name"));
+                let address =
+                    cx.new(|cx| InputState::new(window, cx).placeholder("Paste the folder's link"));
                 self.links.insert(
                     plugin.id.clone(),
                     LinkForm {
                         typed,
+                        address,
                         open: false,
                         at: Vec::new(),
                         shown: Vec::new(),
@@ -373,6 +378,50 @@ impl WorkspacePluginsSection {
             form.chosen = Some(folder);
         }
         cx.notify();
+    }
+
+    /// Finds the folder of the store at the link or id typed, and chooses it.
+    fn find(&mut self, plugin: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.links.get_mut(plugin) else {
+            return;
+        };
+        let address = form.address.read(cx).value().trim().to_owned();
+        if address.is_empty() || form.busy {
+            return;
+        }
+        form.busy = true;
+        form.error = None;
+        let call = self
+            .api
+            .plugin_find(&self.workspace_id(cx), plugin, &address);
+        let plugin = plugin.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = call.await;
+            this.update_in(cx, |this, window, cx| {
+                let Some(form) = this.links.get_mut(&plugin) else {
+                    return;
+                };
+                form.busy = false;
+                match answer {
+                    // A place that only holds folders is opened, not chosen.
+                    Ok(folder) if folder.container => {
+                        let parent = folder.id.clone();
+                        form.at = vec![folder];
+                        form.chosen = None;
+                        this.browse(&plugin, Some(parent), window, cx);
+                    }
+                    Ok(folder) => {
+                        form.chosen = Some(folder);
+                        form.address
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                    }
+                    Err(e) => form.error = Some(e.message.into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn pick(&mut self, plugin: &str, folder: String, cx: &mut Context<Self>) {
@@ -737,24 +786,69 @@ impl WorkspacePluginsSection {
                                     .ok();
                             }),
                         )
-                        .child(
-                            Button::new(SharedString::from(format!(
-                                "plugin-browse-choose-{plugin_id}-{index}"
-                            )))
-                            .label("Choose")
-                            .small()
-                            .disabled(chosen)
-                            .on_click(move |_, cx| {
-                                choose_this
-                                    .update(cx, |this, cx| {
-                                        this.choose(&choose_id, choose_folder.clone(), cx)
-                                    })
-                                    .ok();
-                            }),
-                        )
+                        .when(!folder.container, |line| {
+                            line.child(
+                                Button::new(SharedString::from(format!(
+                                    "plugin-browse-choose-{plugin_id}-{index}"
+                                )))
+                                .label("Choose")
+                                .small()
+                                .disabled(chosen)
+                                .on_click(move |_, cx| {
+                                    choose_this
+                                        .update(cx, |this, cx| {
+                                            this.choose(&choose_id, choose_folder.clone(), cx)
+                                        })
+                                        .ok();
+                                }),
+                            )
+                        })
                 },
             )));
         }
+        // A folder found by its link is not in the list on screen: it is named here.
+        if let Some(folder) = form
+            .chosen
+            .as_ref()
+            .filter(|chosen| !form.shown.contains(chosen))
+        {
+            browse = browse.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(chip("Chosen", Tone::Accent, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(p.text)
+                            .child(folder.name.clone()),
+                    ),
+            );
+        }
+        let (find_id, find_this) = (plugin_id.to_owned(), this.clone());
+        let find = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(TextField::new(&form.address)),
+            )
+            .child(
+                Button::new(SharedString::from(format!("plugin-find-{plugin_id}")))
+                    .label("Find folder")
+                    .disabled(form.busy)
+                    .on_click(move |window, cx| {
+                        find_this
+                            .update(cx, |this, cx| this.find(&find_id, window, cx))
+                            .ok();
+                    }),
+            );
 
         let picker = self.folder_picker(plugin_id, this, cx);
         let (link_id, link_this) = (plugin_id.to_owned(), this.clone());
@@ -764,6 +858,11 @@ impl WorkspacePluginsSection {
             .child(field("Or a new folder", TextField::new(&form.typed), cx))
             .child(field_hint(
                 "A folder that is not there yet is made. Typed names win over the picked one.",
+                cx,
+            ))
+            .child(field("Link or id of the folder of the store", find, cx))
+            .child(field_hint(
+                "Paste the folder's link from the store, also one that was shared with you. Or choose it below.",
                 cx,
             ))
             .child(field("Folder of the store", browse, cx));
@@ -996,6 +1095,7 @@ mod tests {
             remote: StoreFolder {
                 id: "r1".into(),
                 name: "Shared".into(),
+                container: false,
             },
             state,
             pending,

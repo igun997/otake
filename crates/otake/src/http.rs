@@ -1284,6 +1284,7 @@ pub fn origin(state: &AppState, headers: &HeaderMap) -> String {
 
 async fn mcp_info(State(state): App, headers: HeaderMap) -> Json<Value> {
     let origin = origin(&state, &headers);
+    let plugins = crate::plugins::tools::offered_anywhere(&state).await;
     let command = std::env::current_exe()
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_else(|_| "otake".into());
@@ -1302,7 +1303,7 @@ async fn mcp_info(State(state): App, headers: HeaderMap) -> Json<Value> {
         // Apps that sign in by themselves need only the address above.
         "oauth": state.mode == Mode::Server,
         "stdio": {"command": command, "args": args},
-        "tools": crate::mcp::tool_summaries(),
+        "tools": crate::mcp::tool_summaries(&plugins),
     }))
 }
 

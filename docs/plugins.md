@@ -135,7 +135,7 @@ The SDK has one module per thing a plugin can be:
 
 | Module | A plugin that | Implement |
 |---|---|---|
-| `connector` | keeps a folder of an outside store and a folder of a workspace in step | `Connector`: `browse`, `list`, `fetch`, `store`, `remove` |
+| `connector` | keeps a folder of an outside store and a folder of a workspace in step | `Connector`: `browse`, `list`, `fetch`, `store`, `remove`, and `find` when folders have addresses |
 | `tools` | gives the agent and MCP clients tools | `Tools`: `call`, `preview` |
 | `processor` | reads the text of files Otake has no reader for | `Processor`: `text` |
 | `views` | shows something in Otake | `Views`: `render`, `action` |
@@ -149,10 +149,20 @@ it, the content's `sha256`. An entry marked `read_only` is fetched and never sen
 export of something the store keeps in its own form. When the store will not give or take one
 file, answer `Error::invalid`: that file is left out and the sync goes on. When the store
 cannot answer now, answer `Error::unavailable`: the sync stops and is tried again.
+A person chooses the folder to link from what `browse` answers, or pastes its address (a link
+copied from the store's own app, or its id), which `find` turns into a folder. A place that
+only holds folders, such as what others shared with the account, is answered with
+`RemoteFolder::container`: it is opened and chosen from, and never linked itself.
 
-**Tools** are named `<plugin id>_<tool>` for the agent. One that changes something declares
-`changes: true` and gives a line for the plan in `preview` ("Share Report.docx with
-ana@example.com").
+**Tools** are named `<plugin id>_<tool>` for the agent, and are tools of the MCP server under
+the same names: an MCP client lists and calls `google_drive_search` like any tool of Otake,
+with `workspace` as one more argument. One that changes something declares `changes: true` and
+gives a line for the plan in `preview` ("Share Report.docx with ana@example.com"); over MCP it
+needs a connection that may write.
+
+A plugin that syncs folders gets one more tool without writing it: `<plugin id>_sync` syncs the
+folders linked through it now and answers how each stands ("Drive and Reports: in step"). The
+agent runs it without a plan, since a sync is what the link was made for.
 
 **Views** are data: a title, blocks (text, figures, bars, a table, files of the workspace),
 fields and actions. Otake draws them in the web app and in the native app. A view names where
@@ -239,7 +249,8 @@ What Otake calls:
 | Method | Params | Answer |
 |---|---|---|
 | `describe` | | `{tools, views, processors}` |
-| `connector.browse` | `{parent?}` | `{folders: [{id, name}]}` |
+| `connector.browse` | `{parent?}` | `{folders: [{id, name, container?}]}` |
+| `connector.find` | `{address}` | `{folder: {id, name, container?}}`: the folder a pasted link or id names. Optional: a plugin without it answers `invalid`. Asked for by Otake 0.9.0 and later |
 | `connector.list` | `{link}` | `{entries: [{id, path, version, sha256?, size, modified, read_only}]}` |
 | `connector.fetch` | `{link, entry, to}` | fetches the entry into the file `to` with `http.download` |
 | `connector.store` | `{link, upload: {path, from, size, id?, base?}}` | `{id, version}`; `conflict` when the store holds another version than `base` |

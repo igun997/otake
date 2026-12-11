@@ -12,6 +12,17 @@ pub trait Connector {
     /// The folders below `parent` (`None`: the top), for a person to choose one to link.
     fn browse(&mut self, parent: Option<&str>) -> Result<Vec<RemoteFolder>>;
 
+    /// The folder a person named by its address: a link copied from the store's own app, or
+    /// the store's id of it. Answer [`Error::not_found`] when there is no such folder for
+    /// this account, [`Error::invalid`] when the address names something else. A plugin
+    /// whose store has no addresses leaves this as it is.
+    fn find(&mut self, address: &str) -> Result<RemoteFolder> {
+        let _ = address;
+        Err(Error::invalid(
+            "this plugin does not find a folder by its address: choose it from the list",
+        ))
+    }
+
     /// Every file below the link's folder, with a path relative to it. Keep a cursor in
     /// [`host::state`](crate::host::state) to ask the store for changes only.
     fn list(&mut self, link: &Link) -> Result<Vec<Entry>>;
@@ -56,6 +67,10 @@ fn answer<C: Connector>(connector: &mut C, method: &str, params: &Value) -> Resu
             let (link, upload): (Link, Upload) = (field(params, "link")?, field(params, "upload")?);
             Ok(json!(connector.store(&link, &upload)?))
         }
+        "connector.find" => {
+            let address: String = field(params, "address")?;
+            Ok(json!({"folder": connector.find(address.trim())?}))
+        }
         _ => {
             let (link, entry): (Link, Entry) = (field(params, "link")?, field(params, "entry")?);
             connector.remove(&link, &entry)?;
@@ -70,8 +85,9 @@ pub fn dispatch<C: Connector>(
     method: &str,
     params: &Value,
 ) -> Option<Result<Value>> {
-    const METHODS: [&str; 5] = [
+    const METHODS: [&str; 6] = [
         "connector.browse",
+        "connector.find",
         "connector.list",
         "connector.fetch",
         "connector.store",

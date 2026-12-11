@@ -2,9 +2,9 @@
 //! which content, what still has to go, and the queue of media files waiting
 //! for the model.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -107,6 +107,15 @@ pub(crate) struct SyncShared {
     stages: Arc<Mutex<Vec<Stage>>>,
     /// Index into `stages` of the stage running, else [`NO_STAGE`].
     stage: Arc<AtomicU8>,
+    /// Linked workspaces only: content the server said it makes no text of, by hash and
+    /// when it said so. It is not asked about again for a while.
+    declined: Mutex<HashMap<String, Instant>>,
+    /// Linked workspaces only: content whose text the server was asked to make. What is
+    /// on record here is replaced by what the server answers.
+    awaited: Mutex<HashSet<String>>,
+    /// Files whose text was not ready and that wait to be asked about again: no pass
+    /// asks sooner.
+    waiting: Mutex<HashSet<String>>,
 }
 
 impl SyncShared {
@@ -144,6 +153,9 @@ impl SyncShared {
             stage: Arc::new(AtomicU8::new(NO_STAGE)),
             media_tx,
             last_health: Mutex::new(None),
+            declined: Mutex::new(HashMap::new()),
+            awaited: Mutex::new(HashSet::new()),
+            waiting: Mutex::new(HashSet::new()),
         };
         shared.rebind(store_id, persistent);
         shared
@@ -288,6 +300,23 @@ impl SyncShared {
             .map(|(path, _)| path.clone())
     }
 
+    /// The server said lately that it makes no text of this content.
+    pub(crate) fn server_declined(&self, hash: &str) -> bool {
+        lock(&self.declined)
+            .get(hash)
+            .is_some_and(|at| at.elapsed() < DECLINED_FOR)
+    }
+
+    /// The server was asked to make the text of this content and has not answered yet.
+    pub(crate) fn awaited(&self, hash: &str) -> bool {
+        lock(&self.awaited).contains(hash)
+    }
+
+    /// The file waits to be asked about again.
+    fn waits(&self, path: &str) -> bool {
+        lock(&self.waiting).contains(path)
+    }
+
     fn mark(&self, path: &str, mark: DerivedMark) {
         if let Some(entry) = lock(&self.state).hashes.get_mut(path) {
             entry.derived = mark;
@@ -347,12 +376,13 @@ pub(crate) async fn media_worker(
         if session.is_closed() {
             return;
         }
-        let (path, force) = (job.path.clone(), job.force);
-        if session.run_media_job(job).await {
+        let path = job.path.clone();
+        if let Some(force) = session.run_media_job(job).await {
             let waiting = Arc::downgrade(&session);
             tokio::spawn(async move {
-                tokio::time::sleep(MEDIA_RETRY).await;
+                tokio::time::sleep(media_retry()).await;
                 if let Some(session) = waiting.upgrade().filter(|s| !s.is_closed()) {
+                    lock(&session.sync.waiting).remove(&path);
                     session.sync.enqueue(&path, force);
                 }
             });
@@ -458,7 +488,10 @@ impl Session {
             mark = DerivedMark::of(self.derived.get(&hashed.hash).as_ref());
             self.sync.mark(&entry.path, mark.clone());
         }
-        if mark == DerivedMark::Missing && wanted && entry.kind.extracts_text() {
+        // A linked workspace makes no text itself: its server's is fetched, like a
+        // transcript.
+        let linked = settings.remote.is_linked();
+        if mark == DerivedMark::Missing && wanted && entry.kind.extracts_text() && !linked {
             mark = self.extract_text(entry, &hashed.hash).await;
         }
         match mark {
@@ -470,13 +503,22 @@ impl Session {
                 },
             },
             DerivedMark::Failed { config } => {
-                if wanted && entry.kind.is_media() && config != settings.media_signature() {
+                if wanted
+                    && entry.kind.is_media()
+                    && config != settings.media_signature()
+                    && !self.sync.waits(&entry.path)
+                {
                     self.sync.enqueue(&entry.path, false);
                 }
                 reference(entry)
             }
             DerivedMark::Missing | DerivedMark::Unchecked => {
-                if wanted && entry.kind.is_media() {
+                let asked = if linked {
+                    !self.sync.server_declined(&hashed.hash)
+                } else {
+                    entry.kind.is_media()
+                };
+                if wanted && asked && !self.sync.waits(&entry.path) {
                     self.sync.enqueue(&entry.path, false);
                 }
                 reference(entry)
@@ -698,22 +740,26 @@ impl Session {
         retry
     }
 
-    /// Returns true when the job could not be done yet and should be queued
-    /// again in a while.
-    async fn run_media_job(&self, job: MediaJob) -> bool {
+    /// Returns how to ask again when the job could not be done yet and should be queued
+    /// again in a while: as a request to make the text anew, or not.
+    async fn run_media_job(&self, job: MediaJob) -> Option<bool> {
         let path = job.path;
         let index = self.index();
-        let Some(entry) = index.entry(&path).filter(|e| e.kind.is_media()) else {
+        let settings = self.settings();
+        let linked = settings.remote.is_linked();
+        let Some(entry) = index
+            .entry(&path)
+            .filter(|e| e.kind.is_media() || (linked && e.kind.extracts_text()))
+        else {
             lock(&self.sync.jobs).remove(&path);
-            return false;
+            return None;
         };
         lock(&self.sync.jobs).insert(path.clone(), Job::Processing);
         self.emit(Event::Meta { path: path.clone() });
         self.emit(Event::Status);
 
-        let settings = self.settings();
         let planned = match self.workspace.abs(&path) {
-            Ok(abs) if !settings.remote.is_linked() => {
+            Ok(abs) if !linked => {
                 media::planned_stages(
                     entry.kind,
                     &abs,
@@ -726,15 +772,21 @@ impl Session {
         };
         self.sync.begin_stages(planned);
         let later = match self.describe_media(entry, job.force).await {
-            Ok(done) => !done,
+            Ok(Tried::Done) => None,
+            Ok(Tried::Later) => Some(job.force),
+            Ok(Tried::Asked) => Some(false),
             Err(e) => {
                 tracing::warn!("could not process {path}: {e}");
-                false
+                None
             }
         };
 
         self.sync.progress.store(NO_PROGRESS, Ordering::Relaxed);
         self.sync.end_stages();
+        if later.is_some() {
+            // Before the job is gone: the pass this ends with must not ask at once.
+            lock(&self.sync.waiting).insert(path.clone());
+        }
         lock(&self.sync.jobs).remove(&path);
         self.sync.save(&self.workspace.data_dir());
         self.emit(Event::Meta { path });
@@ -743,13 +795,13 @@ impl Session {
         later
     }
 
-    /// Whether text is made of files of this kind. A linked workspace takes
-    /// whatever its server has for its media.
+    /// Whether text is made of files of this kind. A linked workspace makes none itself
+    /// and takes whatever its server has.
     pub(crate) fn wants_media(&self, kind: Kind) -> bool {
         let settings = self.settings();
         let linked = settings.remote.is_linked();
         match kind {
-            Kind::Pdf | Kind::Document => settings.media.pdf_text,
+            Kind::Pdf | Kind::Document => linked || settings.media.pdf_text,
             Kind::Image => linked || settings.media.image == MediaMode::Advanced,
             Kind::Audio => linked || settings.media.audio == MediaMode::Advanced,
             Kind::Video => linked || settings.media.video == MediaMode::Advanced,
@@ -758,22 +810,21 @@ impl Session {
     }
 
     /// What the server this workspace is linked to holds for a file's
-    /// content, with the names its speakers were given there. `None`:
-    /// nothing final yet, ask again later.
+    /// content, with the names its speakers were given there.
     async fn described_by_server(
         &self,
         server: &crate::remote::Server,
         remote_workspace: &str,
         hash: &str,
-    ) -> Option<Result<(Described, Names)>> {
+    ) -> Answer {
         let remote = match server.derived(remote_workspace, hash).await {
             Ok(Some(remote)) => remote,
-            Ok(None) => return None,
+            Ok(None) => return Answer::Later,
             // Offline is not an answer about the file.
-            Err(Error::Unavailable(_)) => return None,
-            Err(e) => return Some(Err(e)),
+            Err(Error::Unavailable(_)) => return Answer::Later,
+            Err(e) => return Answer::Final(Err(e)),
         };
-        Some(match (remote.status.as_str(), remote.text) {
+        Answer::Final(match (remote.status.as_str(), remote.text) {
             ("done", Some(text)) => Ok((
                 Described {
                     text: remote.template.unwrap_or(text),
@@ -784,9 +835,7 @@ impl Session {
                 },
                 remote.names,
             )),
-            ("none", _) => Err(Error::unavailable(
-                "the server does not process this kind of file: set it to advanced there",
-            )),
+            ("none", _) => return Answer::Declined,
             (_, _) => Err(Error::unavailable(format!(
                 "the server could not process it: {}",
                 remote.error.unwrap_or_else(|| "no reason given".into())
@@ -796,27 +845,56 @@ impl Session {
 
     /// Process one media file and store the text, or the reason it failed,
     /// under the file's content hash. A failed second run keeps the text of
-    /// the first: it was paid for and is still true of the file. Returns
-    /// false when nothing could be decided yet.
-    pub(crate) async fn describe_media(&self, entry: &Entry, force: bool) -> Result<bool> {
+    /// the first: it was paid for and is still true of the file.
+    ///
+    /// In a linked workspace nothing is made here: the server's text is fetched, and a
+    /// request to make it anew is handed to the server.
+    async fn describe_media(&self, entry: &Entry, force: bool) -> Result<Tried> {
         let hashed = self.hash_entry(entry).await?;
-        let previous = self.derived.get(&hashed.hash).filter(|d| d.text.is_some());
-        if !force && previous.is_some() {
-            return Ok(true);
-        }
         let settings = self.settings();
+        let linked = settings.remote.is_linked();
+        let previous = self.derived.get(&hashed.hash).filter(|d| d.text.is_some());
+        if !force && previous.is_some() && !(linked && self.sync.awaited(&hashed.hash)) {
+            return Ok(Tried::Done);
+        }
         let config = settings.media_signature();
         let outcome = match self.remote_target() {
+            Some((server, remote_workspace)) if force => {
+                // Asked for by a person: the server makes it, as it makes all the text of a
+                // linked workspace. Its answer is fetched once it has one.
+                return match server.process_media(&remote_workspace, &entry.path).await {
+                    Ok(()) => {
+                        lock(&self.sync.declined).remove(&hashed.hash);
+                        lock(&self.sync.awaited).insert(hashed.hash);
+                        Ok(Tried::Asked)
+                    }
+                    // The file has not reached the server yet, or the server is away.
+                    Err(Error::NotFound(_) | Error::Unavailable(_)) => Ok(Tried::Later),
+                    Err(e) => Err(e),
+                };
+            }
             // Same content, same answer: the server's work is not done twice.
             Some((server, remote_workspace)) => {
                 match self
                     .described_by_server(&server, &remote_workspace, &hashed.hash)
                     .await
                 {
-                    Some(outcome) => outcome,
-                    None => return Ok(false),
+                    Answer::Later => return Ok(Tried::Later),
+                    // Not a failure: the file shows as one no text is made of, and a
+                    // person may still ask for it.
+                    Answer::Declined => {
+                        lock(&self.sync.awaited).remove(&hashed.hash);
+                        lock(&self.sync.declined).insert(hashed.hash, Instant::now());
+                        return Ok(Tried::Done);
+                    }
+                    Answer::Final(outcome) => {
+                        lock(&self.sync.awaited).remove(&hashed.hash);
+                        outcome
+                    }
                 }
             }
+            // Linked, and the connection is not on this device: nothing is made here.
+            None if linked => return Ok(Tried::Done),
             None => {
                 let processor =
                     MediaProcessor::new(settings.llm.effective(), settings.stt.effective())
@@ -847,7 +925,7 @@ impl Session {
                 kind: entry.kind,
                 text: Some(described.text),
                 error: None,
-                model: Some(described.model),
+                model: Some(described.model).filter(|model| !model.is_empty()),
                 config,
                 processed_at: crate::now_ms(),
                 speakers: described.speakers,
@@ -873,7 +951,7 @@ impl Session {
         };
         self.derived.put(&derived)?;
         self.sync.mark(&entry.path, DerivedMark::of(Some(&derived)));
-        Ok(true)
+        Ok(Tried::Done)
     }
 }
 
@@ -881,8 +959,44 @@ impl Session {
 const NO_PROGRESS: u8 = u8::MAX;
 /// Stored in the stage cell while no stage of a job is running.
 const NO_STAGE: u8 = u8::MAX;
-/// How long a media job waits before asking again for something that was not ready.
-const MEDIA_RETRY: Duration = Duration::from_secs(30);
+/// How long a media job waits before asking again for something that was not ready, in
+/// milliseconds.
+static MEDIA_RETRY_MS: AtomicU64 = AtomicU64::new(30_000);
+
+fn media_retry() -> Duration {
+    Duration::from_millis(MEDIA_RETRY_MS.load(Ordering::Relaxed))
+}
+
+/// Sets how long a file whose text was not ready waits to be asked about again. For
+/// tests, which cannot wait half a minute.
+#[doc(hidden)]
+pub fn retry_media_after(wait: Duration) {
+    let millis = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+    MEDIA_RETRY_MS.store(millis, Ordering::Relaxed);
+}
+
+/// How long a server's word that it makes no text of a file is taken before it is asked
+/// again.
+const DECLINED_FOR: Duration = Duration::from_secs(600);
+
+/// What came of a try at a file's text.
+enum Tried {
+    /// Decided: the text, or the reason there is none, is on record, or nothing is to do.
+    Done,
+    /// Nothing final yet: tried again in a while, the same way.
+    Later,
+    /// The server was asked to make the text: its answer is fetched in a while.
+    Asked,
+}
+
+/// What a server said about the text of a file's content.
+enum Answer {
+    /// Nothing final yet.
+    Later,
+    /// It makes no text of this kind of file.
+    Declined,
+    Final(Result<(Described, Names)>),
+}
 
 fn cap(mut content: String) -> String {
     if content.len() > DOC_MAX_BYTES {

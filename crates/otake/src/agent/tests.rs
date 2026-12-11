@@ -565,47 +565,62 @@ async fn a_plugins_tool_that_changes_something_waits_in_the_plan() {
         "written by the sample"
     );
 
-    // MCP: the tools are listed, and called by name.
+    // MCP: the tools of the plugin are tools of the server, listed and called by name.
     let session = harness.state.session(&harness.id).await.unwrap();
     let who = |access| crate::mcp::Who {
         caller: crate::state::Caller::token(access, "t1", "test"),
         local: false,
         origin: String::new(),
     };
-    let call = |name: &str, args: Value| {
-        let args = args.as_object().cloned().unwrap_or_default();
-        crate::mcp::invocation_of(name, &args).expect("a call")
-    };
-    let writer = who(crate::instance::Access::Write);
-    let listed = crate::mcp::run(&harness.state, &writer, call("plugin_tools", json!({})))
-        .await
-        .expect("a list");
-    assert!(
-        listed.text.contains("sample_note (Sample, changes data)"),
-        "{}",
-        listed.text
+    let (reader, writer) = (
+        who(crate::instance::Access::Read),
+        who(crate::instance::Access::Write),
     );
-    let counted = crate::mcp::run(
-        &harness.state,
-        &who(crate::instance::Access::Read),
-        call("plugin_call", json!({"tool": "sample_count"})),
-    )
-    .await
-    .expect("a count");
-    assert!(counted.text.starts_with("Called "), "{}", counted.text);
-    let note = json!({"tool": "sample_note", "arguments": {"path": "By MCP.md", "text": "hello"}});
-    let refused = crate::mcp::run(
-        &harness.state,
-        &who(crate::instance::Access::Read),
-        call("plugin_call", note.clone()),
+    let ask = |who: crate::mcp::Who, method: &str, params: Value| {
+        let state = harness.state.clone();
+        let message = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        async move {
+            crate::mcp::handle(&state, &who, message)
+                .await
+                .expect("an answer")["result"]
+                .clone()
+        }
+    };
+    let names = |listed: &Value| -> Vec<String> {
+        listed["tools"]
+            .as_array()
+            .expect("the tools")
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .filter(|name| name.starts_with("sample_"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let listed = ask(writer.clone(), "tools/list", json!({})).await;
+    assert_eq!(names(&listed), ["sample_count", "sample_note"]);
+    // A connection that only reads is not shown what changes something.
+    let listed = ask(reader.clone(), "tools/list", json!({})).await;
+    assert_eq!(names(&listed), ["sample_count"]);
+
+    let call = |name: &str, arguments: Value| json!({"name": name, "arguments": arguments});
+    let counted = ask(
+        reader.clone(),
+        "tools/call",
+        call("sample_count", json!({})),
     )
     .await;
+    assert_eq!(counted["isError"], false, "{counted}");
     assert!(
-        refused.is_err(),
-        "a connection that only reads changes nothing"
+        counted["content"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("Called ")),
+        "{counted}"
     );
-    crate::mcp::run(&harness.state, &writer, call("plugin_call", note))
-        .await
-        .expect("written");
+    let note = json!({"path": "By MCP.md", "text": "hello"});
+    let refused = ask(reader, "tools/call", call("sample_note", note.clone())).await;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(session.read_note("By MCP.md").is_err());
+    let written = ask(writer, "tools/call", call("sample_note", note)).await;
+    assert_eq!(written["isError"], false, "{written}");
     assert_eq!(session.read_note("By MCP.md").unwrap().content, "hello");
 }
