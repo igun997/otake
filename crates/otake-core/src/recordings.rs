@@ -475,6 +475,7 @@ impl Session {
         let screens = self
             .screens_of(entry, &client, &llm.model, length_secs, &step)
             .await;
+        let terms: Vec<String> = self.terms().into_iter().map(|term| term.term).collect();
         let example = self
             .text_named_by(&self.settings().minutes.example, minutes::EXAMPLE_CHARS)
             .await
@@ -492,6 +493,7 @@ impl Session {
             screens: &screens,
             language: &llm.language,
             example: example.as_deref(),
+            terms: &terms,
         };
         let note = minutes::write(&client, &llm.model, &request, &step).await?;
 

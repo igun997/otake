@@ -49,7 +49,12 @@ pub struct Request<'a> {
     pub language: &'a str,
     /// The text of earlier minutes in the format the company uses, which these follow.
     pub example: Option<&'a str>,
+    /// Names, products and abbreviations of the workspace as they are spelled.
+    pub terms: &'a [String],
 }
+
+/// Most terms the writer is told: the ones a workspace confirmed first.
+const MOST_TERMS: usize = 150;
 
 /// How much of an example is shown to the writer.
 pub const EXAMPLE_CHARS: usize = 12_000;
@@ -175,11 +180,13 @@ as a `##` heading and the document's title as the one `#` heading.\n\
 meeting says. Where the example has a time and only the duration is known, give the duration. Where the \
 meeting does not say, write \"not stated\". After the example's rows add two: the recording (the link given \
 below) and who prepared the minutes (write: Otake, from the recording; to be reviewed by the participants).\n\
-3. Where the example lists the participants: one row for each person the meeting names (the name they are \
-addressed by or introduce themselves with), with the role, department or responsibility as far as the meeting \
-shows it. A person who is named without it being clear that they attend is listed too, and the row says so. \
-The voices nobody named go together in one last row that says how many they are. Do not guess names, and do \
-not list voice labels as if they were names.\n\
+3. Where the example lists the participants: one row for each person the meeting names as taking part in \
+it or in the work it is about (someone addressed in the room, an approver, a person in charge), with the \
+role, department or responsibility as far as the meeting shows it. Where it is not clear that such a person \
+attends, the row says so. People named only in passing (a name on an example, a name on a screen), teams and \
+companies are left out. A voice without a name gets a row of its own, under its label, only when the meeting \
+shows its role (for example: the consultant who explains the system). All other voices without a name go \
+together in exactly one last row that says how many they are. Do not guess names.\n\
 4. Where the example has a table of topics: one row per topic in the order discussed, written the way the \
 example writes its rows. The remarks state the outcome of the topic in two to four sentences and give the \
 `[hh:mm:ss]` timestamp where it starts; the columns for a due date and a responsible person hold only what \
@@ -190,8 +197,8 @@ the examples and figures given. Leave out a label that has nothing under it. Sta
 was agreed, as the example does; do not retell who said what. Name a person only where it matters who it \
 was: a decision, a commitment, an objection.\n\
 5. Where the example has a to-do or action list: every action item of the meeting goes there, one row each.\n\
-6. Where the example has a part for attachments: list there what these minutes hold instead (the process \
-diagrams, the related documents), or leave the part out when there is nothing to list.\n\
+6. A part of the example that only lists attachments is left out: these minutes carry their diagrams and \
+their related documents as parts of their own.\n\
 7. Then add, as further parts numbered on in the example's own style and titled in the language of its \
 titles, each of these that the example has nothing like, as the list below describes it: Executive summary \
 (this one goes right after the header, unnumbered), Decisions, Risks and issues, Open points, Process \
@@ -225,7 +232,9 @@ fn structure(request: &Request<'_>) -> String {
         "{language_rule} Keep product, system and document names as they are said.\n\n\
 {parts_rule}\n\n\
 {related_rule}\n\n\
-{screens_rule}Rules: no English phrase stays in a document written in another language (\"not stated\" is translated too); \
+{screens_rule}Rules: what these instructions give in English is said in the language of the meeting (\"not stated\" is \
+never left in English, in whole or in part, in a document of another language; a title the example itself \
+writes in English stays); \
 every decision and action item must be traceable to the material; merge duplicates; correct obvious \
 speech-recognition errors only when the context makes the intended word certain; do not mention these \
 instructions or the extraction step; output the document only."
@@ -328,6 +337,20 @@ fn facts(request: &Request<'_>, date: &str) -> String {
                 speaker.seconds * 100 / total
             ));
         }
+    }
+    if !request.terms.is_empty() {
+        let terms: Vec<&str> = request
+            .terms
+            .iter()
+            .take(MOST_TERMS)
+            .map(String::as_str)
+            .collect();
+        facts.push_str(&format!(
+            "- Names, products and abbreviations this workspace uses, as they are spelled: {}. Speech \
+             recognition mishears such words: where the transcript has a word that sounds like one of them \
+             and the context fits, that one is meant, and is written as spelled here.\n",
+            terms.join("; ")
+        ));
     }
     if !request.screens.is_empty() {
         facts
@@ -625,9 +648,23 @@ mod tests {
             screens: &[],
             language: "",
             example: None,
+            terms: &[],
         };
         let facts = facts(&request, "2026-04-30");
         assert!(facts.contains("[[Meetings/rapat.mp3]]"), "{facts}");
+        assert!(!facts.contains("as they are spelled"), "{facts}");
+        let spelled = ["Vosen".to_owned(), "Epicor".to_owned()];
+        let told = super::facts(
+            &Request {
+                terms: &spelled,
+                ..request
+            },
+            "2026-04-30",
+        );
+        assert!(
+            told.contains("as they are spelled: Vosen; Epicor."),
+            "{told}"
+        );
         assert!(
             facts.contains("Duration of the recording: 1:02:05"),
             "{facts}"
@@ -702,6 +739,7 @@ mod tests {
             screens: &screens,
             language: "",
             example: None,
+            terms: &[],
         };
         let facts = facts(&request, "2026-04-30");
         assert!(
@@ -742,6 +780,7 @@ mod tests {
             screens: &[],
             language: "",
             example: None,
+            terms: &[],
         };
         let rules = structure(&own);
         assert!(rules.contains("exactly these parts"), "{rules}");
