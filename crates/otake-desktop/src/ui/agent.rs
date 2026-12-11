@@ -769,7 +769,7 @@ pub fn send_button(
 }
 
 /// A run's request as the person wrote it: a bubble on accent-tint, to the right.
-pub fn ask_bubble(ask: &str, scope: &str, palette: &Palette) -> Div {
+pub fn ask_bubble(ask: &str, scope: &str, attached: &[String], palette: &Palette) -> Div {
     let mut bubble = div()
         .max_w(px(320.))
         .px(px(14.))
@@ -788,6 +788,19 @@ pub fn ask_bubble(ask: &str, scope: &str, palette: &Palette) -> Div {
                 .text_size(theme::TEXT_CAPTION)
                 .text_color(palette.text_muted)
                 .child(SharedString::from(scope.to_owned())),
+        );
+    }
+    if !attached.is_empty() {
+        let names: Vec<&str> = attached
+            .iter()
+            .map(|path| path.rsplit('/').next().unwrap_or(path))
+            .collect();
+        bubble = bubble.child(
+            div()
+                .mt(px(4.))
+                .text_size(theme::TEXT_CAPTION)
+                .text_color(palette.text_muted)
+                .child(SharedString::from(format!("With {}", names.join(", ")))),
         );
     }
     div().w_full().flex().justify_end().child(bubble)

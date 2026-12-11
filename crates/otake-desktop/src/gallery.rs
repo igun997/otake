@@ -1196,7 +1196,12 @@ fn agent_sections(cx: &App) -> Vec<AnyElement> {
                 .flex()
                 .flex_col()
                 .gap(px(12.))
-                .child(parts::ask_bubble(&running.ask, &running.scope, &palette))
+                .child(parts::ask_bubble(
+                    &running.ask,
+                    &running.scope,
+                    &running.attached,
+                    &palette,
+                ))
                 .child(parts::steps(&running, &Arrivals::default(), &palette))
                 .into_any_element(),
             parts::steps_fold(&view, false, &Arrivals::default(), &palette, |_, _| {})

@@ -415,14 +415,29 @@ impl SttSettings {
 pub struct MinutesSettings {
     /// Folder meeting minutes are created in.
     pub folder: String,
+    /// A file of the workspace with the minutes of an earlier meeting, in the format the
+    /// company uses: new minutes follow its parts, headings and table columns. `""`: the
+    /// format Otake has.
+    pub example: String,
 }
 
 impl Default for MinutesSettings {
     fn default() -> Self {
         MinutesSettings {
             folder: "Meetings".into(),
+            example: String::new(),
         }
     }
+}
+
+/// How the people of a workspace keep their documents.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RulesSettings {
+    /// A file of the workspace that says which folders there are, what belongs in each, how
+    /// documents are named and which documents come from which. The agent files and makes
+    /// documents by it. `""`: no rules.
+    pub file: String,
 }
 
 /// The link of this workspace to the same workspace on another Otake.
@@ -484,6 +499,7 @@ pub struct Settings {
     pub stt: SttSettings,
     pub llm: LlmSettings,
     pub minutes: MinutesSettings,
+    pub rules: RulesSettings,
     pub daily: DailySettings,
     pub attachments: AttachmentSettings,
     /// Changed through the link routes, not through the settings document.
@@ -713,6 +729,8 @@ impl Settings {
         self.daily.folder = crate::paths::normalize(self.daily.folder.trim())?;
         self.attachments.folder = crate::paths::normalize(self.attachments.folder.trim())?;
         self.minutes.folder = crate::paths::normalize(self.minutes.folder.trim())?;
+        self.minutes.example = crate::paths::normalize(self.minutes.example.trim())?;
+        self.rules.file = crate::paths::normalize(self.rules.file.trim())?;
         let format = self.daily.format.trim();
         let bad_format = format.is_empty()
             || format.contains('/')

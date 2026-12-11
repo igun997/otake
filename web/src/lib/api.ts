@@ -107,7 +107,8 @@ export type Settings = {
     /** Read only: fields the server's configuration fixes. */
     overridden: EndpointField[];
   };
-  minutes: { folder: string };
+  minutes: { folder: string; example: string };
+  rules: { file: string };
   daily: { folder: string; format: string };
   attachments: { folder: string };
 };
@@ -490,7 +491,8 @@ export const api = {
 
   // The agent of the workspace
   agent: () => request<AgentState>(wsUrl('/agent')),
-  agentRun: (ask: string, scope: string) => request<Run>(wsUrl('/agent/runs'), { json: { ask, scope } }),
+  agentRun: (ask: string, scope: string, attachments: string[] = []) =>
+    request<Run>(wsUrl('/agent/runs'), { json: { ask, scope, attachments } }),
   agentRunGet: (run: string) => request<Run>(wsUrl(`/agent/runs/${run}`)),
   agentApply: (run: string, items: number[]) => request<Run>(wsUrl(`/agent/runs/${run}/apply`), { json: { items } }),
   agentPin: (run: string, pinned: boolean) =>
@@ -572,6 +574,8 @@ export type Run = {
   applying: boolean;
   error: string | null;
   pinned: boolean;
+  /** Files that came with the request, in the workspace. */
+  attached: string[];
 };
 
 /** `ready` is false when no chat model is set up. */

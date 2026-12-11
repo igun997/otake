@@ -2,7 +2,7 @@
   // The agent's composer. A card: the text on top, growing with what is typed; under it the
   // folder the agent looks at and the send button. `pill` is the one-row kind of the dock.
   // While the agent works a rainbow circles its edge.
-  import { ArrowUp, ChevronDown, FolderClosed, X } from '@lucide/svelte';
+  import { ArrowUp, ChevronDown, FolderClosed, Paperclip, X } from '@lucide/svelte';
   import { agent } from '../stores/agent.svelte';
   import { session } from '../stores/session.svelte';
   import { workspace } from '../stores/workspace.svelte';
@@ -51,7 +51,15 @@
         : `Ask about ${basename(agent.scope)}`,
   );
 
-  const idle = $derived(agent.busy || !agent.ready || agent.draft.trim() === '');
+  const idle = $derived(agent.busy || !agent.ready || agent.draft.trim() === '' || agent.sending);
+
+  function picked(event: Event & { currentTarget: HTMLInputElement }): void {
+    const input = event.currentTarget;
+    const files = [...(input.files ?? [])];
+    // Cleared, so that picking the same file again is a pick.
+    input.value = '';
+    if (files.length > 0) void agent.attach(files);
+  }
 
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
@@ -102,7 +110,25 @@
         {autofocus}
         onkeydown={onKey}
       ></textarea>
+      {#if agent.attached.length > 0}
+        <ul class="files" aria-label="Attached files">
+          {#each agent.attached as file (file.key)}
+            <li class="file" class:sending={file.path === ''}>
+              <span class="name">{file.name}</span>
+              {#if file.path === ''}<span class="spinner" role="status" aria-label="Sending {file.name}"></span>{/if}
+              <button type="button" class="drop" aria-label="Remove {file.name}" onclick={() => agent.detach(file.key)}>
+                <X size={12} aria-hidden="true" />
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
       <div class="tools">
+        <label class="attach" title="Attach files: documents, pictures, recordings">
+          <Paperclip size={16} aria-hidden="true" />
+          <span class="sr-only">Attach files</span>
+          <input class="sr-only" type="file" multiple disabled={!agent.ready} onchange={picked} />
+        </label>
         {#if !pill}
           <label class="scope" title="What the agent looks at">
             <FolderClosed size={14} aria-hidden="true" />
@@ -278,6 +304,64 @@
     color: var(--text);
   }
 
+  /* The file input is the real control, hidden the way a screen reader still finds it; the label is its face. */
+  .attach {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: background-color var(--transition);
+  }
+
+  .attach:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+
+  .attach:has(input:focus-visible) {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  .files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .file {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    padding: 0 4px 0 10px;
+    border-radius: 999px;
+    background: var(--bg-sunken);
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+
+  .file .name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .file .spinner {
+    flex: none;
+    width: 12px;
+    height: 12px;
+  }
+
   .note {
     flex: 1;
     min-width: 0;
@@ -328,6 +412,7 @@
 
   .pill .box {
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: flex-end;
     gap: 8px;
     padding: 8px 8px 8px 18px;
@@ -337,7 +422,13 @@
     padding-inline-start: 8px;
   }
 
+  .pill .files {
+    order: -1;
+    flex: 1 1 100%;
+  }
+
   .pill textarea {
+    flex: 1 1 0;
     padding: 6px 0;
     max-block-size: 5lh;
   }
@@ -350,6 +441,11 @@
 
     .scope {
       height: 40px;
+    }
+
+    .attach {
+      width: 44px;
+      height: 44px;
     }
 
     .in-use {

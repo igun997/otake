@@ -15,6 +15,8 @@ pub struct FilesForm {
     daily_format: Entity<InputState>,
     attachments: Entity<InputState>,
     minutes: Entity<InputState>,
+    example: Entity<InputState>,
+    rules: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -25,13 +27,15 @@ impl FilesForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> FilesForm {
-        let (folder, format, attachments, minutes) = {
+        let (folder, format, attachments, minutes, example, rules) = {
             let value = draft.read(cx).value();
             (
                 value.text("daily.folder").to_owned(),
                 value.text("daily.format").to_owned(),
                 value.text("attachments.folder").to_owned(),
                 value.text("minutes.folder").to_owned(),
+                value.text("minutes.example").to_owned(),
+                value.text("rules.file").to_owned(),
             )
         };
         let (daily_folder, folder_sub) = text_input(
@@ -70,13 +74,40 @@ impl FilesForm {
             window,
             cx,
         );
+        let (example, example_sub) = text_input(
+            example,
+            "None",
+            false,
+            &draft,
+            |draft, text| draft.set("minutes.example", text),
+            window,
+            cx,
+        );
+        let (rules, rules_sub) = text_input(
+            rules,
+            "None",
+            false,
+            &draft,
+            |draft, text| draft.set("rules.file", text),
+            window,
+            cx,
+        );
         FilesForm {
             editable,
             daily_folder,
             daily_format,
             attachments,
             minutes,
-            _subscriptions: vec![folder_sub, format_sub, attachments_sub, minutes_sub],
+            example,
+            rules,
+            _subscriptions: vec![
+                folder_sub,
+                format_sub,
+                attachments_sub,
+                minutes_sub,
+                example_sub,
+                rules_sub,
+            ],
         }
     }
 }
@@ -115,6 +146,22 @@ impl Render for FilesForm {
                 div()
                     .w_full()
                     .child(TextField::new(&self.minutes).disabled(!editable)),
+                cx,
+            ))
+            .child(setting(
+                "Example minutes",
+                "A file with minutes in the format your company uses. New minutes follow its parts and add what it lacks. Empty: Otake's own format.",
+                div()
+                    .w_full()
+                    .child(TextField::new(&self.example).disabled(!editable)),
+                cx,
+            ))
+            .child(setting(
+                "Documentation rules",
+                "A file that says which folders there are, what goes in each and how documents follow from each other. The agent files and makes documents by it. Empty: no rules.",
+                div()
+                    .w_full()
+                    .child(TextField::new(&self.rules).disabled(!editable)),
                 cx,
             ))
     }

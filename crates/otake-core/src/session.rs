@@ -285,7 +285,7 @@ impl Session {
             .clone()
     }
 
-    pub(crate) fn settings(&self) -> Settings {
+    pub fn settings(&self) -> Settings {
         self.settings
             .read()
             .unwrap_or_else(PoisonError::into_inner)

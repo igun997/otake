@@ -60,6 +60,7 @@ icon_assets!(
         PinOff,
         PanelLeft,
         PanelRight,
+        Paperclip,
         PenLine,
         Play,
         Plus,

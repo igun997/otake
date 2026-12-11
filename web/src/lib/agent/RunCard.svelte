@@ -123,6 +123,9 @@
 {:else}
   <li class="run" class:fresh>
     <p class="ask">{run.ask}</p>
+    {#if run.attached.length > 0}
+      <p class="attached">With {run.attached.map((path) => path.split('/').pop()).join(', ')}</p>
+    {/if}
 
     <!-- Once a run has ended its steps fold into one line that opens. -->
     {#if !running && run.steps.length > 0}
@@ -178,6 +181,15 @@
   }
 
   /* The request, on the side of the person who made it. */
+  .attached {
+    align-self: flex-end;
+    max-width: 85%;
+    margin: 0;
+    font-size: 13px;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+
   .ask {
     align-self: flex-end;
     max-width: 85%;

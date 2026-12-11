@@ -113,7 +113,7 @@ impl Dock {
         let text = self.input.read(cx).value().to_string();
         let text = text.trim().to_owned();
         let agent = self.agent.read(cx);
-        if text.is_empty() || agent.busy() || !agent.ready() {
+        if text.is_empty() || agent.busy() || !agent.ready() || agent.sending > 0 {
             return;
         }
         self.agent.update(cx, |agent, cx| {

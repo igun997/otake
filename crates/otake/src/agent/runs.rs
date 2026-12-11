@@ -80,6 +80,9 @@ pub struct Run {
     pub error: Option<String>,
     #[serde(default)]
     pub pinned: bool,
+    /// Files the person attached: they were put in the workspace before the run began.
+    #[serde(default)]
+    pub attached: Vec<String>,
 }
 
 /// A change as the model proposed it: the tool and the arguments it was given.
@@ -294,6 +297,7 @@ mod tests {
                 applying: false,
                 error: None,
                 pinned: false,
+                attached: Vec::new(),
             },
             calls: Vec::new(),
             applied: false,

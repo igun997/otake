@@ -119,7 +119,13 @@ struct RunCreate {
     ask: String,
     #[serde(default)]
     scope: Option<String>,
+    /// Files already in the workspace that the request is about.
+    #[serde(default)]
+    attachments: Vec<String>,
 }
+
+/// Most files one request may bring along.
+const ATTACHED_MAX: usize = 10;
 
 /// `POST /agent/runs`: start a run. It answers at once; the run goes on in its own task.
 async fn run_start(
@@ -147,6 +153,31 @@ async fn run_start(
             "no chat model is set up: set one in the workspace's settings",
         ));
     }
+    if body.attachments.len() > ATTACHED_MAX {
+        return Err(ApiError::invalid(format!(
+            "at most {ATTACHED_MAX} files can come with a request"
+        )));
+    }
+    let mut attached = Vec::new();
+    for path in &body.attachments {
+        let path = paths::normalize_entry(path)?;
+        if session.meta(&path)?.kind == otake_core::kind::Kind::Folder {
+            return Err(ApiError::not_found(format!("no file {path}")));
+        }
+        if !attached.contains(&path) {
+            attached.push(path);
+        }
+    }
+    // What the model is told: the request, then the files, which are in the workspace already.
+    let told = if attached.is_empty() {
+        ask.clone()
+    } else {
+        let list: Vec<String> = attached.iter().map(|path| format!("- {path}")).collect();
+        format!(
+            "{ask}\n\nFiles attached to this request (already in the workspace):\n{}",
+            list.join("\n")
+        )
+    };
     let runs = state.agents.runs_of(&session);
     let id = uuid::Uuid::new_v4().simple().to_string();
     let run = Run {
@@ -163,6 +194,7 @@ async fn run_start(
         applying: false,
         error: None,
         pinned: false,
+        attached,
     };
     runs.start(Stored {
         run: run.clone(),
@@ -179,7 +211,7 @@ async fn run_start(
         scope,
         ask: ask.clone(),
     };
-    tokio::spawn(run::execute(run::Job { ctx, ask }));
+    tokio::spawn(run::execute(run::Job { ctx, ask: told }));
     Ok((StatusCode::ACCEPTED, Json(run)))
 }
 

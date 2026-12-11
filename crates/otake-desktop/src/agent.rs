@@ -22,6 +22,10 @@ pub struct Agent {
     pub error: Option<SharedString>,
     /// The scope a request goes to: "" for the whole workspace, else a folder path.
     pub scope: String,
+    /// Files picked for the next request, by their path in the workspace.
+    pub attached: Vec<String>,
+    /// How many picked files are still on their way to the workspace.
+    pub sending: usize,
     _following: Subscription,
 }
 
@@ -42,6 +46,8 @@ impl Agent {
             state: None,
             error: None,
             scope: String::new(),
+            attached: Vec::new(),
+            sending: 0,
             _following: following,
         };
         agent.load(cx);
@@ -105,12 +111,66 @@ impl Agent {
         .detach();
     }
 
-    /// Asks the agent in `scope` ("" for the whole workspace). The run comes back at once,
-    /// running; its steps arrive as events.
+    /// Puts the picked files of this computer in the workspace (its attachments folder); the
+    /// agent is told of them with the next request.
+    pub fn attach(&mut self, files: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        let (api, id) = {
+            let workspace = self.workspace.read(cx);
+            (workspace.api().clone(), workspace.id().to_owned())
+        };
+        for file in files {
+            let name = file
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let (api, id) = (api.clone(), id.clone());
+            self.sending += 1;
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let read = cx
+                    .background_executor()
+                    .spawn(async move { std::fs::read(file) })
+                    .await
+                    .map_err(|error| error.to_string());
+                let stored = match read {
+                    Ok(bytes) => api
+                        .upload(&id, None, &name, bytes, "application/octet-stream")
+                        .await
+                        .map_err(|error| error.message),
+                    Err(error) => Err(error),
+                };
+                this.update(cx, |this, cx| {
+                    this.sending = this.sending.saturating_sub(1);
+                    match stored {
+                        Ok(entry) => this.attached.push(entry.path),
+                        Err(message) => this.report(format!("{name}: {message}"), cx),
+                    }
+                    cx.emit(AgentChanged::Runs);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        cx.emit(AgentChanged::Runs);
+        cx.notify();
+    }
+
+    /// Takes a picked file off the next request. It stays in the workspace.
+    pub fn detach(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.attached.retain(|known| known != path);
+        cx.emit(AgentChanged::Runs);
+        cx.notify();
+    }
+
+    /// Asks the agent in `scope` ("" for the whole workspace), with the files picked for this
+    /// request. The run comes back at once, running; its steps arrive as events.
     pub fn ask(&mut self, ask: &str, scope: &str, cx: &mut Context<Self>) {
+        let attached = std::mem::take(&mut self.attached);
         let call = {
             let workspace = self.workspace.read(cx);
-            workspace.api().start_run(workspace.id(), ask, scope)
+            workspace
+                .api()
+                .start_run(workspace.id(), ask, scope, &attached)
         };
         self.answer(call, cx, |state, run| {
             state.busy = true;

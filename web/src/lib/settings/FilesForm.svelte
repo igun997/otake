@@ -43,4 +43,30 @@
       <input id="minutes-folder" class="input" bind:value={draft.value.minutes.folder} placeholder="Meetings" />
     </div>
   </div>
+
+  <div class="setting">
+    <div class="setting-text">
+      <label class="setting-label" for="minutes-example">Example minutes</label>
+      <span class="setting-desc">
+        A file with minutes in the format your company uses. New minutes follow its parts and add what it lacks.
+        Empty: Otake's own format.
+      </span>
+    </div>
+    <div class="setting-control">
+      <input id="minutes-example" class="input" bind:value={draft.value.minutes.example} placeholder="None" />
+    </div>
+  </div>
+
+  <div class="setting">
+    <div class="setting-text">
+      <label class="setting-label" for="rules-file">Documentation rules</label>
+      <span class="setting-desc">
+        A file that says which folders there are, what goes in each and how documents follow from each other.
+        The agent files and makes documents by it. Empty: no rules.
+      </span>
+    </div>
+    <div class="setting-control">
+      <input id="rules-file" class="input" bind:value={draft.value.rules.file} placeholder="None" />
+    </div>
+  </div>
 </div>

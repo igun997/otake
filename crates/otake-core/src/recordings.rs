@@ -21,6 +21,9 @@ use crate::terms::{self, Term};
 use crate::workspace::Entry;
 use crate::{diarize, paths, whisper, Error, Result};
 
+/// How much of the rules file the agent is shown.
+const HOUSE_RULES_CHARS: usize = 16_000;
+
 /// A picture of a screen, to go into the workspace next to the minutes.
 struct Picture {
     /// Index of the screen it shows.
@@ -246,6 +249,32 @@ impl Session {
 
     // ----- minutes ----------------------------------------------------
 
+    /// The text of the file a setting names, at most `cap` characters of it; `None` when the
+    /// setting is empty. A Word, PowerPoint or Excel file is read as Markdown.
+    async fn text_named_by(&self, path: &str, cap: usize) -> Result<Option<String>> {
+        if path.is_empty() {
+            return Ok(None);
+        }
+        let abs = self.workspace.abs(path)?;
+        if !abs.is_file() {
+            return Err(Error::not_found(format!("{path} is not in the workspace")));
+        }
+        let text = if Kind::of(path) == Kind::Note {
+            self.workspace.read_text(path)?
+        } else {
+            crate::media::document_text(&abs).await?
+        };
+        Ok(Some(text.chars().take(cap).collect()))
+    }
+
+    /// The rules this workspace keeps its documents by, when it has any.
+    pub async fn house_rules(&self) -> Result<Option<String>> {
+        let file = self.settings().rules.file;
+        self.text_named_by(&file, HOUSE_RULES_CHARS)
+            .await
+            .map_err(|e| Error::unavailable(format!("the documentation rules cannot be read: {e}")))
+    }
+
     /// Where the minutes note of a recording goes.
     fn minutes_path(&self, recording: &str) -> Result<String> {
         let folder = self.settings().minutes.folder;
@@ -410,6 +439,10 @@ impl Session {
         let screens = self
             .screens_of(entry, &client, &llm.model, length_secs, &step)
             .await;
+        let example = self
+            .text_named_by(&self.settings().minutes.example, minutes::EXAMPLE_CHARS)
+            .await
+            .map_err(|e| Error::unavailable(format!("the example minutes cannot be read: {e}")))?;
         let request = minutes::Request {
             transcript: &transcript,
             recording: &entry.path,
@@ -422,6 +455,7 @@ impl Session {
                 .is_some_and(|model| model.contains(crate::media::NAMES_FROM_VIDEO)),
             screens: &screens,
             language: &llm.language,
+            example: example.as_deref(),
         };
         let note = minutes::write(&client, &llm.model, &request, &step).await?;
 

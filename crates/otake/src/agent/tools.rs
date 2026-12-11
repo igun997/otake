@@ -31,6 +31,8 @@ const FACT_MAX: usize = 500;
 const WHY_MAX: usize = 300;
 const MEMORIES_IN_PROMPT: usize = 8;
 const SOURCES_MAX: usize = 10;
+/// How long `decode` waits for a file to be read before it says the file is on its way.
+const DECODE_WAIT: std::time::Duration = std::time::Duration::from_secs(150);
 const READ_TOOLS: [&str; 6] = ["search", "read", "list", "tags", "similar", "history"];
 const PROPOSING: [&str; 8] = [
     "write_note",
@@ -155,6 +157,7 @@ impl Ctx {
             "show" => self.show(&map),
             "remember" => self.remember(&map).await,
             "recall" => self.recall(&map).await,
+            "decode" => self.decode(&map).await,
             name if READ_TOOLS.contains(&name) => self.read(name, map).await,
             name if PROPOSING.contains(&name) => self.propose(name, map),
             name => self.plugin(name, map).await,
@@ -382,6 +385,57 @@ impl Ctx {
         Ok(ToolOutput::text(format!("Remembered as {id}.")))
     }
 
+    /// `decode`: the text of a file Otake can read with its own readers (a Word, PowerPoint or Excel
+    /// file, a picture, a recording), made now when it is not there yet. A short wait: what takes
+    /// longer (a long recording) is said to be on its way, and a later run reads it.
+    async fn decode(&self, map: &Map<String, Value>) -> Outcome {
+        let path =
+            paths::normalize_entry(&text_of(map, "path")?).map_err(|e| invalid(e.to_string()))?;
+        self.check_scope(&path)?;
+        let started = std::time::Instant::now();
+        let mut queued = false;
+        loop {
+            let meta = self.session.meta(&path).map_err(failed)?;
+            let Some(media) = meta.media.as_ref() else {
+                return Err(refused(format!(
+                    "{path} is a {} and has no text Otake can read",
+                    format!("{:?}", meta.kind).to_lowercase()
+                )));
+            };
+            match media.status {
+                "done" => {
+                    let text = media.text.clone().unwrap_or_default();
+                    let model = media.model.as_deref().unwrap_or("Otake's reader");
+                    return Ok(ToolOutput::text(format!(
+                        "Text of {path}, read by {model}:\n\n{}\n\n{}",
+                        cut(&text, RESULT_MAX),
+                        self.reminder()
+                    )));
+                }
+                "failed" if queued || media.error.is_some() => {
+                    return Err(failed(format!(
+                        "{path} could not be read: {}",
+                        media.error.as_deref().unwrap_or("no reason was given")
+                    )));
+                }
+                _ => {}
+            }
+            if !queued {
+                if meta.kind.is_media() {
+                    self.session.process_media(&path).map_err(failed)?;
+                }
+                queued = true;
+            }
+            if started.elapsed() >= DECODE_WAIT {
+                return Ok(ToolOutput::text(format!(
+                    "{path} is being read ({}) and is not ready yet. Say so in the answer, and propose what follows from it (where it is to be filed) for a later run to do once its text exists.",
+                    media.status
+                )));
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+    }
+
     /// `recall`: what earlier runs remembered about a question.
     async fn recall(&self, map: &Map<String, Value>) -> Outcome {
         let query = text_of(map, "query")?;
@@ -426,6 +480,7 @@ fn step_line(name: &str, args: &Value) -> Option<String> {
             "Recalling what is remembered about \"{}\"",
             cut(&text("query"), 80)
         ),
+        "decode" => format!("Reading {} with Otake's own readers", text("path")),
         "remember" => "Remembering a fact".to_owned(),
         "show" => "Writing the answer".to_owned(),
         _ if PROPOSING.contains(&name) => {
@@ -546,6 +601,21 @@ pub(crate) async fn build(ctx: &Ctx) -> Result<Vec<DynamicTool>, String> {
         ctx,
     )?);
     tools.push(tool(
+        "decode",
+        "Read a file with Otake's own readers and get its text: a Word, PowerPoint or Excel file, a picture \
+(described), or a recording (transcribed, with its speakers). It waits a little for the text to be made; a long \
+recording takes longer and is then said to be on its way. Use it for a file that `read` says is not processed, \
+and for the files a person attached to the request."
+            .into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path"],
+            "properties": {"path": {"type": "string", "minLength": 1}},
+        }),
+        ctx,
+    )?);
+    tools.push(tool(
         "remember",
         "Keep a fact for later runs of this workspace, with the workspace paths it comes from and the ids \
 of the remembered facts it belongs with (the ids that recall gives)."
@@ -606,6 +676,7 @@ pub(crate) fn preamble(
     workspace: &str,
     scope: &str,
     date: &str,
+    rules: Option<&str>,
     memories: &[otake_core::adapter::Memory],
 ) -> String {
     let scope_line = if scope.is_empty() {
@@ -641,12 +712,33 @@ say what it is (to see that an Untitled note is empty, or what to call it). Do n
 Then call move or delete once for every change: a change that is only described in the answer cannot \
 be applied. The plan is shown under the answer, so the text says in a line what was found, without \
 listing the changes again.\n\
-- Ask for several tool calls in one turn when they do not depend on each other.\n\
+- Files a person attached to the request are named at its end and are in the workspace already. Read \
+each with `decode` (it works for documents, pictures and recordings), then do what the request says with \
+it: file it where the request or the rules say with `move`, make a document from it with `write_note`, or \
+make minutes of a recording with `create_minutes`. A request that says nothing about where it goes: keep \
+it where it is and say so.\n\
+- Ask for several tool calls in one turn when they do not depend on each other.\
 - Keep a fact worth having for later with remember, with the paths it comes from.\n\
 - Keep the answer short.\n\
 - Write the title, every block and every reason in the language the request is written in, even when \
 the files are in another language. Names and quoted text stay as they are in the files.\n"
     );
+    if let Some(rules) = rules {
+        prompt.push_str(&format!(
+            "\nThe people of this workspace keep their documents by the rules below. They come before \
+your own idea of order whenever you file, name, move or make a document.\n\n<rules>\n{rules}\n</rules>\n\n\
+Using the rules:\n\
+- A document belongs in the folder the rules give for its kind. The folders and their numbering are the \
+rules', not yours: move a file into its folder with `move` (the folder is made by the move), and give it the \
+name the rules ask for. Where the rules say nothing about a file, leave it where it is and say so in a line.\n\
+- Do not rename or move a file only to make names look alike when the rules do not ask for it.\n\
+- The rules say which documents come from which (the flow of the project). To make a document that \
+follows from others, read those first, write it with `write_note` in its folder under the name the rules \
+give, and name the files it was made from at its top. Meeting minutes come from `create_minutes`, which \
+puts them in the minutes folder in the company's own format.\n\
+- Say in the plan's reasons which rule a change follows.\n"
+        ));
+    }
     if !memories.is_empty() {
         prompt.push_str("\nRemembered earlier about this workspace (it may be out of date):\n");
         for memory in memories {

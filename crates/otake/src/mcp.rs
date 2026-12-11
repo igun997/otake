@@ -36,7 +36,8 @@ const INSTRUCTIONS: &str = "Otake is a knowledge base of Markdown notes and atta
 on this machine, with links, tags, search by meaning and meeting minutes made from recordings. \
 Every tool except list_workspaces and create_workspace takes a `workspace` argument (an id or a name), \
 which may be left out while exactly one workspace is registered. To change part of a note use edit_note; \
-to add a recording or another file use upload_file (up to 10 MB), or request_upload and finish_upload for a larger one, then process_media to have it transcribed or described.";
+to add a recording or another file use upload_file (up to 10 MB), or request_upload and finish_upload for a larger one, then process_media to have it transcribed or described. \
+A workspace may keep its documents by rules of its own: call rules before you file, name or make a document.";
 
 /// Longest tool result given to the model, in characters.
 const MAX_RESULT_CHARS: usize = 60_000;
@@ -1182,6 +1183,13 @@ fn tools() -> Vec<ToolDef> {
             hints: CREATE_ONCE,
         },
         ToolDef {
+            name: "rules",
+            title: "Documentation rules",
+            description: "The rules this workspace keeps its documents by, when it has any: which folders there are, what goes in each, how documents are named and which documents come from which. Read them before filing, naming, moving or making a document, and follow them.",
+            input: schema(true, Vec::new(), &[]),
+            hints: READ_ONLY,
+        },
+        ToolDef {
             name: "tags",
             title: "Tags",
             description: "List every tag with how many notes use it, or, with `tag`, the notes that carry that tag or a nested tag below it.",
@@ -1548,6 +1556,7 @@ enum Action {
     Tags {
         tag: Option<String>,
     },
+    Rules,
     Similar {
         path: String,
         limit: usize,
@@ -1689,6 +1698,7 @@ fn parse_call(name: &str, args: &Map<String, Value>) -> Result<Invocation, Strin
         "delete" => in_workspace(Action::Delete {
             path: required_text(args, "path")?,
         }),
+        "rules" => in_workspace(Action::Rules),
         "tags" => in_workspace(Action::Tags {
             tag: text_arg(args, "tag")?
                 .map(|tag| tag.trim().trim_start_matches('#').to_string())
@@ -2018,6 +2028,17 @@ async fn session_tool(
             Output::text(format!("Moved {path} to the workspace trash."))
         }
         Action::Tags { tag } => tags(session, tag),
+        Action::Rules => {
+            let file = session.settings().rules.file;
+            match session.house_rules().await? {
+                Some(rules) => Output::text(format!(
+                    "The documentation rules of this workspace, from {file}:\n\n{rules}"
+                )),
+                None => Output::text(
+                    "This workspace has no documentation rules. An administrator names the file that holds them in Settings, Files.",
+                ),
+            }
+        }
         Action::Similar { path, limit } => similar(session, &checked(&path)?, limit).await?,
         Action::DailyNote => {
             let (path, created) = session.daily().await?;
@@ -2771,7 +2792,7 @@ mod tests {
         let reply =
             answer(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).expect("a reply");
         let tools = reply["result"]["tools"].as_array().expect("a tools array");
-        assert_eq!(tools.len(), 25);
+        assert_eq!(tools.len(), 26);
         for tool in tools {
             assert!(tool["name"].as_str().is_some_and(|name| !name.is_empty()));
             assert!(tool["title"].is_string());
@@ -3102,7 +3123,7 @@ mod tests {
         assert!(writer.contains(&"edit_note".to_owned()));
         assert!(writer.contains(&"create_workspace".to_owned()));
         assert!(!writer.contains(&"update_settings".to_owned()));
-        assert_eq!(names(who(Access::Admin, true)).len(), 25);
+        assert_eq!(names(who(Access::Admin, true)).len(), 26);
 
         // Calling what is hidden is refused in words the model can act on.
         let refused = answer_to(

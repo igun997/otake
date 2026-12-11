@@ -10,7 +10,7 @@ use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     div, px, svg, AnyElement, App, Context, Div, Entity, EventEmitter, Focusable as _, FontWeight,
-    ScrollHandle, SharedString, Subscription, Window,
+    PathPromptOptions, ScrollHandle, SharedString, Subscription, Window,
 };
 
 use crate::agent::{Agent, AgentChanged};
@@ -164,7 +164,7 @@ impl Room {
         let text = self.input.read(cx).value().to_string();
         let text = text.trim().to_owned();
         let agent = self.agent.read(cx);
-        if text.is_empty() || agent.busy() || !agent.ready() {
+        if text.is_empty() || agent.busy() || !agent.ready() || agent.sending > 0 {
             return;
         }
         self.agent.update(cx, |agent, cx| {
@@ -293,17 +293,102 @@ impl Room {
         head
     }
 
+    /// Picks files on this computer to go with the next request.
+    fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        let agent = self.agent.clone();
+        window
+            .spawn(cx, async move |cx| {
+                if let Ok(Ok(Some(files))) = picked.await {
+                    agent.update(cx, |agent, cx| agent.attach(files, cx));
+                }
+            })
+            .detach();
+    }
+
+    /// The files picked for the next request, each with a button that takes it off.
+    fn attached(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let palette = cx.palette().clone();
+        let (attached, sending) = {
+            let agent = self.agent.read(cx);
+            (agent.attached.clone(), agent.sending)
+        };
+        if attached.is_empty() && sending == 0 {
+            return None;
+        }
+        let mut row = div().pl(px(10.)).flex().flex_wrap().gap(px(6.));
+        for (index, path) in attached.into_iter().enumerate() {
+            let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+            let agent = self.agent.clone();
+            row = row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .pl(px(10.))
+                    .pr(px(2.))
+                    .rounded(px(999.))
+                    .bg(palette.bg_tag)
+                    .text_size(theme::TEXT_SMALL)
+                    .text_color(palette.text_muted)
+                    .child(
+                        div()
+                            .max_w(px(220.))
+                            .truncate()
+                            .child(SharedString::from(name.clone())),
+                    )
+                    .child(
+                        ui::icon_button(
+                            ("room-detach", index),
+                            IconName::X,
+                            format!("Remove {name}"),
+                            px(24.),
+                            cx,
+                        )
+                        .on_click(move |_, _, cx| {
+                            agent.update(cx, |agent, cx| agent.detach(&path, cx));
+                        }),
+                    ),
+            );
+        }
+        if sending > 0 {
+            row = row.child(
+                div()
+                    .text_size(theme::TEXT_SMALL)
+                    .text_color(palette.text_muted)
+                    .child(SharedString::from(match sending {
+                        1 => "Sending 1 file…".to_owned(),
+                        n => format!("Sending {n} files…"),
+                    })),
+            );
+        }
+        Some(row)
+    }
+
     /// The composer: a card with the text field on top; under it the scope the agent looks at,
     /// "Working…" while it works, and the round send button.
     fn composer(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = cx.palette().clone();
-        let (ready, busy) = {
+        let (ready, busy, sending) = {
             let agent = self.agent.read(cx);
-            (agent.ready(), agent.busy())
+            (agent.ready(), agent.busy(), agent.sending > 0)
         };
         let empty = self.input.read(cx).value().is_empty();
-        let sendable = ready && !busy && !empty;
+        let sendable = ready && !busy && !empty && !sending;
         let view = cx.entity().downgrade();
+        let attach = ui::icon_button(
+            "room-attach",
+            IconName::Paperclip,
+            "Attach files: documents, pictures, recordings",
+            px(32.),
+            cx,
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.attach(window, cx)));
         let send = parts::send_button("room-send", busy, sendable, &palette, move |window, cx| {
             view.update(cx, |this, cx| this.run(window, cx)).ok();
         });
@@ -321,6 +406,7 @@ impl Room {
             .items_center()
             .gap(px(8.))
             .min_w_0()
+            .child(attach)
             .child(
                 div()
                     .flex_none()
@@ -356,6 +442,7 @@ impl Room {
             .flex_col()
             .gap(px(6.))
             .child(field)
+            .children(self.attached(cx))
             .child(tools);
         parts::busy_ring(
             "room-ring",
@@ -525,7 +612,12 @@ impl Room {
         for run in &runs {
             let ticks = self.ticks.get(&run.id).cloned().unwrap_or_default();
             let mut part = div().flex().flex_col().gap(px(12.));
-            part = part.child(parts::ask_bubble(&run.ask, &run.scope, &palette));
+            part = part.child(parts::ask_bubble(
+                &run.ask,
+                &run.scope,
+                &run.attached,
+                &palette,
+            ));
             if run.state == "running" && !run.steps.is_empty() {
                 part = part.child(parts::steps(run, &self.arrivals, &palette));
             } else if !run.steps.is_empty() {

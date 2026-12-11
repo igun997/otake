@@ -288,7 +288,11 @@ type Settings = {
     language: string;                  // language of the generated text, "" = the model decides
     overridden: ("base_url" | "api_key" | "model")[];   // read only: fixed by the instance
   };
-  minutes: { folder: string };         // where meeting minutes are created, default "Meetings"
+  minutes: {
+    folder: string;                    // where meeting minutes are created, default "Meetings"
+    example: string;                   // a file with minutes in the company's own format, which new minutes follow; "": Otake's format
+  };
+  rules: { file: string };             // a file with the documentation rules of the workspace, which the agent follows; "": none
   daily: { folder: string; format: string /* strftime, default "%Y-%m-%d" */ };
   attachments: { folder: string };     // where uploads from the editor go
 };
@@ -464,7 +468,9 @@ points, and Mermaid diagrams where the meeting described a flow or a schedule. M
 video embed pictures of the screens a topic was about (`![[…/screen-hh-mm-ss.jpg]]`, saved in
 a folder named after the note in the attachments folder; pictures of an earlier run that the
 new minutes no longer show go to the trash). They are written in the language of the
-transcript and never state what the recording does not.
+transcript and never state what the recording does not. When `minutes.example` names a file
+with minutes the company wrote itself (a note, or a Word file), new minutes keep the parts,
+headings and table columns of that file and add the parts above that it lacks.
 
 ## Storage
 
@@ -663,17 +669,22 @@ type Run = {
   applying: boolean;               // a plan is being applied
   error: string | null;            // when failed
   pinned: boolean;                 // shown on home
+  attached: string[];              // files that came with the request, by their path in the workspace
 };
 ```
 
 Runs can be limited to a folder with `scope`. A limited run reads and proposes only inside that folder: its paths outside it are refused as tool errors. Search results are not filtered by the folder; the model is told the limit.
 
-The agent's tools: `search`, `read`, `list`, `tags`, `similar`, `history` and `recall` read at once; `show` gives the answer; `remember` keeps a fact; `write_note`, `append_note`, `edit_note`, `move`, `delete`, `process_media`, `create_minutes` and `daily_note` only add a line to the plan.
+A request can bring files: put them in the workspace first (the upload routes), then name their paths in `attachments` (at most 10). The agent is told of them and reads each with `decode`.
+
+When the settings name a rules file (`rules.file`), its text is part of what the agent is told: it files, names and makes documents by it.
+
+The agent's tools: `search`, `read`, `list`, `tags`, `similar`, `history` and `recall` read at once; `decode` reads a file with Otake's own readers (the text of a Word, PowerPoint or Excel file, the description of a picture, the transcript of a recording), making that text now when it is not there and waiting up to 150 seconds for it; `show` gives the answer; `remember` keeps a fact; `write_note`, `append_note`, `edit_note`, `move`, `delete`, `process_media`, `create_minutes` and `daily_note` only add a line to the plan.
 
 | Route | Body | Answer |
 |---|---|---|
 | `GET /api/w/{id}/agent` | | `{"runs": Run[], "busy": bool, "ready": bool, "suggestions": string[]}`: the latest 50 runs, oldest first. `ready` is false without a chat model. `suggestions`: three or four short requests that fit the workspace |
-| `POST /api/w/{id}/agent/runs` | `{"ask": string, "scope"?: string}` | 202 with the `Run` in state `running`; the run goes on in the background. 400 for an empty ask or one over 2000 characters, 404 for a `scope` that is not a folder, 409 `conflict` while a run of this workspace is going, 503 `unavailable` without a chat model. Needs write access |
+| `POST /api/w/{id}/agent/runs` | `{"ask": string, "scope"?: string, "attachments"?: string[]}` | 202 with the `Run` in state `running`; the run goes on in the background. 400 for an empty ask, one over 2000 characters or more than 10 attachments, 404 for a `scope` that is not a folder or an attachment that is not a file of the workspace, 409 `conflict` while a run of this workspace is going, 503 `unavailable` without a chat model. Needs write access |
 | `GET /api/w/{id}/agent/runs/{run}` | | `Run`, 404 |
 | `POST /api/w/{id}/agent/runs/{run}/apply` | `{"items": number[]}` (indexes of the plan items to do) | 202 with the `Run` (`applying: true`). Items not listed become `skipped`. The listed items run in order as the caller of this request, each becoming `done` or `failed`; one failure does not stop the rest. 409 when the plan was applied before or the run is not `done`; 400 for an index that is not in the plan. Needs write access |
 | `PUT /api/w/{id}/agent/runs/{run}/pin` | `{"pinned": bool}` | `Run`, 404 |
@@ -967,6 +978,7 @@ name; it may be left out while exactly one workspace is registered):
 | `process_media` | `path` | queues one image, audio or video file for the models now, whatever the media mode; `read` it later for the result |
 | `reindex` | `full`? | sends what failed or changed to the knowledge engine again, or everything with `full` |
 | `tags` | `tag`? | all tags with counts, or the notes of one tag |
+| `rules` | | the documentation rules of the workspace (the file `rules.file` of its settings names), or that it has none |
 | `similar` | `path`, `limit`? | notes close in meaning |
 | `daily_note` | | today's daily note, created when missing |
 | `create_minutes` | `path` | meeting minutes of a recording; answers when the note exists |

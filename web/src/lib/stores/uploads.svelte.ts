@@ -89,14 +89,19 @@ class UploadStore {
   /** Aborts the transfer in flight, by item id. */
   #controllers = new Map<number, AbortController>();
   /** Answers the call that queued an item: the name it was stored under, or null when it did not land. */
-  #settlers = new Map<number, (name: string | null) => void>();
+  #settlers = new Map<number, (entry: Entry | null) => void>();
 
   /** Queues `files` for `workspaceId` in `dir`. Resolves with the names stored; the failed ones are left out. */
   async add(workspaceId: string, files: File[], dir: string | undefined): Promise<string[]> {
-    const landed: Promise<string | null>[] = [];
+    return (await this.addEntries(workspaceId, files, dir)).map((entry) => entry.name);
+  }
+
+  /** As `add`, resolving with the entries stored: a caller that needs where each file went. */
+  async addEntries(workspaceId: string, files: File[], dir: string | undefined): Promise<Entry[]> {
+    const landed: Promise<Entry | null>[] = [];
     for (const file of files) {
       const id = this.#next++;
-      const { promise, resolve } = Promise.withResolvers<string | null>();
+      const { promise, resolve } = Promise.withResolvers<Entry | null>();
       this.#settlers.set(id, resolve);
       landed.push(promise);
       this.items.push({
@@ -115,8 +120,8 @@ class UploadStore {
       });
     }
     void this.#pump();
-    const names = await Promise.all(landed);
-    return names.filter((name): name is string => name !== null);
+    const entries = await Promise.all(landed);
+    return entries.filter((entry): entry is Entry => entry !== null);
   }
 
   /** Stops an upload that is queued or in flight, and takes it off the list. What was sent is removed. */
@@ -154,8 +159,8 @@ class UploadStore {
     if (index !== -1) this.items.splice(index, 1);
   }
 
-  #settle(id: number, name: string | null): void {
-    this.#settlers.get(id)?.(name);
+  #settle(id: number, entry: Entry | null): void {
+    this.#settlers.get(id)?.(entry);
     this.#settlers.delete(id);
   }
 
@@ -190,7 +195,7 @@ class UploadStore {
       item.state = 'done';
       item.sent = item.size;
       item.path = entry.path;
-      this.#settle(id, entry.name);
+      this.#settle(id, entry);
       if (item.workspaceId === session.workspaceId) void workspace.loadTree().catch((err) => toasts.error(err));
     } catch (err) {
       // A cancelled upload is off the list already; its session is given up all the same.

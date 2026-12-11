@@ -63,11 +63,13 @@ async fn answer(job: Job) -> Result<String, String> {
         .with_base_url(llm.base_url.clone())
         .client()
         .chat(llm.model.clone());
+    let rules = ctx.session.house_rules().await.map_err(|e| e.to_string())?;
     let memories = tools::memories_for(&ctx.session, &ask).await;
     let preamble = tools::preamble(
         ctx.session.workspace().name(),
         &ctx.scope,
         &chrono::Local::now().format("%Y-%m-%d").to_string(),
+        rules.as_deref(),
         &memories,
     );
     let definitions = tools::build(&ctx).await?;

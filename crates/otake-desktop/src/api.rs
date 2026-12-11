@@ -651,6 +651,9 @@ pub struct Run {
     pub error: Option<String>,
     #[serde(default)]
     pub pinned: bool,
+    /// Files that came with the request, in the workspace.
+    #[serde(default)]
+    pub attached: Vec<String>,
 }
 
 /// What `GET /agent` answers: the latest runs and whether the agent can answer at all.
@@ -2097,11 +2100,12 @@ impl Api {
         self.get(Self::of(ws, "/agent"))
     }
 
-    /// Asks the agent. `scope` is "" for the whole workspace, else a folder path.
-    pub fn start_run(&self, ws: &str, ask: &str, scope: &str) -> Call<Run> {
+    /// Asks the agent. `scope` is "" for the whole workspace, else a folder path;
+    /// `attachments` are files of the workspace the request is about.
+    pub fn start_run(&self, ws: &str, ask: &str, scope: &str, attachments: &[String]) -> Call<Run> {
         self.post(
             Self::of(ws, "/agent/runs"),
-            json!({"ask": ask, "scope": scope}),
+            json!({"ask": ask, "scope": scope, "attachments": attachments}),
         )
     }
 

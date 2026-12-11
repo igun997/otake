@@ -28,6 +28,8 @@ enum Reply {
 #[derive(Default)]
 struct Script {
     replies: Mutex<VecDeque<Reply>>,
+    /// The requests the model was sent, in order.
+    seen: Mutex<Vec<Value>>,
 }
 
 /// Tool calls need ids the model made up: any unique text will do.
@@ -35,9 +37,10 @@ static CALL_IDS: AtomicUsize = AtomicUsize::new(0);
 
 async fn chat(
     axum::extract::State(script): axum::extract::State<Arc<Script>>,
-    Json(_request): Json<Value>,
+    Json(request): Json<Value>,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
+    script.seen.lock().unwrap().push(request);
     let reply = script.replies.lock().unwrap().pop_front();
     match reply {
         Some(Reply::Answer(answer)) => Json(answer).into_response(),
@@ -54,6 +57,7 @@ async fn chat(
 async fn scripted_model(replies: Vec<Reply>) -> (String, Arc<Script>) {
     let script = Arc::new(Script {
         replies: Mutex::new(replies.into()),
+        seen: Mutex::default(),
     });
     let app = Router::new()
         .route("/v1/chat/completions", post(chat))
@@ -150,10 +154,15 @@ struct Harness {
 
 impl Harness {
     async fn new(replies: Vec<Reply>) -> Harness {
+        Harness::scripted(replies).await.0
+    }
+
+    /// The harness and the script its model follows, to see what the model was sent.
+    async fn scripted(replies: Vec<Reply>) -> (Harness, Arc<Script>) {
         let root = tempfile::tempdir().unwrap();
         let (state, id, token) = served(root.path()).await;
         let session = state.session(&id).await.unwrap();
-        let (base_url, _) = scripted_model(replies).await;
+        let (base_url, script) = scripted_model(replies).await;
         session
             .update_settings(json!({
                 "adapter": {"kind": "builtin"},
@@ -161,13 +170,14 @@ impl Harness {
             }))
             .await
             .unwrap();
-        Harness {
+        let harness = Harness {
             app: http::router(state.clone()),
             state,
             id,
             token,
             root,
-        }
+        };
+        (harness, script)
     }
 
     fn uri(&self, rest: &str) -> String {
@@ -623,4 +633,81 @@ async fn a_plugins_tool_that_changes_something_waits_in_the_plan() {
     let written = ask(writer, "tools/call", call("sample_note", note)).await;
     assert_eq!(written["isError"], false, "{written}");
     assert_eq!(session.read_note("By MCP.md").unwrap().content, "hello");
+}
+
+/// The model is given the documentation rules of the workspace and the files that came with
+/// the request, and reads an attached document with `decode`.
+#[tokio::test]
+async fn the_rules_and_the_attached_files_reach_the_model_which_decodes_what_it_is_given() {
+    let (harness, script) = Harness::scripted(vec![
+        calls("decode", json!({"path": "Inbox/memo.txt"})),
+        calls(
+            "move",
+            json!({"from": "Inbox/memo.txt", "to": "03. MOM/memo.txt", "why": "rule 3: minutes go in 03. MOM"}),
+        ),
+        says("Filed the memo by the rules."),
+    ])
+    .await;
+    let session = harness.state.session(&harness.id).await.unwrap();
+    session
+        .create_note("Rules.md", "# Rules\n\nMinutes live in 03. MOM.\n")
+        .await
+        .unwrap();
+    let mut settings = session.settings_view();
+    settings["rules"] = json!({"file": "Rules.md"});
+    session.update_settings(settings).await.unwrap();
+    std::fs::create_dir_all(harness.file("Inbox")).unwrap();
+    std::fs::write(
+        harness.file("Inbox/memo.txt"),
+        "Rapat 22 April: PO harus disetujui.\n",
+    )
+    .unwrap();
+    session
+        .rescan(vec!["Inbox/memo.txt".to_owned()])
+        .await
+        .unwrap();
+
+    // A file that is not in the workspace is refused, and so are too many.
+    let (status, _) = harness
+        .send(
+            Method::POST,
+            "/agent/runs",
+            Some(json!({"ask": "File it", "attachments": ["Inbox/nowhere.txt"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let many: Vec<String> = (0..11).map(|n| format!("f{n}.txt")).collect();
+    let (status, _) = harness
+        .send(
+            Method::POST,
+            "/agent/runs",
+            Some(json!({"ask": "File it", "attachments": many})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, started) = harness
+        .send(
+            Method::POST,
+            "/agent/runs",
+            Some(json!({"ask": "File the attached memo", "attachments": ["Inbox/memo.txt"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    assert_eq!(started["attached"], json!(["Inbox/memo.txt"]));
+    let done = harness.settled(started["id"].as_str().unwrap()).await;
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["plan"][0]["verb"], "Move", "{done}");
+
+    let seen = script.seen.lock().unwrap().clone();
+    let first = seen[0].to_string();
+    assert!(
+        first.contains("Minutes live in 03. MOM."),
+        "the rules: {first}"
+    );
+    assert!(first.contains("Files attached to this request"), "{first}");
+    assert!(first.contains("- Inbox/memo.txt"), "{first}");
+    // The text `decode` gave the model, in the request after it.
+    let second = seen[1].to_string();
+    assert!(second.contains("PO harus disetujui"), "{second}");
 }

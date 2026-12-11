@@ -1,5 +1,5 @@
 // Workspace operations shared by the tree, the palette, the ribbon, the editor and the views.
-import { api, type ExportFormat, type WorkspaceInfo } from './api';
+import { api, type Entry, type ExportFormat, type WorkspaceInfo } from './api';
 import { downloadBlob } from './diagram/export';
 import { docs } from './stores/docs.svelte';
 import { meta } from './stores/meta.svelte';
@@ -196,6 +196,11 @@ export function copyPath(path: string): Promise<void> {
  * limit is refused before anything is sent, and the list of uploads shows the rest.
  */
 export async function uploadFiles(files: File[], dir?: string): Promise<string[]> {
+  return (await uploadEntries(files, dir)).map((entry) => entry.name);
+}
+
+/** As `uploadFiles`, resolving with the entries stored: where each file went. */
+export async function uploadEntries(files: File[], dir?: string): Promise<Entry[]> {
   const workspaceId = session.workspaceId;
   if (!session.canWrite || workspaceId === null || files.length === 0) return [];
   const limit = await uploadLimit();
@@ -203,7 +208,7 @@ export async function uploadFiles(files: File[], dir?: string): Promise<string[]
   if (accepted.length < files.length) {
     toasts.show(`A file may be up to ${Math.round(limit / (1024 * 1024))} MB.`, 'error');
   }
-  return uploads.add(workspaceId, accepted, dir);
+  return uploads.addEntries(workspaceId, accepted, dir);
 }
 
 export async function openDaily(): Promise<void> {

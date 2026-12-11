@@ -1,5 +1,6 @@
 import { SvelteSet } from 'svelte/reactivity';
 import { api, ApiError, type Run } from '../api';
+import { uploadEntries } from '../actions';
 import { errorMessage } from '../util';
 import { toasts } from './toasts.svelte';
 import { ui } from './ui.svelte';
@@ -29,6 +30,9 @@ class AgentStore {
   fresh = new SvelteSet<string>();
   /** A request is on its way to the server. */
   #sending = $state(false);
+  /** Files picked for the next request: `path` is empty while one is still being sent to the workspace. */
+  attached = $state.raw<{ key: number; name: string; path: string }[]>([]);
+  #nextKey = 0;
 
   busy = $derived(this.#sending || this.runs.some((run) => run.state === 'running'));
   pinned = $derived(this.runs.filter((run) => run.pinned).reverse());
@@ -47,16 +51,39 @@ class AgentStore {
     }
   }
 
+  /** Puts the picked files in the workspace; the agent is told of them with the next request. */
+  async attach(files: File[]): Promise<void> {
+    const picked = files.map((file) => ({ key: this.#nextKey++, name: file.name, path: '' }));
+    this.attached = [...this.attached, ...picked];
+    const stored = await Promise.all(files.map((file) => uploadEntries([file])));
+    const paths = new Map(picked.map((item, index) => [item.key, stored[index]?.[0]?.path ?? '']));
+    // A file that did not arrive (too large, refused) is dropped: the uploads list says why.
+    this.attached = this.attached
+      .map((item) => (paths.has(item.key) ? { ...item, path: paths.get(item.key) ?? '' } : item))
+      .filter((item) => item.path !== '' || !paths.has(item.key));
+  }
+
+  detach(key: number): void {
+    this.attached = this.attached.filter((item) => item.key !== key);
+  }
+
+  /** Whether a picked file is still on its way to the workspace. */
+  sending = $derived(this.attached.some((item) => item.path === ''));
+
   /** Hands the agent a request: the draft of the composer, or `ask`. */
   async run(ask?: string): Promise<boolean> {
     const text = (ask ?? this.draft).trim();
-    if (text === '' || this.busy || !this.ready) return false;
+    if (text === '' || this.busy || !this.ready || this.sending) return false;
     this.#sending = true;
     try {
-      const run = await api.agentRun(text, this.scope);
+      const attachments = ask === undefined ? this.attached.map((item) => item.path) : [];
+      const run = await api.agentRun(text, this.scope, attachments);
       this.fresh.add(run.id);
       this.put(run);
-      if (ask === undefined) this.draft = '';
+      if (ask === undefined) {
+        this.draft = '';
+        this.attached = [];
+      }
       return true;
     } catch (err) {
       toasts.error(err);
