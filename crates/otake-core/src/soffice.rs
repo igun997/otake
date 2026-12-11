@@ -17,7 +17,10 @@ use crate::{media, whisper, Error, Result};
 
 /// The LibreOffice Otake installs.
 pub const PINNED_VERSION: &str = "26.2.7.3";
-/// Where every release stays for good, unlike the mirrors of the current ones.
+/// The mirrors near whoever asks. They hold a release for as long as it is current, under
+/// its number without the build (`26.2.7`): the same files, with the same checksums.
+const MIRRORS: &str = "https://download.documentfoundation.org/libreoffice/stable";
+/// Where every release stays for good: one server, and slow from far away.
 const ARCHIVE: &str = "https://downloadarchive.documentfoundation.org/libreoffice/old";
 /// Names the LibreOffice to use, before any that is found.
 const OVERRIDE: &str = "OTAKE_SOFFICE";
@@ -76,6 +79,21 @@ fn package() -> Option<Package> {
         _ => return None,
     };
     Some(Package { file, sha256, form })
+}
+
+/// Where a file of the pinned release is fetched from, in the order tried.
+fn sources(file: &str) -> [String; 2] {
+    // 26.2.7.3 is the build that was published as 26.2.7.
+    let released = PINNED_VERSION
+        .rsplit_once('.')
+        .map_or(PINNED_VERSION, |(release, _)| release);
+    [
+        format!(
+            "{MIRRORS}/{released}/{}",
+            file.replace(PINNED_VERSION, released)
+        ),
+        format!("{ARCHIVE}/{PINNED_VERSION}/{file}"),
+    ]
 }
 
 fn root() -> Result<PathBuf> {
@@ -238,16 +256,30 @@ async fn install_now(step: &(dyn Fn(&str) + Send + Sync)) -> Result<()> {
     tokio::fs::create_dir_all(&root).await?;
     let name = package.file.rsplit('/').next().unwrap_or("libreoffice");
     let archive = root.join(name);
-    let url = format!("{ARCHIVE}/{PINNED_VERSION}/{}", package.file);
     let http = whisper::http_client()?;
-    whisper::download(&http, &url, &archive, "LibreOffice", step).await?;
-
-    step("Checking the download");
-    if media::file_hash(&archive).await? != package.sha256 {
+    // The mirrors first, the archive when they no longer hold this release or sent
+    // something else. What one source left unfinished the next goes on with: the file is
+    // the same, and its checksum decides.
+    let mut failure = Error::unavailable("LibreOffice could not be downloaded");
+    let mut fetched = false;
+    for url in sources(&package.file) {
+        if let Err(e) = whisper::download(&http, &url, &archive, "LibreOffice", step).await {
+            tracing::debug!("LibreOffice did not come from {url}: {e}");
+            failure = e;
+            continue;
+        }
+        step("Checking the download");
+        if media::file_hash(&archive).await? == package.sha256 {
+            fetched = true;
+            break;
+        }
         let _ = tokio::fs::remove_file(&archive).await;
-        return Err(Error::unavailable(
+        failure = Error::unavailable(
             "The download of LibreOffice is not the file its makers published. Try again.",
-        ));
+        );
+    }
+    if !fetched {
+        return Err(failure);
     }
 
     step("Unpacking LibreOffice");
@@ -490,6 +522,19 @@ pub async fn to_pdf(source: &Path, dest: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_is_asked_of_the_mirrors_before_the_archive() {
+        let [mirror, archive] = sources("mac/aarch64/LibreOffice_26.2.7.3_MacOS_aarch64.dmg");
+        assert_eq!(
+            mirror,
+            "https://download.documentfoundation.org/libreoffice/stable/26.2.7/mac/aarch64/LibreOffice_26.2.7_MacOS_aarch64.dmg"
+        );
+        assert_eq!(
+            archive,
+            "https://downloadarchive.documentfoundation.org/libreoffice/old/26.2.7.3/mac/aarch64/LibreOffice_26.2.7.3_MacOS_aarch64.dmg"
+        );
+    }
 
     #[test]
     fn a_profile_path_with_spaces_is_an_address() {
