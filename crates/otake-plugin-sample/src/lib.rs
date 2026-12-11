@@ -328,6 +328,24 @@ impl Connector for Sample {
             other => Err(Error::unavailable(format!("the store answered {other}"))),
         }
     }
+
+    fn rename(&mut self, link: &Link, entry: &Entry, to: &str) -> Result<Stored> {
+        let address = format!(
+            "{}/move?path={}&to={}&base={}",
+            link.remote.id,
+            http::encode(&entry.path),
+            http::encode(to),
+            http::encode(&entry.version),
+        );
+        let moved = http::Request::new("POST", address).send()?;
+        match moved.status {
+            200 => moved.json(),
+            400 => Err(Error::invalid("the store does not take this name")),
+            404 => Err(Error::not_found("the store has no such file any more")),
+            409 => Err(Error::conflict("the store holds another version by now")),
+            other => Err(Error::unavailable(format!("the store answered {other}"))),
+        }
+    }
 }
 
 export!(Sample);

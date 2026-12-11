@@ -143,7 +143,12 @@ The SDK has one module per thing a plugin can be:
 
 **Connectors** only list the store and move single files. Otake compares both sides with what
 the last sync recorded and decides: a change on one side goes to the other, a file changed on
-both sides keeps both versions, a deletion gives way to a change. An entry has a `version`
+both sides keeps both versions, a deletion gives way to a change. A file renamed or moved on
+one side is renamed on the other, not removed and made again: here Otake knows it by its
+content, in the store by the `id` of its entry, which has to stay the same when the file is
+renamed. A connector with `rename` keeps the store's file the file it was (its address, its
+history, who it is shared with); without it Otake sends the file to its new path and removes
+the old one. An entry has a `version`
 that changes whenever its content does (a revision, an ETag, a hash) and, when the store knows
 it, the content's `sha256`. An entry marked `read_only` is fetched and never sent back: an
 export of something the store keeps in its own form. When the store will not give or take one
@@ -255,6 +260,7 @@ What Otake calls:
 | `connector.fetch` | `{link, entry, to}` | fetches the entry into the file `to` with `http.download` |
 | `connector.store` | `{link, upload: {path, from, size, id?, base?}}` | `{id, version}`; `conflict` when the store holds another version than `base` |
 | `connector.remove` | `{link, entry}` | |
+| `connector.rename` | `{link, entry, to}` | `{id, version}`: the entry has the path `to` and is still the same file; `conflict` when the store holds another version than the entry's. Optional: a plugin without it answers `not_found`, and Otake sends the file and removes the old one. Asked for by Otake 0.11.0 and later |
 | `tool.call`, `tool.preview` | `{name, args}` | `{text}` |
 | `process.file` | `{file, name, extension, size}` | `{text}` |
 | `view.render` | `{view, path?}` | `{title, blocks, fields, actions}` |

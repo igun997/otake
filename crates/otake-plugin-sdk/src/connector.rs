@@ -40,6 +40,17 @@ pub trait Connector {
     /// Removes `entry` from the store, to its trash where it has one. When the store holds
     /// another version by now, answer [`Error::conflict`].
     fn remove(&mut self, link: &Link, entry: &Entry) -> Result<()>;
+
+    /// Gives `entry` the path `to` of the link: another folder, another name, or both. The
+    /// file stays the file it was, with its id and what the store hangs on it (its address,
+    /// its history, who it is shared with). Answer what the store calls it afterwards; when
+    /// the store holds another version by now, answer [`Error::conflict`] and change nothing.
+    /// A plugin whose store cannot do this leaves it as it is: Otake then sends the file to
+    /// its new path and removes the old one.
+    fn rename(&mut self, link: &Link, entry: &Entry, to: &str) -> Result<Stored> {
+        let _ = (link, entry, to);
+        Err(Error::not_found("this plugin does not move files"))
+    }
 }
 
 fn field<T: serde::de::DeserializeOwned>(params: &Value, name: &str) -> Result<T> {
@@ -71,6 +82,11 @@ fn answer<C: Connector>(connector: &mut C, method: &str, params: &Value) -> Resu
             let address: String = field(params, "address")?;
             Ok(json!({"folder": connector.find(address.trim())?}))
         }
+        "connector.rename" => {
+            let (link, entry): (Link, Entry) = (field(params, "link")?, field(params, "entry")?);
+            let to: String = field(params, "to")?;
+            Ok(json!(connector.rename(&link, &entry, &to)?))
+        }
         _ => {
             let (link, entry): (Link, Entry) = (field(params, "link")?, field(params, "entry")?);
             connector.remove(&link, &entry)?;
@@ -85,13 +101,14 @@ pub fn dispatch<C: Connector>(
     method: &str,
     params: &Value,
 ) -> Option<Result<Value>> {
-    const METHODS: [&str; 6] = [
+    const METHODS: [&str; 7] = [
         "connector.browse",
         "connector.find",
         "connector.list",
         "connector.fetch",
         "connector.store",
         "connector.remove",
+        "connector.rename",
     ];
     METHODS
         .contains(&method)

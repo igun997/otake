@@ -128,6 +128,91 @@ fn decide(local: Option<&str>, remote: Option<&Entry>, seen: Option<&Seen>) -> S
     }
 }
 
+/// One thing a pass does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Task {
+    /// What [`decide`] says for one path.
+    Step(String, Step),
+    /// Renamed or moved here: the store's file gets the new path and stays the file it was.
+    RenameThere { from: String, to: String },
+    /// Renamed or moved in the store: the file here follows.
+    RenameHere { from: String, to: String },
+}
+
+impl Task {
+    /// The path the file has when the task is done.
+    fn path(&self) -> &str {
+        match self {
+            Task::Step(path, _) => path,
+            Task::RenameThere { to, .. } | Task::RenameHere { to, .. } => to,
+        }
+    }
+}
+
+/// The plan of a pass, with one file under two paths seen as a rename instead of a deletion
+/// and a new file. Here a file is known by its content: gone from a path the store still
+/// has unchanged, and new at a path neither side knew. In the store it is known by its id:
+/// gone from a path that is unchanged here, and new at another. Everything else stays what
+/// [`decide`] said.
+fn renames(
+    plan: Vec<(String, Step)>,
+    local: &BTreeMap<String, FileState>,
+    remote: &BTreeMap<String, Entry>,
+    seen: &BTreeMap<String, Seen>,
+) -> Vec<Task> {
+    let mut gone_here: Vec<(&str, &str)> = plan
+        .iter()
+        .filter(|(_, step)| *step == Step::DeleteRemote)
+        .filter_map(|(path, _)| Some((path.as_str(), seen.get(path)?.hash.as_str())))
+        .collect();
+    let mut gone_there: HashMap<&str, &str> = plan
+        .iter()
+        .filter(|(_, step)| *step == Step::Trash)
+        .filter_map(|(path, _)| Some((seen.get(path)?.id.as_str(), path.as_str())))
+        .collect();
+    // By the new path, and the old paths they take out of the plan.
+    let mut renamed: HashMap<String, Task> = HashMap::new();
+    let mut old: BTreeSet<String> = BTreeSet::new();
+    for (path, step) in &plan {
+        if seen.contains_key(path) {
+            continue;
+        }
+        let from = match step {
+            Step::Upload if !remote.contains_key(path) => local.get(path).and_then(|file| {
+                let same = |old: &(&str, &str)| old.1 == file.hash;
+                // Of several files with this content, the one that kept its name.
+                let at = gone_here
+                    .iter()
+                    .position(|old| same(old) && paths::name(old.0) == paths::name(path))
+                    .or_else(|| gone_here.iter().position(same))?;
+                Some((gone_here.remove(at).0, true))
+            }),
+            Step::Download if !local.contains_key(path) => remote
+                .get(path)
+                .and_then(|entry| gone_there.remove(entry.id.as_str()))
+                .map(|from| (from, false)),
+            _ => None,
+        };
+        if let Some((from, here)) = from {
+            let (from, to) = (from.to_owned(), path.clone());
+            old.insert(from.clone());
+            let task = if here {
+                Task::RenameThere { from, to }
+            } else {
+                Task::RenameHere { from, to }
+            };
+            renamed.insert(path.clone(), task);
+        }
+    }
+    plan.into_iter()
+        .filter(|(path, _)| !old.contains(path))
+        .map(|(path, step)| match renamed.remove(&path) {
+            Some(task) => task,
+            None => Task::Step(path, step),
+        })
+        .collect()
+}
+
 // ----- the ledger ---------------------------------------------------------
 
 /// What the passes of one link have recorded, kept beside the plugin's other files of the
@@ -440,6 +525,7 @@ pub(super) async fn pass(
             })
             .collect()
     };
+    let plan = renames(plan, &local, &remote, &ledger.files);
     let total = plan.len();
     slot.set_progress("syncing", total, None);
     // What is left is said as it shrinks, not only at the start and the end of the pass.
@@ -453,16 +539,24 @@ pub(super) async fn pass(
         link,
     };
     let mut left = Vec::new();
-    for (done, (path, step)) in plan.into_iter().enumerate() {
-        let carried = mover
-            .carry_out(
-                step,
-                &path,
-                local.get(&path),
-                remote.get(&path),
-                &mut ledger,
-            )
-            .await;
+    for (done, task) in plan.into_iter().enumerate() {
+        let carried = match &task {
+            Task::Step(path, step) => {
+                mover
+                    .carry_out(*step, path, local.get(path), remote.get(path), &mut ledger)
+                    .await
+            }
+            Task::RenameThere { from, to } => {
+                mover
+                    .rename_there(from, to, local.get(to), remote.get(from), &mut ledger)
+                    .await
+            }
+            Task::RenameHere { from, to } => {
+                mover
+                    .rename_here(from, to, local.get(from), remote.get(to), &mut ledger)
+                    .await
+            }
+        };
         match carried {
             Ok(()) => {}
             // Changed on one side while the pass ran: the next pass decides with what is
@@ -470,7 +564,9 @@ pub(super) async fn pass(
             Err(Error::Conflict(_)) => {}
             // The store will not give or take this one file (too large to export, a name it
             // refuses): the others are not held up by it.
-            Err(e @ (Error::Invalid(_) | Error::NotFound(_))) => left.push(format!("{path}: {e}")),
+            Err(e @ (Error::Invalid(_) | Error::NotFound(_))) => {
+                left.push(format!("{}: {e}", task.path()));
+            }
             Err(e) => return Err(e),
         }
         slot.set_progress("syncing", total - done - 1, None);
@@ -589,6 +685,104 @@ impl Mover<'_> {
             Step::Keep => {}
         }
         Ok(())
+    }
+
+    /// Gives the store's file at `from` the path `to`, where the file here is now. A plugin
+    /// or a store that cannot rename gets the file sent to its new path and the old one
+    /// removed, as before there were renames.
+    async fn rename_there(
+        &self,
+        from: &str,
+        to: &str,
+        file: Option<&FileState>,
+        entry: Option<&Entry>,
+        ledger: &mut Ledger,
+    ) -> Result<(), Error> {
+        let (Some(file), Some(entry)) = (file, entry) else {
+            return Err(Error::internal("a rename without its file"));
+        };
+        let renamed = self
+            .live
+            .call(
+                "connector.rename",
+                json!({"link": self.link.wire(), "entry": entry, "to": to}),
+            )
+            .await;
+        match renamed {
+            Ok(stored) => {
+                let stored: Stored = parsed(stored, "connector.rename")?;
+                ledger.files.remove(from);
+                ledger.files.insert(
+                    to.to_owned(),
+                    Seen {
+                        hash: file.hash.clone(),
+                        version: stored.version,
+                        id: stored.id,
+                    },
+                );
+                Ok(())
+            }
+            Err(Error::Invalid(_) | Error::NotFound(_)) => {
+                self.carry_out(Step::Upload, to, Some(file), None, ledger)
+                    .await?;
+                self.carry_out(Step::DeleteRemote, from, None, Some(entry), ledger)
+                    .await
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Gives the file here at `from` the path `to`, where the store's file is now, and with
+    /// it the links of the notes that pointed at it. When the store's file also changed, its
+    /// content follows. A file that cannot be renamed here (a note that would lose its
+    /// extension, a name that is taken) is fetched to its new path and the old one trashed.
+    async fn rename_here(
+        &self,
+        from: &str,
+        to: &str,
+        file: Option<&FileState>,
+        entry: Option<&Entry>,
+        ledger: &mut Ledger,
+    ) -> Result<(), Error> {
+        let (Some(file), Some(entry), Some(was)) = (file, entry, ledger.files.get(from).cloned())
+        else {
+            return Err(Error::internal("a rename without its file"));
+        };
+        let moved = acting(
+            self.live.actor(),
+            self.session
+                .move_entry(&self.link.local(from), &self.link.local(to)),
+        )
+        .await;
+        match moved {
+            Ok(_) => {
+                ledger.files.remove(from);
+                // Written down as it is now, so that a fetch that fails is made again.
+                ledger.files.insert(
+                    to.to_owned(),
+                    Seen {
+                        hash: file.hash.clone(),
+                        ..was.clone()
+                    },
+                );
+                if entry.version != was.version {
+                    let stored = self
+                        .download(entry, &self.link.local(to), &file.hash)
+                        .await?;
+                    ledger
+                        .files
+                        .insert(to.to_owned(), seen(&stored.hash, entry));
+                }
+                Ok(())
+            }
+            Err(Error::Invalid(_) | Error::NotFound(_) | Error::Conflict(_)) => {
+                self.carry_out(Step::Download, to, None, Some(entry), ledger)
+                    .await?;
+                self.carry_out(Step::Trash, from, Some(file), None, ledger)
+                    .await
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Sends the local file at `path` of the link, in place of `entry` when there is one.
@@ -1038,12 +1232,155 @@ mod tests {
         );
     }
 
+    fn here(path: &str, hash: &str) -> (String, FileState) {
+        let file = FileState {
+            path: format!("Drive/{path}"),
+            size: 1,
+            mtime: 0,
+            hash: hash.into(),
+            by: None,
+        };
+        (path.to_owned(), file)
+    }
+
+    fn there(path: &str, id: &str, version: &str) -> (String, Entry) {
+        let entry = Entry {
+            id: id.into(),
+            path: path.into(),
+            ..entry(version, None, false)
+        };
+        (path.to_owned(), entry)
+    }
+
+    fn known(path: &str, hash: &str, version: &str, id: &str) -> (String, Seen) {
+        let seen = Seen {
+            id: id.into(),
+            ..was(hash, version)
+        };
+        (path.to_owned(), seen)
+    }
+
+    /// What [`renames`] makes of the two sides and the ledger.
+    fn planned(
+        local: &[(String, FileState)],
+        remote: &[(String, Entry)],
+        seen: &[(String, Seen)],
+    ) -> Vec<Task> {
+        let local: BTreeMap<String, FileState> = local.iter().cloned().collect();
+        let remote: BTreeMap<String, Entry> = remote.iter().cloned().collect();
+        let seen: BTreeMap<String, Seen> = seen.iter().cloned().collect();
+        let every: BTreeSet<&String> = local
+            .keys()
+            .chain(remote.keys())
+            .chain(seen.keys())
+            .collect();
+        let plan = every
+            .into_iter()
+            .filter_map(|path| {
+                let step = decide(
+                    local.get(path).map(|file| file.hash.as_str()),
+                    remote.get(path),
+                    seen.get(path),
+                );
+                (step != Step::Keep).then(|| (path.clone(), step))
+            })
+            .collect();
+        renames(plan, &local, &remote, &seen)
+    }
+
+    fn rename_there(from: &str, to: &str) -> Task {
+        Task::RenameThere {
+            from: from.into(),
+            to: to.into(),
+        }
+    }
+
+    #[test]
+    fn one_file_under_two_paths_is_a_rename() {
+        // Moved here: the store's file follows, by the content it had.
+        assert_eq!(
+            planned(
+                &[here("Done/a.md", "h1")],
+                &[there("a.md", "id-1", "v1")],
+                &[known("a.md", "h1", "v1", "id-1")],
+            ),
+            [rename_there("a.md", "Done/a.md")]
+        );
+        // Moved in the store: the file here follows, by the store's id of it, even when its
+        // content changed there too.
+        assert_eq!(
+            planned(
+                &[here("a.md", "h1")],
+                &[there("Done/b.md", "id-1", "v2")],
+                &[known("a.md", "h1", "v1", "id-1")],
+            ),
+            [Task::RenameHere {
+                from: "a.md".into(),
+                to: "Done/b.md".into(),
+            }]
+        );
+        // Edited before it was moved here: a new file there, and the old one removed.
+        assert_eq!(
+            planned(
+                &[here("Done/a.md", "h2")],
+                &[there("a.md", "id-1", "v1")],
+                &[known("a.md", "h1", "v1", "id-1")],
+            ),
+            [
+                Task::Step("Done/a.md".into(), Step::Upload),
+                Task::Step("a.md".into(), Step::DeleteRemote),
+            ]
+        );
+        // Changed in the store since: that is not the file that was moved here.
+        assert_eq!(
+            planned(
+                &[here("Done/a.md", "h1")],
+                &[there("a.md", "id-1", "v2")],
+                &[known("a.md", "h1", "v1", "id-1")],
+            ),
+            [
+                Task::Step("Done/a.md".into(), Step::Upload),
+                Task::Step("a.md".into(), Step::Download),
+            ]
+        );
+        // Two files with one content, both moved: each store file is renamed once, and the
+        // one that kept its name goes with it.
+        assert_eq!(
+            planned(
+                &[here("New/b.md", "h1"), here("New/a.md", "h1")],
+                &[there("a.md", "id-1", "v1"), there("b.md", "id-2", "v1")],
+                &[
+                    known("a.md", "h1", "v1", "id-1"),
+                    known("b.md", "h1", "v1", "id-2"),
+                ],
+            ),
+            [
+                rename_there("a.md", "New/a.md"),
+                rename_there("b.md", "New/b.md")
+            ]
+        );
+        // A copy made here beside the file is a new file.
+        assert_eq!(
+            planned(
+                &[here("a.md", "h1"), here("a copy.md", "h1")],
+                &[there("a.md", "id-1", "v1")],
+                &[known("a.md", "h1", "v1", "id-1")],
+            ),
+            [Task::Step("a copy.md".into(), Step::Upload)]
+        );
+    }
+
     /// A small store over HTTP, as the sample plugin's connector expects it. Files below
-    /// `exports/` are read-only: it refuses to take or remove them.
+    /// `exports/` are read-only: it refuses to take or remove them. A file keeps its id when
+    /// it is renamed, except to a name with `norename` in it, which the store refuses.
     #[derive(Default)]
     struct Bucket {
         files: BTreeMap<String, (Vec<u8>, u64)>,
         serial: u64,
+        /// The ids of the files that were renamed; any other file's id is made of its path.
+        ids: BTreeMap<String, String>,
+        /// How many times a file's content was asked for.
+        fetched: u64,
     }
 
     type Shared = Arc<Mutex<Bucket>>;
@@ -1059,6 +1396,24 @@ mod tests {
             let (bytes, _) = self.files.get(path)?;
             Some(String::from_utf8_lossy(bytes).into_owned())
         }
+
+        fn id(&self, path: &str) -> String {
+            self.ids
+                .get(path)
+                .cloned()
+                .unwrap_or_else(|| format!("id:{path}"))
+        }
+
+        fn rename(&mut self, from: &str, to: &str) -> bool {
+            let Some(file) = self.files.remove(from) else {
+                return false;
+            };
+            let id = self.id(from);
+            self.ids.remove(from);
+            self.ids.insert(to.to_owned(), id);
+            self.files.insert(to.to_owned(), file);
+            true
+        }
     }
 
     async fn bucket() -> (Shared, String) {
@@ -1070,6 +1425,13 @@ mod tests {
         struct At {
             path: String,
             #[serde(default)]
+            base: String,
+        }
+
+        #[derive(Deserialize)]
+        struct Move {
+            path: String,
+            to: String,
             base: String,
         }
 
@@ -1086,7 +1448,7 @@ mod tests {
                             let digest = sha2::Sha256::digest(bytes);
                             let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
                             json!({
-                                "id": format!("id:{path}"),
+                                "id": bucket.id(path),
                                 "path": path,
                                 "version": format!("v{version}"),
                                 "sha256": hex,
@@ -1100,10 +1462,14 @@ mod tests {
             )
             .route(
                 "/file",
-                get(|State(bucket): State<Shared>, Query(at): Query<At>| async move {
-                    let found = lock(&bucket).files.get(&at.path).map(|(bytes, _)| bytes.clone());
-                    found.ok_or(StatusCode::NOT_FOUND)
-                })
+                get(
+                    |State(bucket): State<Shared>, Query(at): Query<At>| async move {
+                        let mut bucket = lock(&bucket);
+                        bucket.fetched += 1;
+                        let found = bucket.files.get(&at.path).map(|(bytes, _)| bytes.clone());
+                        found.ok_or(StatusCode::NOT_FOUND)
+                    },
+                )
                 .put(
                     |State(bucket): State<Shared>, Query(at): Query<At>, body: Bytes| async move {
                         let mut bucket = lock(&bucket);
@@ -1114,23 +1480,55 @@ mod tests {
                         if at.path.contains("refused") {
                             return Err(StatusCode::BAD_REQUEST);
                         }
-                        let current = bucket.files.get(&at.path).map(|(_, version)| format!("v{version}"));
+                        let current = bucket
+                            .files
+                            .get(&at.path)
+                            .map(|(_, version)| format!("v{version}"));
                         if !at.base.is_empty() && current.as_deref() != Some(at.base.as_str()) {
                             return Err(StatusCode::CONFLICT);
                         }
                         bucket.serial += 1;
                         let version = bucket.serial;
-                        bucket.files.insert(at.path.clone(), (body.to_vec(), version));
-                        Ok(Json(json!({"id": format!("id:{}", at.path), "version": format!("v{version}")})))
+                        bucket
+                            .files
+                            .insert(at.path.clone(), (body.to_vec(), version));
+                        Ok(Json(
+                            json!({"id": bucket.id(&at.path), "version": format!("v{version}")}),
+                        ))
                     },
                 )
-                .delete(|State(bucket): State<Shared>, Query(at): Query<At>| async move {
-                    if at.path.starts_with("exports/") {
-                        return StatusCode::FORBIDDEN;
-                    }
-                    lock(&bucket).files.remove(&at.path);
-                    StatusCode::NO_CONTENT
-                }),
+                .delete(
+                    |State(bucket): State<Shared>, Query(at): Query<At>| async move {
+                        if at.path.starts_with("exports/") {
+                            return StatusCode::FORBIDDEN;
+                        }
+                        let mut bucket = lock(&bucket);
+                        bucket.files.remove(&at.path);
+                        bucket.ids.remove(&at.path);
+                        StatusCode::NO_CONTENT
+                    },
+                ),
+            )
+            .route(
+                "/move",
+                axum::routing::post(
+                    |State(bucket): State<Shared>, Query(at): Query<Move>| async move {
+                        let mut bucket = lock(&bucket);
+                        if at.to.contains("norename") {
+                            return Err(StatusCode::BAD_REQUEST);
+                        }
+                        let Some(version) = bucket.files.get(&at.path).map(|(_, version)| *version)
+                        else {
+                            return Err(StatusCode::NOT_FOUND);
+                        };
+                        if at.base != format!("v{version}") || !bucket.rename(&at.path, &at.to) {
+                            return Err(StatusCode::CONFLICT);
+                        }
+                        Ok(Json(
+                            json!({"id": bucket.id(&at.to), "version": format!("v{version}")}),
+                        ))
+                    },
+                ),
             )
             .with_state(shared.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1359,6 +1757,60 @@ mod tests {
                 .count(),
             1
         );
+
+        // A file renamed or moved here is renamed in the store: it stays the file it was
+        // there, and nothing is sent again.
+        write("Drive/Plans/plan.md", "a plan").await;
+        sync().await;
+        let id = lock(&store).id("Plans/plan.md");
+        let sent = lock(&store).serial;
+        session
+            .move_entry("Drive/Plans/plan.md", "Drive/Done/plan 2026.md")
+            .await
+            .expect("moved");
+        sync().await;
+        assert!(lock(&store).text("Plans/plan.md").is_none());
+        assert_eq!(
+            lock(&store).text("Done/plan 2026.md").as_deref(),
+            Some("a plan")
+        );
+        assert_eq!(lock(&store).id("Done/plan 2026.md"), id);
+        assert_eq!(lock(&store).serial, sent);
+
+        // Renamed in the store: the file here follows, and is not fetched again.
+        let fetched = lock(&store).fetched;
+        assert!(lock(&store).rename("Done/plan 2026.md", "Done/plan final.md"));
+        sync().await;
+        assert!(read("Drive/Done/plan 2026.md").is_none());
+        assert_eq!(read("Drive/Done/plan final.md").as_deref(), Some("a plan"));
+        assert_eq!(lock(&store).fetched, fetched);
+        // The two are in step: the next pass moves nothing back.
+        sync().await;
+        assert_eq!(lock(&store).id("Done/plan final.md"), id);
+        assert_eq!(names("Drive/Done"), ["plan final.md"]);
+
+        // Renamed and changed in the store: the name and the content both arrive.
+        assert!(lock(&store).rename("Done/plan final.md", "Done/plan signed.md"));
+        lock(&store).put("Done/plan signed.md", "a plan, signed");
+        sync().await;
+        assert_eq!(names("Drive/Done"), ["plan signed.md"]);
+        assert_eq!(
+            read("Drive/Done/plan signed.md").as_deref(),
+            Some("a plan, signed")
+        );
+
+        // A name the store will not rename to: the file is sent there and the old one removed.
+        session
+            .move_entry("Drive/Done/plan signed.md", "Drive/Done/norename.md")
+            .await
+            .expect("moved");
+        sync().await;
+        assert!(lock(&store).text("Done/plan signed.md").is_none());
+        assert_eq!(
+            lock(&store).text("Done/norename.md").as_deref(),
+            Some("a plan, signed")
+        );
+        assert_ne!(lock(&store).id("Done/norename.md"), id);
 
         // An export is fetched and never sent back, whatever happens to it here.
         write("Drive/exports/report.docx", "scribbled on").await;
