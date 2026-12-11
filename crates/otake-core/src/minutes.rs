@@ -47,7 +47,12 @@ pub struct Request<'a> {
     pub screens: &'a [Screen],
     /// Language to write in, `""`: the language of the transcript.
     pub language: &'a str,
+    /// The text of earlier minutes in the format the company uses, which these follow.
+    pub example: Option<&'a str>,
 }
+
+/// How much of an example is shown to the writer.
+pub const EXAMPLE_CHARS: usize = 12_000;
 
 const EXTRACT_SYSTEM: &str = "You prepare material for the minutes of a meeting. You are given one part \
 of the meeting's transcript, made by speech recognition: expect misheard words, missing punctuation and \
@@ -87,7 +92,7 @@ fn screens_rule(request: &Request<'_>) -> String {
         .clamp(FEWEST_SCREENS, MOST_SCREENS);
     format!(
         "Screens: the meeting was recorded as a video, and the list \"Shown on screen\" below says what was \
-shared and when. Where a screen shows what a topic of section 4 is about (a document, a table, a diagram, a \
+shared and when. Where a screen shows what a topic of the discussion is about (a document, a table, a diagram, a \
 system screen that was discussed), put its marker, for example {}, on a line of its own right after the \
 paragraph that discusses it, and on the next line one sentence in italics saying what the screen shows and \
 why it matters there. Use only markers from the list, each at most once; pick the most telling screens, at \
@@ -96,18 +101,8 @@ most {wanted} in all, and none for a screen nobody talked about.\n\n",
     )
 }
 
-fn structure(request: &Request<'_>) -> String {
-    let language = request.language;
-    let screens_rule = screens_rule(request);
-    let language_rule = if language.trim().is_empty() {
-        "Write the whole document, headings and table headers included, in the language the meeting was held in.".to_owned()
-    } else {
-        format!("Write the whole document, headings and table headers included, in this language: {language}.")
-    };
-    format!(
-        "{language_rule} Keep product, system and document names as they are said.\n\n\
-Write the minutes as Markdown with exactly these parts, in this order (translate the headings):\n\n\
-# Minutes of Meeting: <the meeting's subject in a few words>\n\n\
+/// What Otake's own minutes hold, in order.
+const STANDARD_PARTS: &str = "# Minutes of Meeting: <the meeting's subject in a few words>\n\n\
 A two-column table with the rows: Subject; Date; Duration; Recording (the link given below); Participants \
 (count and departments, as far as stated); Prepared by (write: Otake, from the recording; to be reviewed by the participants).\n\n\
 ## 1. Attendees\n\
@@ -134,11 +129,46 @@ A list of the questions and topics left unresolved.\n\n\
 For each procedure or flow the meeting described step by step (and for a schedule with dates, if one was \
 given), one Mermaid diagram in a ```mermaid code block, each under a `###` title with one sentence saying what \
 it shows. Use `flowchart TD`; give every node a short id of letters and digits and put every label in double \
-quotes, like `A[\"Barang datang\"]` or `B{{\"QC lolos?\"}}`; write edge labels as `A -->|\"Ya\"| C`; no quotes, \
+quotes, like `A[\"Barang datang\"]` or `B{\"QC lolos?\"}`; write edge labels as `A -->|\"Ya\"| C`; no quotes, \
 parentheses or line breaks inside a label. Draw only steps that were said. If no flow was described, write one \
 sentence saying so instead.\n\n\
 ## 10. Next meeting\n\
-What was said about the next meeting or the next steps of the series, or that nothing was stated.\n\n\
+What was said about the next meeting or the next steps of the series, or that nothing was stated.";
+
+/// The parts of the document: Otake's own, or those of the minutes the company already writes,
+/// kept as they are and enriched with what those lack.
+fn parts_rule(request: &Request<'_>) -> String {
+    match request.example {
+        None => format!(
+            "Write the minutes as Markdown with exactly these parts, in this order (translate the headings):\n\n{STANDARD_PARTS}"
+        ),
+        Some(example) => format!(
+            "Write the minutes in the format this company already uses. Below is one of its own minutes, as \
+text (its pictures and layout are lost). Keep every part of it, in its order, with its headings, numbering, \
+table columns and the way it names things; fill its header (client, place, date, time, topic and the like) \
+from the facts given, and write \"not stated\" where the meeting does not say. Do not copy what it says: it is \
+another meeting. Where its table of topics has a column for remarks, put the full discussion there: the points \
+made and by whom, the conditions, quantities and names said, and the `[hh:mm:ss]` timestamp where the topic \
+starts; the minutes must tell more than the example does. Then, after the parts of the example, add every \
+part of the list below that the example has nothing like (a part the example has in its own words and columns \
+is not repeated), numbered on from the example's last part.\n\n<example>\n{example}\n</example>\n\n\
+The list of parts to add from, in Markdown:\n\n{STANDARD_PARTS}"
+        ),
+    }
+}
+
+fn structure(request: &Request<'_>) -> String {
+    let language = request.language;
+    let screens_rule = screens_rule(request);
+    let parts_rule = parts_rule(request);
+    let language_rule = if language.trim().is_empty() {
+        "Write the whole document, headings and table headers included, in the language the meeting was held in.".to_owned()
+    } else {
+        format!("Write the whole document, headings and table headers included, in this language: {language}.")
+    };
+    format!(
+        "{language_rule} Keep product, system and document names as they are said.\n\n\
+{parts_rule}\n\n\
 {screens_rule}Rules: no English phrase stays in a document written in another language (\"not stated\" is translated too); \
 every decision and action item must be traceable to the material; merge duplicates; correct obvious \
 speech-recognition errors only when the context makes the intended word certain; do not mention these \
@@ -477,6 +507,7 @@ mod tests {
             named_on_screen: false,
             screens: &[],
             language: "",
+            example: None,
         };
         let facts = facts(&request, "2026-04-30");
         assert!(facts.contains("[[Meetings/rapat.mp3]]"), "{facts}");
@@ -553,6 +584,7 @@ mod tests {
             named_on_screen: false,
             screens: &screens,
             language: "",
+            example: None,
         };
         let facts = facts(&request, "2026-04-30");
         assert!(
@@ -579,5 +611,37 @@ mod tests {
              ![[attachments/rapat/screen-00-11-40.jpg]]\n*Daftar folder proyek.*\n\n\
              Lanjut.\n\nSelesai.\n"
         );
+    }
+
+    #[test]
+    fn minutes_follow_the_example_of_the_company_and_add_what_it_lacks() {
+        let own = Request {
+            transcript: "[00:00:00] Speaker 1: Pagi.",
+            recording: "Meetings/rapat.mp3",
+            recorded_ms: 0,
+            length_secs: None,
+            speakers: &[],
+            named_on_screen: false,
+            screens: &[],
+            language: "",
+            example: None,
+        };
+        let rules = structure(&own);
+        assert!(rules.contains("exactly these parts"), "{rules}");
+        assert!(!rules.contains("<example>"), "{rules}");
+
+        let followed = Request {
+            example: Some("# I. GENERAL INFORMATION\n\n| Client | PT Vosen |"),
+            ..own
+        };
+        let rules = structure(&followed);
+        assert!(
+            rules.contains("<example>\n# I. GENERAL INFORMATION"),
+            "{rules}"
+        );
+        assert!(!rules.contains("exactly these parts"), "{rules}");
+        // The parts Otake has are still on offer for what the example lacks.
+        assert!(rules.contains("## 5. Decisions"), "{rules}");
+        assert!(rules.contains("## 9. Process diagrams"), "{rules}");
     }
 }
