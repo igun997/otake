@@ -13,22 +13,22 @@ const KINDS: [(&str, &str, &str, &str, &str); 3] = [
     (
         "media.image",
         "Images",
-        "Indexed by file name and by the notes that embed the picture.",
-        "The model describes each picture, and the description is indexed.",
+        "Kept as it is and found by its name. Describe one from its page when you want it.",
+        "Every picture is described by the chat model as it arrives, and the description is indexed.",
         "media-image",
     ),
     (
         "media.audio",
         "Audio",
-        "Indexed by file name and by the notes that embed the file.",
-        "Transcribed with the speech to text. With a chat model set, the transcript is also summarised.",
+        "Kept as it is and found by its name. Transcribe one from its page when you want it.",
+        "Every recording is transcribed as it arrives. With a chat model set, the transcript is also summarised.",
         "media-audio",
     ),
     (
         "media.video",
         "Video",
-        "Indexed by file name and by the notes that embed the file.",
-        "Key frames go to the chat model, and the audio track is transcribed with the speech to text.",
+        "Kept as it is and found by its name. Transcribe one from its page when you want it.",
+        "Every video is processed as it arrives: key frames go to the chat model, and the sound is transcribed.",
         "media-video",
     ),
 ];
@@ -49,10 +49,10 @@ impl Render for MediaForm {
         let editable = self.editable;
         let mut stack = stack().child(hint_text_line(
             &[
-                ("Reference only", Ink::Italic),
-                (" indexes files by name and by the notes that embed them. ", Ink::Plain),
-                ("Advanced", Ink::Italic),
-                (" sends the file to the chat model, and its description or transcript is indexed.", Ink::Plain),
+                ("Automatic", Ink::Italic),
+                (" processes every file as it arrives: recordings are transcribed, pictures and videos go to the chat model, and what comes of it is indexed. ", Ink::Plain),
+                ("On request", Ink::Italic),
+                (" leaves files as they are until you ask for one from its page.", Ink::Plain),
             ],
             cx,
         ));
@@ -62,7 +62,7 @@ impl Render for MediaForm {
             let draft = self.draft.clone();
             let segmented = Segmented::new(
                 name,
-                vec!["Reference only".into(), "Advanced".into()],
+                vec!["On request".into(), "Automatic".into()],
                 usize::from(advanced_on),
             )
             .disabled(!editable)
@@ -79,7 +79,7 @@ impl Render for MediaForm {
         let draft = self.draft.clone();
         stack.child(setting(
             "Extract text from documents",
-            "The text of PDF, Word and PowerPoint files is indexed, so search finds words inside them.",
+            "The text of PDF, Word, PowerPoint and Excel files, and of CSV and text files, is indexed, so search finds words inside them.",
             Switch::new("media-pdf", pdf_on)
                 .disabled(!editable)
                 .on_change(move |on, _, cx| {

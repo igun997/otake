@@ -85,6 +85,12 @@ pub fn page_size(points: (f32, f32), zoom: f32) -> (f32, f32) {
     (points.0 * PX_PER_PT * zoom, points.1 * PX_PER_PT * zoom)
 }
 
+/// The zoom at which a page `points` wide fills a view `stage` pixels wide, with the gap
+/// beside it: never less than a quarter, never more than three times.
+pub fn fit_zoom(points: f32, stage: f32) -> f32 {
+    ((stage - 2.0 * PAGE_GAP) / (points * PX_PER_PT)).clamp(0.25, 3.0)
+}
+
 /// The zoom one step in from `zoom`; the largest stays.
 pub fn zoom_in(zoom: f32) -> f32 {
     ZOOMS
@@ -125,17 +131,47 @@ pub fn visible_pages(heights: &[f32], top: f32, height: f32, reach: f32) -> Rang
 }
 
 enum State {
-    Loading,
+    /// With what is going on, when the server said.
+    Loading(Option<String>),
     Ready(Document),
     Failed(String),
 }
+
+/// Where the pages come from.
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    /// The file is a PDF.
+    File,
+    /// The file is a Word or PowerPoint file: the server draws its pages.
+    Drawn,
+}
+
+/// How long to wait before asking again for pages that are being made.
+const ASK_AGAIN: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// What a person asked for in the bar above the pages of a document, for the view around
+/// them to do.
+pub enum PagesEvent {
+    /// Show the text of the document instead of its pages.
+    Text,
+    /// Save the file.
+    Download,
+}
+
+impl gpui_kit::EventEmitter<PagesEvent> for PdfPages {}
 
 /// A PDF file as a column of pages, with the zoom buttons above it.
 pub struct PdfPages {
     workspace: Entity<Workspace>,
     path: String,
+    source: Source,
     state: State,
+    /// The zoom a person chose with the buttons.
     zoom: f32,
+    /// The pages are as wide as the view, whatever `zoom` says. So a file opens.
+    fit: bool,
+    /// How wide the view was when it was last drawn, in pixels: what `fit` fits to.
+    stage: f32,
     /// The raster scale of the pictures in `images`: zoom times the screen.
     scale: f32,
     /// Bumped when the pictures are thrown away, so that pictures drawn for
@@ -150,12 +186,33 @@ pub struct PdfPages {
 
 impl PdfPages {
     pub fn open(workspace: Entity<Workspace>, path: String, cx: &mut App) -> Entity<PdfPages> {
+        Self::open_from(workspace, path, Source::File, cx)
+    }
+
+    /// The pages of a Word or PowerPoint file, as the server draws them.
+    pub fn open_drawn(
+        workspace: Entity<Workspace>,
+        path: String,
+        cx: &mut App,
+    ) -> Entity<PdfPages> {
+        Self::open_from(workspace, path, Source::Drawn, cx)
+    }
+
+    fn open_from(
+        workspace: Entity<Workspace>,
+        path: String,
+        source: Source,
+        cx: &mut App,
+    ) -> Entity<PdfPages> {
         cx.new(|cx| {
             let mut pages = PdfPages {
                 workspace,
                 path,
-                state: State::Loading,
+                source,
+                state: State::Loading(None),
                 zoom: 1.0,
+                fit: true,
+                stage: 0.0,
                 scale: 0.0,
                 generation: 0,
                 images: HashMap::new(),
@@ -168,12 +225,43 @@ impl PdfPages {
         })
     }
 
-    /// Read the file from the API, and parse it off the UI thread.
+    /// Why there are no pages, when there are none and none are coming.
+    pub fn failed(&self) -> Option<&str> {
+        match &self.state {
+            State::Failed(reason) => Some(reason),
+            _ => None,
+        }
+    }
+
+    /// Read the file from the API, and parse it off the UI thread. Pages the server is
+    /// still drawing are asked for again until they are there.
     fn fetch(&mut self, cx: &mut Context<Self>) {
-        let workspace = self.workspace.read(cx);
-        let call = workspace.api().raw(workspace.id(), &self.path);
+        let (api, id) = {
+            let workspace = self.workspace.read(cx);
+            (workspace.api().clone(), workspace.id().to_owned())
+        };
+        let (path, source) = (self.path.clone(), self.source);
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let answer = call.await;
+            let answer = loop {
+                if source == Source::File {
+                    break api.raw(&id, &path).await;
+                }
+                match api.pages(&id, &path).await {
+                    Ok(crate::api::PagesAnswer::Ready(bytes)) => break Ok(bytes),
+                    Ok(crate::api::PagesAnswer::Pending(doing)) => {
+                        let shown = this.update(cx, |this, cx| {
+                            this.state = State::Loading(Some(doing));
+                            cx.notify();
+                        });
+                        // The view is gone: nobody waits for the pages.
+                        if shown.is_err() {
+                            return;
+                        }
+                        cx.background_executor().timer(ASK_AGAIN).await;
+                    }
+                    Err(e) => break Err(e),
+                }
+            };
             let opened = match answer {
                 Ok(bytes) => {
                     cx.background_spawn(async move { Document::open(bytes) })
@@ -251,15 +339,97 @@ impl PdfPages {
 
     fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         self.zoom = zoom;
+        self.fit = false;
         cx.notify();
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>, palette: &Palette) -> impl IntoElement {
-        let zoom_label = format!("{:.0}%", self.zoom * 100.0);
-        let zoom_out_to = zoom_out(self.zoom);
-        let zoom_in_to = zoom_in(self.zoom);
+    /// The zoom the pages are drawn at: the one that fits the widest page to the view, or
+    /// the one a person chose.
+    fn zoom_now(&self) -> f32 {
+        let State::Ready(document) = &self.state else {
+            return self.zoom;
+        };
+        if !self.fit || self.stage <= 0.0 {
+            return self.zoom;
+        }
+        let widest = document
+            .points
+            .iter()
+            .map(|(width, _)| *width)
+            .fold(1.0, f32::max);
+        fit_zoom(widest, self.stage)
+    }
+
+    /// A button of the bar that says what it does in words.
+    fn word_button(
+        id: &'static str,
+        icon: Option<IconName>,
+        label: &'static str,
+        palette: &Palette,
+    ) -> Stateful<gpui_kit::Div> {
         div()
-            .h(px(36.))
+            .id(id)
+            .h(px(28.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .rounded(theme::RADIUS)
+            .text_color(palette.text_muted)
+            .font_weight(gpui_kit::FontWeight::MEDIUM)
+            .cursor_pointer()
+            .hover({
+                let hover = palette.bg_hover;
+                move |style| style.bg(hover)
+            })
+            .children(icon.map(|icon| ui::icon(icon, px(14.), palette.icon)))
+            .child(label)
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>, palette: &Palette) -> impl IntoElement {
+        let zoom = self.zoom_now();
+        let zoom_label = format!("{:.0}%", zoom * 100.0);
+        let zoom_out_to = zoom_out(zoom);
+        let zoom_in_to = zoom_in(zoom);
+        let fit = ui::icon_button(
+            "pdf-fit-width",
+            IconName::Maximize2,
+            "Fit the width",
+            px(28.),
+            cx,
+        )
+        .when(self.fit, |button| button.bg(palette.bg_hover))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.fit = true;
+            cx.notify();
+        }));
+        let drawn = self.source == Source::Drawn && matches!(self.state, State::Ready(_));
+        let mut actions = div().flex().items_center().gap(px(4.));
+        if drawn {
+            actions = actions.child(
+                Self::word_button("pdf-as-text", None, "Text", palette)
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PagesEvent::Text))),
+            );
+        }
+        actions = actions.child(
+            Self::word_button(
+                "pdf-open-external",
+                Some(IconName::ExternalLink),
+                "Open in the system viewer",
+                palette,
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_externally(cx))),
+        );
+        if drawn {
+            actions = actions.child(
+                ui::icon_button("pdf-download", IconName::Download, "Download", px(28.), cx)
+                    .on_click(
+                        cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PagesEvent::Download)),
+                    ),
+            );
+        }
+        div()
+            .h(px(40.))
             .flex_none()
             .px(px(8.))
             .flex()
@@ -286,46 +456,51 @@ impl PdfPages {
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.set_zoom(zoom_in_to, cx)
                             })),
-                    ),
+                    )
+                    .child(fit),
             )
-            .child(
-                div()
-                    .id("pdf-open-external")
-                    .h(px(28.))
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .rounded(theme::RADIUS)
-                    .text_color(palette.text_muted)
-                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .hover({
-                        let hover = palette.bg_hover;
-                        move |style| style.bg(hover)
-                    })
-                    .child(ui::icon(IconName::ExternalLink, px(14.), palette.icon))
-                    .child(div().ml(px(6.)).child("Open in the system viewer"))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_externally(cx))),
-            )
+            .child(actions)
     }
 }
 
 impl Render for PdfPages {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette().clone();
-        let scale = self.zoom * PX_PER_PT * window.scale_factor();
+        // The width of the view is known from the frame before: when it changed, the pages
+        // are fitted to it in the next one.
+        let stage = f32::from(self.scroll.bounds().size.width);
+        let measured = matches!(self.state, State::Ready(_));
+        if measured && (stage - self.stage).abs() > 0.5 {
+            self.stage = stage;
+        }
+        if measured && self.fit {
+            // Once this frame is laid out, its width is the one to fit: drawn again only
+            // when that is another width than the pages were fitted to.
+            let (me, scroll, fitted) = (cx.entity().downgrade(), self.scroll.clone(), self.stage);
+            window.on_next_frame(move |_, cx| {
+                let now = f32::from(scroll.bounds().size.width);
+                if (now - fitted).abs() > 0.5 {
+                    me.update(cx, |_, cx| cx.notify()).ok();
+                }
+            });
+        }
+        let zoom = self.zoom_now();
+        let scale = zoom * PX_PER_PT * window.scale_factor();
         if (scale - self.scale).abs() > f32::EPSILON {
             self.rescale(scale, window);
         }
 
         let body = match &self.state {
-            State::Loading => div()
+            State::Loading(doing) => div()
                 .flex_1()
                 .flex()
                 .items_center()
                 .justify_center()
                 .text_color(palette.text_muted)
-                .child("Loading…")
+                .child(match doing {
+                    Some(doing) => format!("{doing}…"),
+                    None => "Loading…".to_owned(),
+                })
                 .into_any_element(),
             State::Failed(reason) => div()
                 .flex_1()
@@ -340,9 +515,12 @@ impl Render for PdfPages {
                 let sizes: Vec<(f32, f32)> = document
                     .points
                     .iter()
-                    .map(|points| page_size(*points, self.zoom))
+                    .map(|points| page_size(*points, zoom))
                     .collect();
-                self.load_visible(&sizes, window, cx);
+                // Nothing is drawn before the width to fit is known: it would be thrown away.
+                if !self.fit || self.stage > 0.0 {
+                    self.load_visible(&sizes, window, cx);
+                }
                 self.pages_column(&sizes, &palette).into_any_element()
             }
         };
@@ -442,6 +620,17 @@ mod tests {
         assert!((width - 816.0).abs() < 1e-3);
         assert!((height - 1056.0).abs() < 1e-3);
         assert!((page_size((612.0, 792.0), 0.5).0 - 408.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_page_is_fitted_to_the_width_of_the_view_within_bounds() {
+        // A slide 960 points wide in a view of 672 pixels: half size, less the gaps.
+        assert!((fit_zoom(960.0, 672.0) - 0.5).abs() < 1e-4);
+        assert_eq!(fit_zoom(612.0, 100.0), 0.25);
+        assert_eq!(fit_zoom(100.0, 4000.0), 3.0);
+        // From a fitted zoom the buttons step to the next level, not past it.
+        assert_eq!(zoom_in(0.67), 0.75);
+        assert_eq!(zoom_out(0.67), 0.5);
     }
 
     #[test]

@@ -21,7 +21,7 @@ impl Kind {
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "avif" | "heic" | "heif"
             | "tif" | "tiff" | "ico" => Kind::Image,
             "pdf" => Kind::Pdf,
-            "docx" | "pptx" => Kind::Document,
+            "docx" | "pptx" | "xlsx" | "xlsm" | "csv" | "tsv" | "txt" => Kind::Document,
             "mp3" | "wav" | "m4a" | "ogg" | "oga" | "flac" | "aac" | "opus" | "wma" | "weba" => {
                 Kind::Audio
             }
@@ -32,7 +32,7 @@ impl Kind {
         }
     }
 
-    /// A PDF, Word or PowerPoint file: a file whose text is read out of it.
+    /// A PDF, an office file, a CSV or a text file: a file whose text is read out of it.
     pub fn extracts_text(self) -> bool {
         matches!(self, Kind::Pdf | Kind::Document)
     }

@@ -92,6 +92,321 @@ pub fn pptx<R: Read + Seek>(source: R, limits: Limits) -> Result<String> {
     Ok(render(&blocks))
 }
 
+/// The rows of one sheet that are written out. A sheet is read to be found and looked at,
+/// not to be a copy of the file.
+const MAX_SHEET_ROWS: usize = 2_000;
+const MAX_SHEET_COLUMNS: usize = 60;
+/// How much of a text or CSV file is read.
+pub const MAX_PLAIN_BYTES: u64 = 8 << 20;
+
+/// The cells of an Excel file, as Markdown: each sheet a heading with its name and a
+/// table. Numbers are written as they are stored, dates as dates, formulas as their
+/// last results.
+pub fn xlsx<R: Read + Seek>(source: R, limits: Limits) -> Result<String> {
+    let mut archive = Archive::open(source, limits)?;
+    let workbook = archive.xml("xl/workbook.xml")?.ok_or_else(|| {
+        Error::invalid("the file is not an Excel workbook: xl/workbook.xml is missing")
+    })?;
+    let (rels_path, base) = rels_of("xl/workbook.xml");
+    let rels = archive.relationships(&rels_path, &base)?;
+    let strings: Vec<String> = match archive.xml("xl/sharedStrings.xml")? {
+        Some(root) => root
+            .elements()
+            .filter(|item| item.name == "si")
+            .map(string_item)
+            .collect(),
+        None => Vec::new(),
+    };
+    let dates = match archive.xml("xl/styles.xml")? {
+        Some(root) => date_styles(&root),
+        None => Vec::new(),
+    };
+
+    let mut blocks = Vec::new();
+    let sheets = workbook
+        .child("sheets")
+        .into_iter()
+        .flat_map(|sheets| sheets.elements())
+        .filter(|sheet| sheet.name == "sheet");
+    for sheet in sheets {
+        let Some(rel) = sheet.attr("r:id").and_then(|id| rels.get(id)) else {
+            continue;
+        };
+        // A sheet that is a chart has no cells.
+        let Some(root) = archive.xml(&rel.target)? else {
+            continue;
+        };
+        let rows = sheet_rows(&root, &strings, &dates);
+        if rows.is_empty() {
+            continue;
+        }
+        let name = sheet.attr("name").unwrap_or("Sheet");
+        blocks.push(Block::Heading(2, name.to_owned()));
+        blocks.push(Block::Table(rows));
+    }
+    Ok(render(&blocks))
+}
+
+/// A CSV file as a Markdown table. The separator is the one its first line uses most:
+/// a comma, a semicolon or a tab.
+pub fn csv(text: &str) -> String {
+    let first = text.lines().next().unwrap_or_default();
+    let separator = [',', ';', '\t']
+        .into_iter()
+        .max_by_key(|separator| first.matches(*separator).count())
+        .unwrap_or(',');
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut cell = String::new();
+    let mut quoted = false;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                cell.push('"');
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            ch if ch == separator && !quoted => row.push(std::mem::take(&mut cell)),
+            '\r' if !quoted => {}
+            '\n' if !quoted => {
+                row.push(std::mem::take(&mut cell));
+                if row.iter().any(|cell| !cell.trim().is_empty()) {
+                    rows.push(std::mem::take(&mut row));
+                } else {
+                    row.clear();
+                }
+                if rows.len() >= MAX_SHEET_ROWS {
+                    break;
+                }
+            }
+            ch => cell.push(ch),
+        }
+    }
+    row.push(cell);
+    if row.iter().any(|cell| !cell.trim().is_empty()) && rows.len() < MAX_SHEET_ROWS {
+        rows.push(row);
+    }
+    for row in &mut rows {
+        row.truncate(MAX_SHEET_COLUMNS);
+    }
+    if rows.is_empty() {
+        return String::new();
+    }
+    render(&[Block::Table(rows)])
+}
+
+/// A plain text file as Markdown that reads as the file does: its lines stay lines, and
+/// what would be Markdown punctuation stays text.
+pub fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + text.len() / 16);
+    for paragraph in text.replace("\r\n", "\n").split("\n\n") {
+        let lines: Vec<String> = paragraph
+            .lines()
+            .map(str::trim_end)
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| block_start(&escape(line)))
+            .collect();
+        if lines.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        // Two spaces before the end of a line keep the line break.
+        out.push_str(&lines.join("  \n"));
+    }
+    out
+}
+
+/// The text of one shared string or inline string: its runs, without the phonetic hints.
+fn string_item(item: &Element) -> String {
+    let mut out = String::new();
+    for child in item.elements() {
+        match child.name.as_str() {
+            "t" => out.push_str(&own_text(child)),
+            "r" => {
+                for text in child.elements().filter(|part| part.name == "t") {
+                    out.push_str(&own_text(text));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The text directly inside an element.
+fn own_text(element: &Element) -> String {
+    element
+        .children
+        .iter()
+        .filter_map(|node| match node {
+            Node::Text(text) => Some(text.as_str()),
+            Node::Element(_) => None,
+        })
+        .collect()
+}
+
+/// For each cell style of a workbook, whether it shows a number as a date or a time.
+fn date_styles(styles: &Element) -> Vec<bool> {
+    let custom: HashMap<&str, bool> = styles
+        .child("numFmts")
+        .into_iter()
+        .flat_map(|formats| formats.elements())
+        .filter_map(|format| {
+            Some((
+                format.attr("numFmtId")?,
+                is_date_format(format.attr("formatCode")?),
+            ))
+        })
+        .collect();
+    styles
+        .child("cellXfs")
+        .into_iter()
+        .flat_map(|styles| styles.elements())
+        .filter(|style| style.name == "xf")
+        .map(|style| {
+            let id = style.attr("numFmtId").unwrap_or("0");
+            match custom.get(id) {
+                Some(date) => *date,
+                // The formats Excel has built in for dates and times.
+                None => matches!(
+                    id.parse::<u32>().unwrap_or(0),
+                    14..=22 | 27..=36 | 45..=47 | 50..=58
+                ),
+            }
+        })
+        .collect()
+}
+
+/// Whether a number format writes a date or a time: it names a day, month, year, hour
+/// or second outside its quoted text and its bracketed conditions.
+fn is_date_format(code: &str) -> bool {
+    let (mut quoted, mut bracketed) = (false, false);
+    for ch in code.chars() {
+        match ch {
+            '"' => quoted = !quoted,
+            '[' if !quoted => bracketed = true,
+            ']' if !quoted => bracketed = false,
+            'd' | 'm' | 'y' | 'h' | 's' | 'D' | 'M' | 'Y' | 'H' | 'S' if !quoted && !bracketed => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The rows of a sheet that hold anything, each as its cells from column A on.
+fn sheet_rows(sheet: &Element, strings: &[String], dates: &[bool]) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let Some(data) = sheet.child("sheetData") else {
+        return rows;
+    };
+    for row in data.elements().filter(|row| row.name == "row") {
+        let mut cells: Vec<String> = Vec::new();
+        for (index, cell) in row.elements().filter(|cell| cell.name == "c").enumerate() {
+            let column = cell.attr("r").and_then(column_of).unwrap_or(index);
+            if column >= MAX_SHEET_COLUMNS {
+                continue;
+            }
+            let text = cell_text(cell, strings, dates);
+            if text.trim().is_empty() {
+                continue;
+            }
+            if cells.len() <= column {
+                cells.resize(column + 1, String::new());
+            }
+            cells[column] = text;
+        }
+        if cells.is_empty() {
+            continue;
+        }
+        rows.push(cells);
+        if rows.len() >= MAX_SHEET_ROWS {
+            break;
+        }
+    }
+    rows
+}
+
+/// The column a cell reference names, counted from 0: `A1` is 0, `AB7` is 27.
+fn column_of(reference: &str) -> Option<usize> {
+    let mut column = 0usize;
+    for letter in reference.bytes().take_while(u8::is_ascii_alphabetic) {
+        column = column
+            .checked_mul(26)?
+            .checked_add(usize::from(letter.to_ascii_uppercase() - b'A') + 1)?;
+    }
+    column.checked_sub(1)
+}
+
+fn cell_text(cell: &Element, strings: &[String], dates: &[bool]) -> String {
+    let value = cell.child("v").map(own_text).unwrap_or_default();
+    // A formula nobody calculated yet (the file was written, not saved by a spreadsheet
+    // program) is shown as it was written.
+    if value.trim().is_empty() {
+        if let Some(formula) = cell.child("f").map(own_text).filter(|f| !f.is_empty()) {
+            return format!("={formula}");
+        }
+    }
+    match cell.attr("t") {
+        Some("s") => value
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .and_then(|index| strings.get(index))
+            .cloned()
+            .unwrap_or_default(),
+        Some("inlineStr") => cell.child("is").map(string_item).unwrap_or_default(),
+        Some("b") => if value.trim() == "1" { "TRUE" } else { "FALSE" }.to_owned(),
+        Some("str" | "e") => value,
+        _ => {
+            let dated = cell
+                .attr("s")
+                .and_then(|style| style.parse::<usize>().ok())
+                .and_then(|style| dates.get(style))
+                .copied()
+                .unwrap_or(false);
+            let number = value.trim().parse::<f64>().ok();
+            match number {
+                Some(serial) if dated => date_text(serial).unwrap_or(value),
+                Some(number) => number_text(number),
+                None => value,
+            }
+        }
+    }
+}
+
+/// A stored number as a person writes it: without the noise of binary fractions.
+fn number_text(number: f64) -> String {
+    if number.fract() == 0.0 && number.abs() < 1e15 {
+        return format!("{number:.0}");
+    }
+    let rounded = (number * 1e10).round() / 1e10;
+    format!("{rounded}")
+}
+
+/// The date or time a serial number of Excel stands for: days since the end of 1899,
+/// with the time of day as the fraction.
+fn date_text(serial: f64) -> Option<String> {
+    if !(0.0..2_958_466.0).contains(&serial) {
+        return None;
+    }
+    let days = serial.floor();
+    let seconds = ((serial - days) * 86_400.0).round() as i64;
+    let start = chrono::NaiveDate::from_ymd_opt(1899, 12, 30)?.and_hms_opt(0, 0, 0)?;
+    let moment = start + chrono::Duration::days(days as i64) + chrono::Duration::seconds(seconds);
+    Some(if days == 0.0 {
+        moment.format("%H:%M").to_string()
+    } else if seconds == 0 {
+        moment.format("%Y-%m-%d").to_string()
+    } else {
+        moment.format("%Y-%m-%d %H:%M").to_string()
+    })
+}
+
 // ----- the archive -------------------------------------------------------------
 
 /// The parts of an archive, read within the limits.
@@ -1016,5 +1331,121 @@ Speaker notes:\n\nSay hello first\n\n\
         let other = [("docProps/core.xml", String::from("<cp:coreProperties/>"))];
         assert!(docx(archive(&other), LIMITS).is_err());
         assert!(pptx(archive(&other), LIMITS).is_err());
+    }
+
+    fn workbook_parts(sheet: &str) -> Vec<(&'static str, String)> {
+        vec![
+            (
+                "xl/workbook.xml",
+                format!(
+                    "<workbook {R}><sheets>\
+                     <sheet name=\"Budget 2026\" sheetId=\"1\" r:id=\"rId1\"/>\
+                     <sheet name=\"Empty\" sheetId=\"2\" r:id=\"rId2\"/>\
+                     <sheet name=\"Chart\" sheetId=\"3\" r:id=\"rId3\"/>\
+                     </sheets></workbook>"
+                ),
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                String::from(
+                    "<Relationships>\
+                     <Relationship Id=\"rId1\" Type=\"t/worksheet\" Target=\"worksheets/sheet1.xml\"/>\
+                     <Relationship Id=\"rId2\" Type=\"t/worksheet\" Target=\"worksheets/sheet2.xml\"/>\
+                     <Relationship Id=\"rId3\" Type=\"t/chartsheet\" Target=\"chartsheets/sheet1.xml\"/>\
+                     </Relationships>",
+                ),
+            ),
+            (
+                "xl/sharedStrings.xml",
+                String::from(
+                    "<sst><si><t>Item</t></si><si><t>Cost</t></si>\
+                     <si><r><t>Scan</t></r><r><t>ners</t></r><rPh><t>sukyana</t></rPh></si>\
+                     <si><t>Due</t></si></sst>",
+                ),
+            ),
+            (
+                "xl/styles.xml",
+                String::from(
+                    "<styleSheet><numFmts>\
+                     <numFmt numFmtId=\"164\" formatCode=\"dd/mm/yyyy\"/>\
+                     <numFmt numFmtId=\"165\" formatCode=\"#,##0.00 &quot;days&quot;\"/>\
+                     </numFmts><cellXfs><xf numFmtId=\"0\"/><xf numFmtId=\"164\"/>\
+                     <xf numFmtId=\"165\"/></cellXfs></styleSheet>",
+                ),
+            ),
+            ("xl/worksheets/sheet1.xml", sheet.to_owned()),
+            (
+                "xl/worksheets/sheet2.xml",
+                String::from("<worksheet><sheetData/></worksheet>"),
+            ),
+        ]
+    }
+
+    /// A workbook is read sheet by sheet as tables: texts shared or written in the cell,
+    /// numbers as a person writes them, dates as dates, a formula as its last result, and
+    /// each cell in its own column although empty cells are not stored.
+    #[test]
+    fn a_workbook_is_read_as_the_tables_of_its_sheets() {
+        let sheet = "<worksheet><sheetData>\
+            <row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c>\
+            <c r=\"D1\" t=\"s\"><v>3</v></c></row>\
+            <row r=\"2\"><c r=\"A2\" t=\"s\"><v>2</v></c><c r=\"B2\"><v>1250.5000000000002</v></c>\
+            <c r=\"D2\" s=\"1\"><v>46371</v></c></row>\
+            <row r=\"3\"><c r=\"A3\" t=\"inlineStr\"><is><t>Labels | new</t></is></c>\
+            <c r=\"B3\" s=\"2\"><v>3</v></c><c r=\"C3\" t=\"b\"><v>1</v></c>\
+            <c r=\"D3\" t=\"str\"><f>A1&amp;\"x\"</f><v>Itemx</v></c></row>\
+            <row r=\"4\"/>\
+            <row r=\"5\"><c r=\"B5\"><f>SUM(B2:B3)</f></c></row>\
+            </sheetData></worksheet>";
+        let text = xlsx(archive(&workbook_parts(sheet)), LIMITS).expect("a workbook");
+        assert!(text.contains("## Budget 2026"), "{text}");
+        assert!(text.contains("| Item | Cost |  | Due |"), "{text}");
+        assert!(
+            text.contains("| Scanners | 1250.5 |  | 2026-12-15 |"),
+            "{text}"
+        );
+        assert!(
+            text.contains("| Labels \\| new | 3 | TRUE | Itemx |"),
+            "{text}"
+        );
+        assert!(text.contains("|  | =SUM(B2:B3) |  |  |"), "{text}");
+        // A sheet without cells and a sheet that is a chart are not written.
+        assert!(!text.contains("Empty") && !text.contains("Chart"), "{text}");
+
+        let other = [("docProps/core.xml", String::from("<cp:coreProperties/>"))];
+        assert!(xlsx(archive(&other), LIMITS).is_err());
+    }
+
+    #[test]
+    fn a_serial_number_of_excel_is_a_date_a_time_or_both() {
+        assert_eq!(date_text(46371.0).as_deref(), Some("2026-12-15"));
+        assert_eq!(date_text(46371.75).as_deref(), Some("2026-12-15 18:00"));
+        assert_eq!(date_text(0.5).as_deref(), Some("12:00"));
+        assert_eq!(date_text(-1.0), None);
+        assert!(is_date_format("[$-409]d mmm yy"));
+        assert!(!is_date_format("#,##0.00 \"days\""));
+        assert!(!is_date_format("General"));
+        assert_eq!(column_of("A1"), Some(0));
+        assert_eq!(column_of("AB7"), Some(27));
+    }
+
+    #[test]
+    fn a_csv_file_is_a_table_whatever_separates_its_cells() {
+        let text = csv("name;note;count\r\nAna;\"said \"\"hi\"\"; twice\";2\r\n\r\nBudi;;3");
+        assert_eq!(
+            text,
+            "| name | note | count |\n| --- | --- | --- |\n| Ana | said \"hi\"; twice | 2 |\n| Budi |  | 3 |"
+        );
+        assert_eq!(csv("a,b\n1,2\n"), "| a | b |\n| --- | --- |\n| 1 | 2 |");
+        assert_eq!(csv(""), "");
+    }
+
+    #[test]
+    fn a_text_file_reads_as_it_was_written() {
+        assert_eq!(
+            plain("# Not a heading\r\nsecond *line*\r\n\r\n\r\n- not a list\n"),
+            "\\# Not a heading  \nsecond \\*line\\*\n\n\\- not a list"
+        );
+        assert_eq!(plain("  \n\n"), "");
     }
 }

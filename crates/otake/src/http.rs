@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -19,6 +20,7 @@ use futures_util::StreamExt;
 use otake_core::adapter::SearchMode;
 use otake_core::export::Format;
 use otake_core::kind::Kind;
+use otake_core::pages::Pages;
 use otake_core::paths;
 use otake_core::session::{Event, Session};
 use otake_core::Error;
@@ -927,6 +929,47 @@ async fn raw(Ws(session): Ws, Query(query): Query<PathQuery>, request: Request) 
     Ok(response)
 }
 
+#[derive(Deserialize)]
+struct PagesQuery {
+    path: String,
+    /// The hash the asker has for the file: another file here is a 409.
+    hash: Option<String>,
+}
+
+/// How long a request for pages waits for them before it answers that they are being made.
+const PAGES_WAIT: Duration = Duration::from_secs(20);
+
+/// `GET /api/w/{id}/pages?path=`: a Word or PowerPoint file as the PDF of its pages, with
+/// `Range` support. 202 with what is going on while the pages are being made.
+async fn pages(
+    Ws(session): Ws,
+    Query(query): Query<PagesQuery>,
+    request: Request,
+) -> Api<Response> {
+    let file = match session
+        .pages(&query.path, query.hash.as_deref(), PAGES_WAIT)
+        .await?
+    {
+        Pages::Ready(file) => file,
+        Pages::Pending(message) => {
+            let body = Json(json!({"status": "pending", "message": message}));
+            return Ok((StatusCode::ACCEPTED, body).into_response());
+        }
+    };
+    let Ok(response) = ServeFile::new(file).oneshot(request).await;
+    let mut response = response.map(Body::new);
+    let headers = response.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    Ok(response)
+}
+
 async fn meta(Ws(session): Ws, Query(query): Query<PathQuery>) -> Api {
     Ok(Json(json!(session.meta(&query.path)?)))
 }
@@ -1561,6 +1604,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/entry", delete(entry_delete))
         .route("/upload", post(upload).layer(DefaultBodyLimit::disable()))
         .route("/raw", get(raw))
+        .route("/pages", get(pages))
         .route("/meta", get(meta))
         .route("/resolve", post(resolve))
         .route("/media/process", post(media_process))

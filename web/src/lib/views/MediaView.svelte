@@ -6,6 +6,7 @@
   import { workspace } from '../stores/workspace.svelte';
   import NoteReader from './NoteReader.svelte';
   import OtherView from './OtherView.svelte';
+  import PdfPages from './PdfPages.svelte';
   import ViewHeader from './ViewHeader.svelte';
   import { basename, formatBytes } from '../util';
 
@@ -25,11 +26,56 @@
     video: 'Video',
     other: 'File',
   };
-  const size = $derived(workspace.entry(path)?.size);
+  const entry = $derived(workspace.entry(path));
+  const size = $derived(entry?.size);
 
-  // A Word or PowerPoint file is read as its extracted text, and so is a file of another kind that a plugin
-  // read: once the plugin has text for it, while it reads it, or when that failed. Until then the file is
-  // shown as it is (OtherView). When no text came, the reading view says why it is empty.
+  // A Word or PowerPoint file is shown as the pages it prints as, which the server draws once per
+  // content. While they are drawn the view says what is going on; when they cannot be drawn (no
+  // LibreOffice, a file that cannot be read) the text is shown, with the reason.
+  type Paged =
+    | { step: 'waiting'; message: string }
+    | { step: 'ready'; data: ArrayBuffer }
+    | { step: 'none'; reason: string };
+  const paged = $derived(kind === 'document' && /\.(docx|pptx)$/i.test(path));
+  const version = $derived(`${entry?.size}:${entry?.mtime}`);
+  let pages = $state.raw<Paged | null>(null);
+  let asText = $state(false);
+  const pdfSource = $derived({ url: src });
+  const pagesSource = $derived(pages?.step === 'ready' ? { data: pages.data } : null);
+
+  $effect(() => {
+    void version;
+    if (!paged) {
+      pages = null;
+      return;
+    }
+    const target = path;
+    const stop = new AbortController();
+    pages = { step: 'waiting', message: 'Preparing the pages' };
+    asText = false;
+    (async () => {
+      try {
+        for (;;) {
+          const answer = await api.pages(target, stop.signal);
+          if ('ready' in answer) {
+            pages = { step: 'ready', data: answer.ready };
+            return;
+          }
+          pages = { step: 'waiting', message: answer.pending };
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          if (stop.signal.aborted) return;
+        }
+      } catch (error) {
+        if (stop.signal.aborted) return;
+        pages = { step: 'none', reason: error instanceof Error ? error.message : 'The pages could not be drawn.' };
+      }
+    })();
+    return () => stop.abort();
+  });
+
+  // An office file, a CSV or a text file is read as its extracted text, and so is a file of another kind
+  // that a plugin read: once the plugin has text for it, while it reads it, or when that failed. Until then
+  // the file is shown as it is (OtherView). When no text came, the reading view says why it is empty.
   const readsText = $derived.by(() => {
     if (kind === 'document') return true;
     const media = data?.media;
@@ -64,7 +110,12 @@
     {#snippet title()}{basename(path)}{/snippet}
     {#snippet actions()}
       <span class="muted">{KIND_LABEL[kind]}{size === undefined ? '' : ` · ${formatBytes(size)}`}</span>
-      {#if readsText}
+      {#if pagesSource}
+        <button type="button" class="btn btn-ghost" aria-pressed={asText} onclick={() => (asText = !asText)}>
+          {asText ? 'Pages' : 'Text'}
+        </button>
+      {/if}
+      {#if readsText || kind === 'pdf'}
         <a class="btn btn-ghost" href={src} download={basename(path)}>
           <Download size={14} aria-hidden="true" /> Download
         </a>
@@ -84,10 +135,21 @@
           </button>
         </div>
       {:else if kind === 'pdf'}
-        <iframe class="pdf" src={src} title={basename(path)}></iframe>
+        <PdfPages source={pdfSource} title={basename(path)} />
+      {:else if pagesSource && !asText}
+        <PdfPages source={pagesSource} title={basename(path)} />
+      {:else if pages?.step === 'waiting'}
+        <div class="reading">
+          <div class="page">
+            <p class="muted" role="status"><span class="spinner"></span> {pages.message}…</p>
+          </div>
+        </div>
       {:else if readsText}
         <div class="reading">
           <div class="page">
+            {#if pages?.step === 'none'}
+              <p class="muted why">Shown as its text, not as its pages. {pages.reason}</p>
+            {/if}
             {#if documentText !== null}
               <NoteReader doc={{ path, text: documentText }} />
             {:else if documentStatus === 'loading'}
@@ -111,8 +173,8 @@
       {/if}
     </div>
 
-    <!-- A document is read in the viewer itself: a second copy of its text beside it says nothing. -->
-    {#if !readsText}
+    <!-- A document and a PDF are read in the viewer itself: a second copy of the text beside it says nothing. -->
+    {#if !readsText && kind !== 'pdf'}
       <aside class="side" aria-label="File details">
         <AiPanel {path} {kind} media={data?.media ?? null} minutes={data?.minutes ?? null} />
       </aside>
@@ -174,12 +236,6 @@
     border-top: 1px solid var(--border);
   }
 
-  .pdf {
-    flex: 1;
-    width: 100%;
-    border: 0;
-    background: var(--bg-elev);
-  }
 
   /* The extracted text reads like a note: the same page, scrolled inside the viewer. */
   .reading {
@@ -203,6 +259,10 @@
 
   .reading .page > p {
     margin: 0;
+  }
+
+  .reading .page > p.why {
+    margin-bottom: 24px;
   }
 
   .player {

@@ -47,7 +47,7 @@
   );
 
   function modeLabel(mode: 'reference' | 'advanced'): string {
-    return mode === 'advanced' ? 'Advanced (multimodal AI)' : 'Reference only';
+    return mode === 'advanced' ? 'Automatic' : 'On request';
   }
 
   async function finish(): Promise<void> {

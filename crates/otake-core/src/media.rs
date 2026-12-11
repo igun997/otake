@@ -161,27 +161,36 @@ pub async fn pdf_text(path: &Path) -> Result<String> {
     Ok(text)
 }
 
-/// The text of a Word or PowerPoint file, as Markdown. A file with no text is an error.
+/// The text of a Word, PowerPoint or Excel file, or of a CSV or plain text file, as
+/// Markdown. A file with no text is an error.
 pub async fn document_text(path: &Path) -> Result<String> {
     let path = path.to_path_buf();
     let task = tokio::task::spawn_blocking(move || -> Result<String> {
-        // The file is read through the ZIP index: only its text parts are read.
-        let file = std::io::BufReader::new(std::fs::File::open(&path)?);
-        let slides = path
+        use std::io::Read;
+        let extension = path
             .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("pptx"));
-        if slides {
-            office::pptx(file, office::LIMITS)
-        } else {
-            office::docx(file, office::LIMITS)
+            .map(|ext| ext.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let file = std::fs::File::open(&path)?;
+        match extension.as_str() {
+            "txt" | "csv" | "tsv" => {
+                let mut bytes = Vec::new();
+                file.take(office::MAX_PLAIN_BYTES).read_to_end(&mut bytes)?;
+                let text = String::from_utf8_lossy(&bytes);
+                Ok(if extension == "txt" {
+                    office::plain(&text)
+                } else {
+                    office::csv(&text)
+                })
+            }
+            // The file is read through the ZIP index: only its text parts are read.
+            "pptx" => office::pptx(std::io::BufReader::new(file), office::LIMITS),
+            "xlsx" | "xlsm" => office::xlsx(std::io::BufReader::new(file), office::LIMITS),
+            _ => office::docx(std::io::BufReader::new(file), office::LIMITS),
         }
     });
     let text = match tokio::time::timeout(EXTRACT_TIMEOUT, task).await {
-        Err(_) => {
-            return Err(Error::invalid(
-                "Word or PowerPoint text extraction timed out",
-            ))
-        }
+        Err(_) => return Err(Error::invalid("reading the text of the document timed out")),
         // The reader panics on some malformed files; the task boundary contains it.
         Ok(Err(_)) => {
             return Err(Error::invalid(

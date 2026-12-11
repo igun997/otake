@@ -36,6 +36,8 @@ const QUIET: Duration = Duration::from_secs(3);
 const EVERY: Duration = Duration::from_secs(5 * 60);
 /// How often the worker looks at the links.
 const TICK: Duration = Duration::from_secs(2);
+/// How often a running pass says how many files are left.
+const SAY_EVERY: Duration = Duration::from_secs(1);
 
 /// A folder of a workspace joined to a folder of the outside store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -440,6 +442,11 @@ pub(super) async fn pass(
     };
     let total = plan.len();
     slot.set_progress("syncing", total, None);
+    // What is left is said as it shrinks, not only at the start and the end of the pass.
+    if total > 0 {
+        session.announce_plugins();
+    }
+    let mut said = std::time::Instant::now();
     let mover = Mover {
         live: &live,
         session,
@@ -467,6 +474,10 @@ pub(super) async fn pass(
             Err(e) => return Err(e),
         }
         slot.set_progress("syncing", total - done - 1, None);
+        if said.elapsed() >= SAY_EVERY {
+            session.announce_plugins();
+            said = std::time::Instant::now();
+        }
         ledger.save(&dir, &link.id)?;
     }
     ledger.last_sync = Some(now_ms());

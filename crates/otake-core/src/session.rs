@@ -149,6 +149,8 @@ pub struct Session {
     pub(crate) hashes: HashCache,
     pub(crate) remote: Mutex<Option<RemoteSync>>,
     pub(crate) minutes: Mutex<HashMap<String, MinutesState>>,
+    /// The pages of Word and PowerPoint files that are being made.
+    pub(crate) pages: crate::pages::Jobs,
     /// Who changed what, recorded with each change (see `history`).
     pub(crate) journal: Arc<Journal>,
     /// Writers take turns, so a change and the scan that records it are one step.
@@ -240,6 +242,7 @@ impl Session {
             sync,
             remote: Mutex::new(None),
             minutes: Mutex::new(HashMap::new()),
+            pages: crate::pages::Jobs::default(),
             journal,
             writes: tokio::sync::Mutex::new(()),
             rescan_lock: tokio::sync::Mutex::new(()),

@@ -21,7 +21,8 @@ notes, what the agent remembers) to a pluggable knowledge engine. The default en
   quick switcher, command palette, Mermaid diagrams.
 - **Several workspaces at once**: each folder is a workspace with its own engine; switch
   between them without closing any.
-- **Every file is indexed**: notes, PDF, Word and PowerPoint text, and images, audio and video
+- **Every file is indexed**: notes, the text of PDF, Word, PowerPoint and Excel files, of CSV
+  and text files, and images, audio and video
   either by reference (name and the notes that embed them) or, per kind, through a multimodal
   model (OpenAI-compatible API) whose description or transcript becomes searchable.
 - **Meetings**: recordings are transcribed on your own machine (whisper.cpp, Silero VAD), noise
@@ -271,6 +272,7 @@ path-style addresses; Test connection writes, reads and deletes one small object
 ```bash
 otake whisper install --model large-v3-turbo   # build whisper.cpp, fetch the model and Silero VAD
 otake speakers install                         # sherpa-onnx and its models (about 460 MB to fetch)
+otake office install                           # LibreOffice, to show Word and PowerPoint files as their pages
 ```
 
 Speech to text is local (whisper.cpp), a remote OpenAI-compatible `/audio/transcriptions`
@@ -351,6 +353,14 @@ gets one sheet per table, named after the heading above it. The PDF embeds Inter
 JetBrains Mono, so it looks the same everywhere; a Word file names those fonts and uses them
 where they are installed. Nothing else needs to be installed: the files are written by Otake
 itself.
+
+Files you bring are shown as they are. A PDF opens as its pages, drawn by Otake in the web app
+and the native app alike, with zoom and text you can select. A Word or PowerPoint file opens as
+its pages too: LibreOffice draws them once per file on the server, and the Text button shows
+the text Otake read from it. Where LibreOffice is not installed, Otake installs its own copy
+the first time such a file is opened (about 300 MB to fetch), or with `otake office install`;
+until then the file shows as its text. An Excel workbook, a CSV file and a text file open as
+their tables and text.
 
 ### The agent
 

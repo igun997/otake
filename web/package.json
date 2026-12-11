@@ -25,12 +25,14 @@
     "dompurify": "^3.5.1",
     "markdown-it": "^15.0.3",
     "mermaid": "^12.4.1",
+    "pdfjs-dist": "^6.5.438",
     "svelte": "^5.60.2",
     "vite": "^8.4.1"
   },
   "devDependencies": {
     "@types/d3-force": "^3.0.10",
     "@types/markdown-it": "^14.2.0",
+    "@types/node": "^26.6.12",
     "svelte-check": "^4.7.9",
     "typescript": "^5.9"
   }

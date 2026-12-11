@@ -96,7 +96,8 @@ once per tab and not at all with reduced motion.
    new link index, and emits `tree`, `file` and `meta` events.
 3. The sync worker plans one document per file and compares its signature with what was sent:
    - note: the file's text;
-   - PDF, Word and PowerPoint: their extracted text (when enabled);
+   - PDF, Word, PowerPoint and Excel (`.xlsx`), CSV and `.txt`: their extracted text (when
+     enabled). A workbook reads as one table per sheet;
    - image, audio, video: the model's text when there is one, else a reference text listing
      the notes that embed it. In advanced mode a missing text queues the file for the model;
    - anything else: a reference text.
@@ -160,7 +161,8 @@ stream, a request, and a five-minute timer; failures retry with backoff.
 
 While linked, nothing is processed locally. The text the server made of the same content (a
 transcript, a description, the text of a PDF or an office file) is fetched by content hash. A
-request to make it anew is handed to the server and its answer is waited for. A server that
+request to make it anew is handed to the server and its answer is waited for. The pages of a
+Word or PowerPoint file are taken from the server too. A server that
 makes no text of a kind of file is taken at its word: the file shows as a reference, not as a
 failure. Minutes are requested from the server and arrive as a synced note, and the readers and
 connectors of plugins are left to the server. What still runs where the app is: the index of

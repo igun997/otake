@@ -20,7 +20,7 @@ use crate::dialogs::tags;
 use crate::media::download;
 use crate::media::external;
 use crate::media::format::{format_bytes, format_clock};
-use crate::media::pdf::PdfPages;
+use crate::media::pdf::{PagesEvent, PdfPages};
 use crate::media::player::{Load, Player};
 use crate::media::source::Source;
 use crate::panels::ai::AiPanel;
@@ -65,11 +65,12 @@ enum Body {
     },
     Failed(String),
     Pdf(Entity<PdfPages>),
-    /// A Word or PowerPoint file: its extracted text, read as a note is read.
+    /// A Word, PowerPoint or Excel file, or a text file: its pages when the server draws
+    /// them, and its extracted text, read as a note is read.
     Document(Document),
 }
 
-/// A Word or PowerPoint file as the reading view has it.
+/// An office or text file as the view has it.
 struct Document {
     reader: Entity<Reader>,
     /// Keeps the links and tags of the text working.
@@ -80,6 +81,12 @@ struct Document {
     note: Option<DocumentNote>,
     /// What went wrong when the file was opened in the system's viewer.
     problem: Option<String>,
+    /// The pages of a Word or PowerPoint file, as the server draws them.
+    pages: Option<Entity<PdfPages>>,
+    /// Draws the view again when the pages come, or do not, and hears their bar.
+    _watching: Vec<Subscription>,
+    /// The text is shown although there are pages.
+    as_text: bool,
 }
 
 /// What the reading view says in place of the text.
@@ -113,9 +120,12 @@ impl MediaView {
                 Changed::File { path, .. } if *path == this.path && this.kind == Kind::Image => {
                     this.fetch_image(cx)
                 }
-                Changed::Meta { path } | Changed::File { path, .. }
-                    if *path == this.path && this.kind == Kind::Document =>
-                {
+                Changed::File { path, .. } if *path == this.path && this.kind == Kind::Document => {
+                    // Other content: other pages.
+                    this.draw_pages(window, cx);
+                    this.fetch_document(cx)
+                }
+                Changed::Meta { path } if *path == this.path && this.kind == Kind::Document => {
                     this.fetch_document(cx)
                 }
                 Changed::Tabs => this.follow_tab(cx),
@@ -215,12 +225,57 @@ impl MediaView {
                 this.document_event(event, window, cx)
             },
         );
-        Document {
+        let mut document = Document {
             reader,
             _following: following,
             loads: 0,
             note: Some(DocumentNote::Plain("Loading…".into())),
             problem: None,
+            pages: None,
+            _watching: Vec::new(),
+            as_text: false,
+        };
+        Self::pages_of(&mut document, path, workspace, window, cx);
+        document
+    }
+
+    /// Asks for the pages of a Word or PowerPoint file. Other documents have none.
+    fn pages_of(
+        document: &mut Document,
+        path: &str,
+        workspace: &Entity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !otake_core::pages::has_pages(path) {
+            return;
+        }
+        let pages = PdfPages::open_drawn(workspace.clone(), path.to_owned(), cx);
+        document._watching = vec![
+            cx.observe(&pages, |_, _, cx| cx.notify()),
+            // The bar above the pages holds the document's own actions too.
+            cx.subscribe_in(
+                &pages,
+                window,
+                |this: &mut Self, _, event: &PagesEvent, window, cx| match event {
+                    PagesEvent::Text => {
+                        if let Body::Document(document) = &mut this.body {
+                            document.as_text = true;
+                        }
+                        cx.notify();
+                    }
+                    PagesEvent::Download => this.download(window, cx),
+                },
+            ),
+        ];
+        document.pages = Some(pages);
+    }
+
+    /// The file changed: its pages are drawn anew.
+    fn draw_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (path, workspace) = (self.path.clone(), self.workspace.clone());
+        if let Body::Document(document) = &mut self.body {
+            Self::pages_of(document, &path, &workspace, window, cx);
         }
     }
 
@@ -317,9 +372,39 @@ impl MediaView {
         .detach();
     }
 
-    /// The reading view: the file's own actions above the text, which scrolls.
+    /// The document: the file's own actions above its pages, or above its text, which
+    /// scrolls.
     fn render_document(&self, document: &Document, cx: &mut Context<Self>) -> Div {
         let palette = cx.palette().clone();
+        // Why the pages are not there, when the server could not draw them.
+        let no_pages = document
+            .pages
+            .as_ref()
+            .and_then(|pages| pages.read(cx).failed().map(str::to_owned));
+        let pages = document.pages.clone().filter(|_| no_pages.is_none());
+        let switch = pages.is_some().then(|| {
+            div()
+                .id("document-pages-or-text")
+                .h(px(28.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .rounded(theme::RADIUS)
+                .text_color(palette.text_muted)
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .cursor_pointer()
+                .hover({
+                    let hover = palette.bg_hover;
+                    move |style| style.bg(hover)
+                })
+                .child(if document.as_text { "Pages" } else { "Text" })
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if let Body::Document(document) = &mut this.body {
+                        document.as_text = !document.as_text;
+                    }
+                    cx.notify();
+                }))
+        });
         let actions = div()
             .flex_none()
             .h(px(40.))
@@ -330,6 +415,7 @@ impl MediaView {
             .gap(px(8.))
             .border_b_1()
             .border_color(palette.border)
+            .children(switch)
             .child(
                 div()
                     .id("document-open-external")
@@ -361,6 +447,10 @@ impl MediaView {
                     cx.listener(|this, _: &ClickEvent, window, cx| this.download(window, cx)),
                 ),
             );
+        // The pages bring their own bar, with these actions in it.
+        if let Some(pages) = pages.filter(|_| !document.as_text) {
+            return div().size_full().child(pages);
+        }
         let text = match &document.note {
             Some(DocumentNote::Plain(text)) => div()
                 .text_color(palette.text_muted)
@@ -375,6 +465,12 @@ impl MediaView {
             .problem
             .clone()
             .map(|text| ui::notice(text, Tone::Danger, None, cx).w_full());
+        let why = no_pages.map(|reason| {
+            div()
+                .text_size(theme::TEXT_SMALL)
+                .text_color(palette.text_muted)
+                .child(format!("Shown as its text, not as its pages. {reason}"))
+        });
         let page = div()
             .mx_auto()
             .w_full()
@@ -388,6 +484,7 @@ impl MediaView {
             .text_size(theme::TEXT_PAGE)
             .line_height(relative(1.5))
             .children(problem)
+            .children(why)
             .child(text);
         div()
             .size_full()
@@ -590,9 +687,9 @@ impl Render for MediaView {
                     ))
             });
 
-        // A document is read in the viewer itself: a second copy of its text beside it says
-        // nothing.
-        let side = (!matches!(self.body, Body::Document(_))).then(|| {
+        // A document and a PDF are read in the viewer itself: a second copy of the text
+        // beside it says nothing.
+        let side = (!matches!(self.body, Body::Document(_) | Body::Pdf(_))).then(|| {
             div()
                 .w(theme::RIGHT_W)
                 .flex_none()

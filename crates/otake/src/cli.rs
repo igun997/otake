@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use otake_core::app::AppStore;
-use otake_core::{diarize, whisper};
+use otake_core::{diarize, soffice, whisper};
 
 use crate::instance::{Instance, Role};
 use crate::state::{AppState, Mode, VERSION};
@@ -95,6 +95,11 @@ enum Command {
     },
     /// Manage speaker recognition (who speaks when in a recording)
     Speakers {
+        #[command(subcommand)]
+        action: ToolAction,
+    },
+    /// Manage LibreOffice, which draws Word and PowerPoint files as their pages
+    Office {
         #[command(subcommand)]
         action: ToolAction,
     },
@@ -295,6 +300,19 @@ async fn tool_command(command: Command) -> Result<(), String> {
                 diarize::install(&step).await.map_err(text)?;
             }
             print_speakers().await;
+        }
+        Command::Office { action } => {
+            if matches!(action, ToolAction::Install) && soffice::binary().is_none() {
+                soffice::install(&step).await.map_err(text)?;
+            }
+            let probe = soffice::probe().await;
+            match (&probe.binary, &probe.starts) {
+                (Some(path), Some(Ok(version))) => println!("{version} at {path}"),
+                (Some(path), Some(Err(reason))) => {
+                    println!("LibreOffice at {path} does not start: {reason}");
+                }
+                _ => println!("LibreOffice: not installed"),
+            }
         }
         _ => {}
     }

@@ -109,17 +109,11 @@ impl Media {
     /// What the choice does, as the setting row says it.
     pub fn detail(self, advanced: bool) -> &'static str {
         match (self, advanced) {
-            (Media::Image, false) => "Indexed by file name and by the notes that embed the picture.",
-            (Media::Image, true) => "The model describes each picture, and the description is indexed.",
-            (Media::Audio, false) | (Media::Video, false) => {
-                "Indexed by file name and by the notes that embed the file."
-            }
-            (Media::Audio, true) => {
-                "Transcribed with the speech to text. With a chat model set, the transcript is also summarised."
-            }
-            (Media::Video, true) => {
-                "Key frames go to the chat model, and the audio track is transcribed with the speech to text."
-            }
+            (Media::Image, false) => "Kept as it is and found by its name. Describe one from its page when you want it.",
+            (Media::Image, true) => "Every picture is described by the chat model as it arrives, and the description is indexed.",
+            (Media::Audio, false) | (Media::Video, false) => "Kept as it is and found by its name. Transcribe one from its page when you want it.",
+            (Media::Audio, true) => "Every recording is transcribed as it arrives. With a chat model set, the transcript is also summarised.",
+            (Media::Video, true) => "Every video is processed as it arrives: key frames go to the chat model, and the sound is transcribed.",
         }
     }
 }
@@ -267,9 +261,9 @@ pub fn llm_test_body(settings: &Settings, typed_key: Option<&str>) -> Value {
 pub fn summary(settings: &Settings) -> Vec<(&'static str, String)> {
     let advanced = |media: Media| {
         if is_advanced(settings, media) {
-            "Advanced (multimodal AI)"
+            "Automatic"
         } else {
-            "Reference only"
+            "On request"
         }
     };
     let model = settings.text("llm.model");
@@ -896,7 +890,7 @@ impl Setup {
     /// needs one.
     fn media_step(&self, me: &Entity<Setup>, cx: &App) -> Div {
         let mut column = div().flex().flex_col().gap(px(16.)).child(ui::field_hint(
-            "Reference only indexes files by name and by the notes that embed them. Advanced sends the file to the chat model, and its description or transcript is indexed.",
+            "Automatic processes every file as it arrives: recordings are transcribed, pictures and videos go to the chat model, and what comes of it is indexed. On request leaves files as they are until you ask for one from its page.",
             cx,
         ));
         for media in Media::ALL {
@@ -904,7 +898,7 @@ impl Setup {
             let me_choice = me.clone();
             let control = Segmented::new(
                 format!("media-{}", media.key()),
-                vec!["Reference only".into(), "Advanced".into()],
+                vec!["On request".into(), "Automatic".into()],
                 usize::from(advanced),
             )
             .on_change(move |index: usize, _: &mut Window, cx: &mut App| {
@@ -920,7 +914,7 @@ impl Setup {
         let pdf_me = me.clone();
         column = column.child(ui::setting(
             "Extract text from documents",
-            "The text of PDF, Word and PowerPoint files is indexed, so search finds words inside them.",
+            "The text of PDF, Word, PowerPoint and Excel files, and of CSV and text files, is indexed, so search finds words inside them.",
             Switch::new("media-pdf", self.draft.flag("media.pdf_text")).on_change(
                 move |on, _: &mut Window, cx: &mut App| {
                     pdf_me.update(cx, |this, cx| this.put("media.pdf_text", on, cx));
@@ -1399,7 +1393,7 @@ mod tests {
             lines[0],
             ("Knowledge engine", "Built-in keyword search".to_owned())
         );
-        assert_eq!(lines[1], ("Images", "Advanced (multimodal AI)".to_owned()));
+        assert_eq!(lines[1], ("Images", "Automatic".to_owned()));
         assert_eq!(lines[4], ("Speech to text", "Remote endpoint".to_owned()));
         assert_eq!(
             lines[5],

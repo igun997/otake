@@ -44,7 +44,7 @@ export type AppInfo = {
 export type FsDir = { name: string; path: string; is_workspace: boolean };
 export type FsListing = { path: string; parent: string | null; dirs: FsDir[] };
 
-export type RequirementId = 'uteke' | 'ffmpeg' | 'whisper' | 'whisper_model' | 'diarization';
+export type RequirementId = 'uteke' | 'ffmpeg' | 'whisper' | 'whisper_model' | 'diarization' | 'libreoffice';
 export type RequirementStatus = 'ok' | 'missing' | 'outdated' | 'installing' | 'failed';
 export type WhisperModel = { name: string; size_mb: number; note: string; installed: boolean; selected: boolean };
 export type Requirement = {
@@ -456,6 +456,16 @@ export const api = {
   cancelUpload: (workspace: string, upload: string) =>
     request<void>(wsUrl(`/uploads/${upload}`, workspace), { method: 'DELETE' }),
   rawUrl: (path: string): string => wsUrl(`/raw${qs({ path })}`),
+  /** The pages of a Word or PowerPoint file as a PDF, or what the server is doing to make them. */
+  pages: async (path: string, signal?: AbortSignal): Promise<{ ready: ArrayBuffer } | { pending: string }> => {
+    const res = await fetch(wsUrl(`/pages${qs({ path })}`), { credentials: 'same-origin', signal });
+    if (!res.ok) throw await failure(res, false);
+    if (res.status === 202) {
+      const said = (await res.json()) as { message?: string };
+      return { pending: said.message ?? 'Preparing the pages' };
+    }
+    return { ready: await res.arrayBuffer() };
+  },
   meta: (path: string) => request<FileMeta>(wsUrl(`/meta${qs({ path })}`)),
   resolve: (from: string, links: string[]) =>
     request<ResolveResponse>(wsUrl('/resolve'), { json: { from, links } }),

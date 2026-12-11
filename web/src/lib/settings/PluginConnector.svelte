@@ -34,7 +34,8 @@
       case 'idle':
         return link.last_sync ? `In step, last synced ${formatTime(link.last_sync)}` : 'In step, not synced yet';
       case 'syncing':
-        return `Syncing, ${link.pending} to go`;
+        // Before the two sides are compared nothing is known of what is left.
+        return link.pending > 0 ? `Syncing, ${link.pending} to go` : 'Comparing the two sides';
       case 'failed':
         return link.message ?? 'The last sync failed';
       case 'elsewhere':

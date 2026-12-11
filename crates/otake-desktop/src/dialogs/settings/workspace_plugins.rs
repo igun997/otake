@@ -1042,6 +1042,8 @@ pub fn link_state_text(link: &FolderLink) -> String {
             Some(at) if at != 0 => format!("In step, last synced {}", format_time(at)),
             _ => "In step".to_owned(),
         },
+        // Before the two sides are compared nothing is known of what is left.
+        LinkState::Syncing if link.pending == 0 => "Comparing the two sides".to_owned(),
         LinkState::Syncing => format!("Syncing, {} to go", link.pending),
         LinkState::Failed => link
             .message

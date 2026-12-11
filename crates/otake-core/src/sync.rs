@@ -56,10 +56,10 @@ impl DerivedMark {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct HashEntry {
+pub(crate) struct HashEntry {
     size: u64,
     mtime: i64,
-    hash: String,
+    pub(crate) hash: String,
     #[serde(default)]
     derived: DerivedMark,
 }
@@ -431,7 +431,7 @@ fn reference_text(entry: &Entry, referrers: &[&str]) -> String {
 
 impl Session {
     /// The content hash of a file, computed once per size and mtime.
-    async fn hash_entry(&self, entry: &Entry) -> Result<HashEntry> {
+    pub(crate) async fn hash_entry(&self, entry: &Entry) -> Result<HashEntry> {
         if let Some(cached) = self.sync.cached(entry) {
             return Ok(cached);
         }

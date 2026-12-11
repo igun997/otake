@@ -202,7 +202,7 @@ What this instance needs installed, and what Otake can install itself.
 
 ```ts
 type Requirement = {
-  id: "uteke" | "ffmpeg" | "whisper" | "whisper_model" | "diarization";
+  id: "uteke" | "ffmpeg" | "whisper" | "whisper_model" | "diarization" | "libreoffice";
   title: string;
   purpose: string;             // one sentence: what stops working without it
   status: "ok" | "missing" | "outdated" | "installing" | "failed";
@@ -226,6 +226,14 @@ type Requirement = {
 - `whisper_model`: the model local speech to text uses; `selected` is the instance default.
 - `diarization`: sherpa-onnx's speaker diarization and its two models: tells the speakers of a
   recording apart. Installed by downloading the pinned release (about 480 MB to fetch).
+- `libreoffice`: draws Word and PowerPoint files as their pages. One that is on the machine is
+  used (`soffice` on the PATH, `/Applications/LibreOffice.app`, or the one `OTAKE_SOFFICE`
+  names). Where there is none Otake installs its own copy into its data folder, without root:
+  the build The Document Foundation publishes for Linux (x86-64, arm64) or macOS, checked
+  against its published checksum (about 300 MB to fetch, 700 MB on disk). That happens the
+  first time a Word or PowerPoint file is opened, or on request. On a Linux server without a
+  desktop it may lack system libraries: `detail` then names what does not load and how to
+  install it.
 
 ## Settings
 
@@ -250,7 +258,7 @@ type Settings = {
     image: MediaMode;                  // reference: indexed by name and by the notes that embed it
     audio: MediaMode;                  // advanced: transcribed (see stt) and, with a model, summarised
     video: MediaMode;                  // advanced: key frames to the model, audio track transcribed
-    pdf_text: boolean;                 // extract and index the text of PDFs, Word and PowerPoint files
+    pdf_text: boolean;                 // extract and index the text of PDF, Word, PowerPoint and Excel files, and of CSV and text files
   };
   stt: {                               // speech to text for audio and for the audio track of video
     mode: "local" | "remote" | "chat"; // local: whisper.cpp on this machine; remote: an
@@ -372,7 +380,7 @@ type Link = {
 };
 type Backlink = { path: string; title: string; line: number; context: string /* the line, as text */; embed: boolean };
 type MediaState = {
-  mode: "reference" | "advanced" | "text";   // text: PDF, Word and PowerPoint text extraction
+  mode: "reference" | "advanced" | "text";   // text: the text read out of a PDF, an office file, a CSV or a text file
   status: "reference" | "queued" | "processing" | "done" | "failed";
   text: string | null;       // generated description / transcript / extracted text (Markdown)
   error: string | null;
@@ -424,6 +432,7 @@ type FileMeta = {
 | `DELETE /api/w/{id}/entry?path=` | | 204; moved to `.otake/trash/` |
 | `POST /api/w/{id}/upload?dir=&name=` | raw file bytes (any content type) | `Entry`; without `dir` the file goes to the attachments folder, an empty `dir` is the workspace root; an existing name gets a ` 1`, ` 2` suffix. At most 300 MB (413 `too_large` above that); for larger files and for direct uploads to a bucket see [Uploads](#uploads) |
 | `GET /api/w/{id}/raw?path=` | | the file's bytes with its content type; `Range` supported |
+| `GET /api/w/{id}/pages?path=&hash=` | | a Word or PowerPoint file as the PDF of its pages (`Range` supported), drawn by LibreOffice once per content and kept. 202 `{"status": "pending", "message": string}` while they are being made, or while Otake installs its own LibreOffice: ask again. 400 for another kind of file or one LibreOffice cannot draw, 503 when there is no LibreOffice and none can be installed, 409 when `hash` is given and the file here has other content. A linked workspace takes the pages from its server |
 | `GET /api/w/{id}/export?path=&format=` | `format`: `docx`, `pdf` or `xlsx` | the note as a download: a Word or PDF file of all of it, or an Excel workbook of its tables (one sheet each, named after the heading above). Nothing is written to the workspace; a note without tables is 400 for `xlsx` |
 | `POST /api/w/{id}/documents` | `{"path": string, "format": "docx" \| "pdf", "markdown": string, "overwrite"?: bool}` or `{"path", "format": "xlsx", "sheets": Sheet[], "overwrite"?: bool}` | `Entry`; writes a document into the workspace. The extension of `path` must match `format` (added when missing); an existing file is 409 unless `overwrite` is set |
 | `GET /api/w/{id}/meta?path=` | | `FileMeta`; any file |

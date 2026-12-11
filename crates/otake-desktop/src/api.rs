@@ -1294,6 +1294,14 @@ enum Body {
 /// How long the stream of changes waits before it connects again.
 const RECONNECT: Duration = Duration::from_secs(2);
 
+/// What the server answered about the pages of a Word or PowerPoint file.
+pub enum PagesAnswer {
+    /// The PDF.
+    Ready(Vec<u8>),
+    /// Still being made: what the server is doing.
+    Pending(String),
+}
+
 #[derive(Clone)]
 pub struct Api {
     http: reqwest::Client,
@@ -1807,6 +1815,41 @@ impl Api {
                 mime: mime.to_owned(),
             },
         )
+    }
+
+    /// The pages of a Word or PowerPoint file as a PDF, or what the server is doing to
+    /// make them.
+    pub fn pages(&self, ws: &str, path: &str) -> Call<PagesAnswer> {
+        let request = self
+            .http
+            .get(format!("{}{}", self.base, Self::of(ws, "/pages")))
+            .bearer_auth(&self.token)
+            .query(&Self::at(path));
+        let answer = self.runtime.spawn(async move {
+            let response = request.send().await.map_err(ApiError::unreachable)?;
+            let status = response.status();
+            let bytes = response.bytes().await.map_err(ApiError::unreachable)?;
+            let told = || serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+            let text =
+                |told: &Value, key: &str| told.get(key).and_then(Value::as_str).map(str::to_owned);
+            if status == reqwest::StatusCode::ACCEPTED {
+                let message = text(&told(), "message");
+                return Ok(PagesAnswer::Pending(
+                    message.unwrap_or_else(|| "Preparing the pages".into()),
+                ));
+            }
+            if status.is_success() {
+                return Ok(PagesAnswer::Ready(bytes.to_vec()));
+            }
+            let told = told();
+            Err(ApiError {
+                status: status.as_u16(),
+                code: text(&told, "error").unwrap_or_else(|| "internal".into()),
+                message: text(&told, "message")
+                    .unwrap_or_else(|| format!("Request failed ({})", status.as_u16())),
+            })
+        });
+        Box::pin(async move { answer.await.map_err(ApiError::unreachable)? })
     }
 
     /// The bytes of a file of the workspace.

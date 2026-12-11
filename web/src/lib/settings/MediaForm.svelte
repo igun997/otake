@@ -8,28 +8,29 @@
     {
       key: 'image',
       label: 'Images',
-      reference: 'Indexed by file name and by the notes that embed the picture.',
-      advanced: 'The model describes each picture, and the description is indexed.',
+      reference: 'Kept as it is and found by its name. Describe one from its page when you want it.',
+      advanced: 'Every picture is described by the chat model as it arrives, and the description is indexed.',
     },
     {
       key: 'audio',
       label: 'Audio',
-      reference: 'Indexed by file name and by the notes that embed the file.',
-      advanced: 'Transcribed with the speech to text. With a chat model set, the transcript is also summarised.',
+      reference: 'Kept as it is and found by its name. Transcribe one from its page when you want it.',
+      advanced: 'Every recording is transcribed as it arrives. With a chat model set, the transcript is also summarised.',
     },
     {
       key: 'video',
       label: 'Video',
-      reference: 'Indexed by file name and by the notes that embed the file.',
-      advanced: 'Key frames go to the chat model, and the audio track is transcribed with the speech to text.',
+      reference: 'Kept as it is and found by its name. Transcribe one from its page when you want it.',
+      advanced: 'Every video is processed as it arrives: key frames go to the chat model, and the sound is transcribed.',
     },
   ];
 </script>
 
 <div class="stack">
   <p class="field-hint">
-    <em>Reference only</em> indexes files by name and by the notes that embed them. <em>Advanced</em> sends the
-    file to the chat model, and its description or transcript is indexed.
+    <em>Automatic</em> processes every file as it arrives: recordings are transcribed, pictures and videos go to
+    the chat model, and what comes of it is indexed. <em>On request</em> leaves files as they are until you ask
+    for one from its page.
   </p>
 
   {#each mediaRows as row (row.key)}
@@ -49,7 +50,7 @@
               checked={draft.value.media[row.key] === 'reference'}
               onchange={() => (draft.value.media[row.key] = 'reference')}
             />
-            <span>Reference only</span>
+            <span>On request</span>
           </label>
           <label class="segment">
             <input
@@ -58,7 +59,7 @@
               checked={draft.value.media[row.key] === 'advanced'}
               onchange={() => (draft.value.media[row.key] = 'advanced')}
             />
-            <span>Advanced</span>
+            <span>Automatic</span>
           </label>
         </div>
       </div>
@@ -68,7 +69,7 @@
   <div class="setting">
     <div class="setting-text">
       <label class="setting-label" for="media-pdf">Extract text from documents</label>
-      <span class="setting-desc">The text of PDF, Word and PowerPoint files is indexed, so search finds words inside them.</span>
+      <span class="setting-desc">The text of PDF, Word, PowerPoint and Excel files, and of CSV and text files, is indexed, so search finds words inside them.</span>
     </div>
     <div class="setting-control">
       <span class="switch">

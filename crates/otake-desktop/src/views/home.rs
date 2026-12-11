@@ -220,7 +220,7 @@ pub fn kind_of_path(path: &str) -> Kind {
         "mp4" | "mov" | "webm" | "mkv" => Kind::Video,
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" => Kind::Image,
         "pdf" => Kind::Pdf,
-        "docx" | "pptx" => Kind::Document,
+        "docx" | "pptx" | "xlsx" | "xlsm" | "csv" | "tsv" | "txt" => Kind::Document,
         _ if path.is_empty() => Kind::Folder,
         _ => Kind::Other,
     }

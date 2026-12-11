@@ -816,6 +816,28 @@ impl Server {
         Ok((derived.status != "pending").then_some(derived))
     }
 
+    /// `GET pages?path=&hash=` of `workspace`: the pages the server drew of a Word or
+    /// PowerPoint file with that content.
+    pub async fn pages(&self, workspace: &str, path: &str, hash: &str) -> Result<RemotePages> {
+        let http = Http::new(self)?;
+        // The server answers within its own short wait, or with the file: which is large.
+        let request = http
+            .request(Method::GET, &["api", "w", workspace, "pages"])?
+            .query(&[("path", path), ("hash", hash)])
+            .timeout(PART_TIMEOUT);
+        let response = http.send(request).await?;
+        if response.status() == StatusCode::ACCEPTED {
+            let said: serde_json::Value = Http::json(response).await?;
+            let what = said["message"].as_str().unwrap_or("Preparing the pages");
+            return Ok(RemotePages::Pending(what.to_owned()));
+        }
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|_| Error::unavailable("the server stopped sending the pages"))?;
+        Ok(RemotePages::Ready(bytes.to_vec()))
+    }
+
     /// `POST media/process` on the server: has it make the text of a file anew.
     pub async fn process_media(&self, workspace: &str, path: &str) -> Result<()> {
         let http = Http::new(self)?;
@@ -902,6 +924,14 @@ pub struct SyncStatus {
     pub pending: usize,
     /// Conflict copies written since the link was made, newest first.
     pub conflicts: Vec<String>,
+}
+
+/// What a server answered about the pages of a document.
+pub enum RemotePages {
+    /// The PDF.
+    Ready(Vec<u8>),
+    /// Still being made there: what it is doing.
+    Pending(String),
 }
 
 /// The stored text of a file's content, as the server answers it.

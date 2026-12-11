@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use otake_core::{diarize, whisper, Error};
+use otake_core::{diarize, soffice, whisper, Error};
 use serde_json::{json, Value};
 
 use crate::http::ApiError;
@@ -109,6 +109,7 @@ pub async fn list(state: &AppState) -> Vec<Value> {
     let ffmpeg = otake_core::media::ffmpeg_available();
     let speech = whisper::probe().await;
     let speakers = diarize::probe().await;
+    let office = soffice::probe().await;
     let selected = default_model(state);
 
     let models: Vec<Value> = whisper::MODELS
@@ -235,6 +236,40 @@ pub async fn list(state: &AppState) -> Vec<Value> {
             hint: "`otake speakers install` downloads sherpa-onnx and its two models".to_owned(),
             models: None,
         },
+        Row {
+            id: "libreoffice",
+            title: "LibreOffice",
+            purpose: "Draws Word and PowerPoint files as their pages: without it they are shown as their text only.",
+            status: match (&office.starts, &office.installing) {
+                (Some(Ok(_)), _) => "ok",
+                (_, Some(_)) => "installing",
+                _ => "missing",
+            },
+            detail: match (&office.binary, &office.starts, &office.installing) {
+                (Some(path), Some(Ok(version)), _) => format!(
+                    "{version} at {path}{}",
+                    if office.own {
+                        ", installed by Otake"
+                    } else {
+                        ""
+                    }
+                ),
+                (_, _, Some(step)) => step.clone(),
+                (Some(path), Some(Err(reason)), _) => {
+                    format!("Found at {path}, but it does not start: {reason}")
+                }
+                _ if office.installable => {
+                    "Not installed. Otake installs its own copy when a Word or PowerPoint file is first opened, or now: about 300 MB to download, 700 MB on disk".to_owned()
+                }
+                _ => "Not installed".to_owned(),
+            },
+            installable: office.installable && office.binary.is_none(),
+            hint: format!(
+                "`otake office install` downloads LibreOffice {} into Otake's data folder. Or install LibreOffice yourself: `brew install --cask libreoffice`, `sudo apt install libreoffice-writer libreoffice-impress`",
+                soffice::PINNED_VERSION
+            ),
+            models: None,
+        },
     ];
     rows.into_iter()
         .map(|row| {
@@ -308,6 +343,7 @@ async fn run(state: &Arc<AppState>, id: &str, model: Option<String>) -> Result<(
             select_model(state, &model).await?;
         }
         "diarization" => diarize::install(&step).await?,
+        "libreoffice" => soffice::install(&step).await?,
         _ => return Err(Error::not_found("no such requirement")),
     }
     Ok(())

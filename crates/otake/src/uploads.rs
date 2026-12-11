@@ -968,6 +968,87 @@ mod tests {
         linked.close().await;
     }
 
+    /// A Word file is drawn as its pages once per content, by the LibreOffice the server
+    /// has. A linked app draws nothing itself: it takes the server's pages and keeps them.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_document_is_drawn_as_pages_by_the_server_and_a_linked_app_takes_them() {
+        use otake_core::pages::Pages;
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::Duration;
+
+        // A stand-in for LibreOffice: it notes each run and writes a file that starts as a
+        // PDF does and holds what it was given.
+        let tools = tempfile::tempdir().expect("a folder");
+        let office = tools.path().join("soffice");
+        let runs = tools.path().join("runs");
+        std::fs::write(
+            &office,
+            "#!/bin/sh\n\
+             case \"$*\" in *--version*) echo 'LibreOffice 0.0 stand-in'; exit 0;; esac\n\
+             out=; last=\n\
+             while [ $# -gt 0 ]; do\n\
+             \x20 case \"$1\" in --outdir) out=\"$2\";; esac\n\
+             \x20 last=\"$1\"; shift\n\
+             done\n\
+             echo run >> \"$(dirname \"$0\")/runs\"\n\
+             printf '%%PDF-1.4 pages of ' > \"$out/source.pdf\"\n\
+             cat \"$last\" >> \"$out/source.pdf\"\n",
+        )
+        .expect("a script");
+        std::fs::set_permissions(&office, std::fs::Permissions::from_mode(0o755))
+            .expect("a program");
+        otake_core::soffice::use_binary(Some(office));
+
+        let linked = Linked::new().await;
+        std::fs::write(linked.home.path().join("Mine/Plan.docx"), "a plan").expect("a file");
+        std::fs::write(linked.home.path().join("Mine/Sheet.xlsx"), "cells").expect("a file");
+        linked.session.rescan(Vec::new()).await.expect("a scan");
+        let there = linked
+            .server
+            .session(&linked.remote)
+            .await
+            .expect("the server's workspace");
+        until("the file on the server", || there.meta("Plan.docx").is_ok()).await;
+
+        let wait = Duration::from_secs(60);
+        let drawn = |pages| match pages {
+            Pages::Ready(file) => std::fs::read_to_string(file).expect("the pages"),
+            Pages::Pending(what) => panic!("still {what}"),
+        };
+        let on_server = drawn(there.pages("Plan.docx", None, wait).await.expect("pages"));
+        assert_eq!(on_server, "%PDF-1.4 pages of a plan");
+        // Asked again, they are there: nothing is drawn twice.
+        drawn(there.pages("Plan.docx", None, wait).await.expect("pages"));
+        assert_eq!(std::fs::read_to_string(&runs).expect("the runs"), "run\n");
+        // A spreadsheet is read as its tables, and another file here is said to be another.
+        assert!(there.pages("Sheet.xlsx", None, wait).await.is_err());
+        assert!(there.pages("Plan.docx", Some("0000"), wait).await.is_err());
+
+        // The linked app asks its server and draws nothing.
+        let here = drawn(
+            linked
+                .session
+                .pages("Plan.docx", None, wait)
+                .await
+                .expect("pages"),
+        );
+        assert_eq!(here, on_server);
+        assert_eq!(std::fs::read_to_string(&runs).expect("the runs"), "run\n");
+        let asked = format!("/api/w/{}/pages", linked.remote);
+        assert!(
+            lock(&linked.seen)
+                .iter()
+                .any(|(method, path, query, _)| method == "GET"
+                    && *path == asked
+                    && query.contains("hash=")),
+            "the app asked the server for the pages"
+        );
+
+        otake_core::soffice::use_binary(None);
+        linked.close().await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_linked_desktop_sends_a_large_file_in_parts_and_a_small_one_whole() {
         let linked = Linked::new().await;
