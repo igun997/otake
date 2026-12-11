@@ -63,7 +63,7 @@ curl -fsSL https://raw.githubusercontent.com/igun997/otake/main/install.sh | sh
 The script downloads the AppImage of the latest release, checks it against the release's
 `SHA256SUMS`, and installs it as `~/.local/bin/otake`, with a menu entry. Start it with `otake`.
 The app stops when its window is closed. `OTAKE_BIN_DIR` picks another folder, and
-`OTAKE_VERSION=v0.10.1` another release.
+`OTAKE_VERSION=v0.11.0` another release.
 
 **Server and command line**, the same app headless and in the browser:
 
@@ -325,7 +325,7 @@ sends `Authorization: Bearer <token>`. Settings, Connect shows the exact configu
 
 | An agent can | With |
 |---|---|
-| find and read | `list_workspaces`, `list`, `search`, `read`, `history`, `tags`, `similar` |
+| find and read | `list_workspaces`, `list`, `search`, `read`, `history`, `tags`, `similar`, `rules` (how this workspace keeps its documents) |
 | write | `write_note`, `append_note`, `edit_note` (change part of a note), `daily_note`, `move`, `delete` (to the trash) |
 | send files and have them processed | `upload_file` (small files), `request_upload` and `finish_upload` (up to 300 MB, straight to the bucket when there is one), `process_media` (transcribe or describe now), `create_minutes`, `reindex` |
 | make documents | `export_note`, `create_document`, `create_spreadsheet` |
