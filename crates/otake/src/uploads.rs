@@ -910,6 +910,11 @@ mod tests {
         otake_core::retry_media_after(std::time::Duration::from_millis(300));
         let linked = Linked::new().await;
         let session = &linked.session;
+        // Files are looked at once the knowledge engine is ready: the built-in one always is.
+        session
+            .update_settings(json!({"adapter": {"kind": "builtin"}}))
+            .await
+            .expect("the built-in engine");
         std::fs::write(
             linked.home.path().join("Mine/talk.mp3"),
             b"not really a recording",
