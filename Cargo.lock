@@ -6126,7 +6126,7 @@ dependencies = [
 
 [[package]]
 name = "otake"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "argon2",
  "async-trait",
@@ -6169,7 +6169,7 @@ dependencies = [
 
 [[package]]
 name = "otake-core"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -6205,7 +6205,7 @@ dependencies = [
 
 [[package]]
 name = "otake-desktop"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "chrono",
  "cpal",
@@ -6226,7 +6226,7 @@ dependencies = [
 
 [[package]]
 name = "otake-plugin"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -6251,14 +6251,14 @@ dependencies = [
 
 [[package]]
 name = "otake-plugin-sample"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "otake-plugin-sdk",
 ]
 
 [[package]]
 name = "otake-plugin-sdk"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -6267,7 +6267,7 @@ dependencies = [
 
 [[package]]
 name = "otake-uteke"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "chrono",
