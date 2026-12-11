@@ -36,6 +36,9 @@ const MAX_SEARCH_LIMIT: usize = 50;
 /// related documents show up, not only near-duplicates.
 const SIMILAR_THRESHOLD: f32 = 0.55;
 const HEALTH_TTL: Duration = Duration::from_secs(2);
+/// How long an engine that answered before may stay silent and count as busy. One long
+/// document takes minutes to embed, and the engine answers nothing meanwhile.
+const BUSY_FOR: Duration = Duration::from_secs(30 * 60);
 /// Embedding a long document on a CPU takes a while.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(900);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -56,6 +59,38 @@ pub struct UtekeAdapter {
     prefix: String,
     target: Target,
     health: tokio::sync::Mutex<Option<(Instant, AdapterHealth)>>,
+    /// When the engine last answered its health check as ready, and with which version.
+    answered: std::sync::Mutex<Option<(Instant, String)>>,
+}
+
+/// What a managed engine is doing when its health check goes unanswered. `answered` is
+/// how long ago it last answered as ready, and with which version. One that never did is
+/// still starting. One that did is at work on a long document, which it embeds without
+/// answering anything else: it is ready, and says so in words. Silent for longer than any
+/// document takes, it is not.
+fn silent(answered: Option<(Duration, String)>) -> AdapterHealth {
+    match answered {
+        None => AdapterHealth {
+            state: AdapterState::Starting,
+            message:
+                "uteke is starting (the first start downloads its embedding model, about 200 MB)"
+                    .into(),
+            version: None,
+        },
+        Some((since, version)) if since < BUSY_FOR => AdapterHealth {
+            state: AdapterState::Ready,
+            message: "uteke is busy indexing a long document".into(),
+            version: Some(version),
+        },
+        Some((since, _)) => AdapterHealth {
+            state: AdapterState::Unavailable,
+            message: format!(
+                "uteke has not answered for {} minutes",
+                since.as_secs() / 60
+            ),
+            version: None,
+        },
+    }
 }
 
 /// Build the adapter the settings describe. A managed server that cannot be
@@ -104,6 +139,7 @@ pub async fn create(settings: &UtekeSettings, ctx: &AdapterContext) -> Arc<dyn K
             prefix: format!("ot-{}-", &ctx.workspace_id[..ctx.workspace_id.len().min(8)]),
             target,
             health: tokio::sync::Mutex::new(None),
+            answered: std::sync::Mutex::new(None),
         }),
         Err(e) => unavailable(mode_name(settings.mode), e.to_string()),
     }
@@ -334,12 +370,12 @@ impl UtekeAdapter {
         let (status, body) = match answer {
             Ok(answer) => answer,
             Err(_) if managed => {
-                return AdapterHealth {
-                    state: AdapterState::Starting,
-                    message: "uteke is starting (the first start downloads its embedding model, about 200 MB)"
-                        .into(),
-                    version: None,
-                };
+                let answered = self
+                    .answered
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                return silent(answered.map(|(at, version)| (at.elapsed(), version)));
             }
             Err(e) => {
                 return AdapterHealth {
@@ -371,6 +407,11 @@ impl UtekeAdapter {
                 version: Some(version.to_string()),
             };
         }
+        *self
+            .answered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((Instant::now(), version.to_string()));
         AdapterHealth::ready(Some(version.to_string()))
     }
 
@@ -652,6 +693,7 @@ mod tests {
                 token: String::new(),
             },
             health: tokio::sync::Mutex::new(None),
+            answered: std::sync::Mutex::new(None),
         }
     }
 
@@ -687,6 +729,19 @@ mod tests {
             (hits[1].id.as_str(), hits[1].heading.as_str()),
             ("b.md", "H")
         );
+    }
+
+    /// An engine that answered before and is silent now is at work, not starting again.
+    #[test]
+    fn a_silent_engine_is_starting_busy_or_gone() {
+        assert_eq!(silent(None).state, AdapterState::Starting);
+        let busy = silent(Some((Duration::from_secs(400), "0.24.2".into())));
+        assert_eq!(busy.state, AdapterState::Ready);
+        assert_eq!(busy.version.as_deref(), Some("0.24.2"));
+        assert!(busy.message.contains("busy"), "{}", busy.message);
+        let gone = silent(Some((Duration::from_secs(31 * 60), "0.24.2".into())));
+        assert_eq!(gone.state, AdapterState::Unavailable);
+        assert!(gone.message.contains("31 minutes"), "{}", gone.message);
     }
 
     #[test]

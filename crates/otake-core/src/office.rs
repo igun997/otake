@@ -92,10 +92,12 @@ pub fn pptx<R: Read + Seek>(source: R, limits: Limits) -> Result<String> {
     Ok(render(&blocks))
 }
 
-/// The rows of one sheet that are written out. A sheet is read to be found and looked at,
-/// not to be a copy of the file.
-const MAX_SHEET_ROWS: usize = 2_000;
+/// The rows of one sheet that are written out, and the bytes of cell text of one file. A
+/// table is read to be found and looked at, not to be a copy of the file: every row costs
+/// the knowledge engine work, and row 501 of a ledger is found by nobody.
+const MAX_SHEET_ROWS: usize = 500;
 const MAX_SHEET_COLUMNS: usize = 60;
+const MAX_TABLE_BYTES: usize = 200_000;
 /// How much of a text or CSV file is read.
 pub const MAX_PLAIN_BYTES: u64 = 8 << 20;
 
@@ -123,6 +125,8 @@ pub fn xlsx<R: Read + Seek>(source: R, limits: Limits) -> Result<String> {
     };
 
     let mut blocks = Vec::new();
+    let mut budget = MAX_TABLE_BYTES;
+    let mut sheets_left = 0;
     let sheets = workbook
         .child("sheets")
         .into_iter()
@@ -136,15 +140,35 @@ pub fn xlsx<R: Read + Seek>(source: R, limits: Limits) -> Result<String> {
         let Some(root) = archive.xml(&rel.target)? else {
             continue;
         };
-        let rows = sheet_rows(&root, &strings, &dates);
+        let (rows, left) = sheet_rows(&root, &strings, &dates, &mut budget);
         if rows.is_empty() {
+            sheets_left += usize::from(left > 0);
             continue;
         }
         let name = sheet.attr("name").unwrap_or("Sheet");
         blocks.push(Block::Heading(2, name.to_owned()));
         blocks.push(Block::Table(rows));
+        if left > 0 {
+            blocks.push(Block::Paragraph(left_out(left, "row")));
+        }
+    }
+    if sheets_left > 0 {
+        blocks.push(Block::Paragraph(left_out(sheets_left, "sheet")));
     }
     Ok(render(&blocks))
+}
+
+/// The line that says how much of a table is not shown.
+fn left_out(count: usize, what: &str) -> String {
+    match count {
+        1 => format!("1 more {what} is left out."),
+        n => format!("{n} more {what}s are left out."),
+    }
+}
+
+/// What a row costs of the bytes a file may give: its text, and the marks around each cell.
+fn row_cost(cells: &[String]) -> usize {
+    cells.iter().map(|cell| cell.len() + 3).sum()
 }
 
 /// A CSV file as a Markdown table. The separator is the one its first line uses most:
@@ -156,6 +180,22 @@ pub fn csv(text: &str) -> String {
         .max_by_key(|separator| first.matches(*separator).count())
         .unwrap_or(',');
     let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut left = 0;
+    let mut budget = MAX_TABLE_BYTES;
+    let mut keep = |mut row: Vec<String>, rows: &mut Vec<Vec<String>>| {
+        if !row.iter().any(|cell| !cell.trim().is_empty()) {
+            return;
+        }
+        row.truncate(MAX_SHEET_COLUMNS);
+        let cost = row_cost(&row);
+        if rows.len() >= MAX_SHEET_ROWS || cost > budget {
+            budget = 0;
+            left += 1;
+            return;
+        }
+        budget -= cost;
+        rows.push(row);
+    };
     let mut row: Vec<String> = Vec::new();
     let mut cell = String::new();
     let mut quoted = false;
@@ -171,29 +211,21 @@ pub fn csv(text: &str) -> String {
             '\r' if !quoted => {}
             '\n' if !quoted => {
                 row.push(std::mem::take(&mut cell));
-                if row.iter().any(|cell| !cell.trim().is_empty()) {
-                    rows.push(std::mem::take(&mut row));
-                } else {
-                    row.clear();
-                }
-                if rows.len() >= MAX_SHEET_ROWS {
-                    break;
-                }
+                keep(std::mem::take(&mut row), &mut rows);
             }
             ch => cell.push(ch),
         }
     }
     row.push(cell);
-    if row.iter().any(|cell| !cell.trim().is_empty()) && rows.len() < MAX_SHEET_ROWS {
-        rows.push(row);
-    }
-    for row in &mut rows {
-        row.truncate(MAX_SHEET_COLUMNS);
-    }
+    keep(row, &mut rows);
     if rows.is_empty() {
         return String::new();
     }
-    render(&[Block::Table(rows)])
+    let mut blocks = vec![Block::Table(rows)];
+    if left > 0 {
+        blocks.push(Block::Paragraph(left_out(left, "row")));
+    }
+    render(&blocks)
 }
 
 /// A plain text file as Markdown that reads as the file does: its lines stay lines, and
@@ -298,13 +330,26 @@ fn is_date_format(code: &str) -> bool {
     false
 }
 
-/// The rows of a sheet that hold anything, each as its cells from column A on.
-fn sheet_rows(sheet: &Element, strings: &[String], dates: &[bool]) -> Vec<Vec<String>> {
+/// The rows of a sheet that hold anything, each as its cells from column A on, and how
+/// many more there are than are kept: a sheet gives its first rows, and a file no more
+/// than `budget` bytes of them.
+fn sheet_rows(
+    sheet: &Element,
+    strings: &[String],
+    dates: &[bool],
+    budget: &mut usize,
+) -> (Vec<Vec<String>>, usize) {
     let mut rows = Vec::new();
+    let mut left = 0;
     let Some(data) = sheet.child("sheetData") else {
-        return rows;
+        return (rows, left);
     };
     for row in data.elements().filter(|row| row.name == "row") {
+        // Past the limit a row is counted, and its cells are not read.
+        if rows.len() >= MAX_SHEET_ROWS || *budget == 0 {
+            left += usize::from(row.elements().any(|cell| cell.child("v").is_some()));
+            continue;
+        }
         let mut cells: Vec<String> = Vec::new();
         for (index, cell) in row.elements().filter(|cell| cell.name == "c").enumerate() {
             let column = cell.attr("r").and_then(column_of).unwrap_or(index);
@@ -323,12 +368,16 @@ fn sheet_rows(sheet: &Element, strings: &[String], dates: &[bool]) -> Vec<Vec<St
         if cells.is_empty() {
             continue;
         }
-        rows.push(cells);
-        if rows.len() >= MAX_SHEET_ROWS {
-            break;
+        let cost = row_cost(&cells);
+        if cost > *budget {
+            *budget = 0;
+            left += 1;
+            continue;
         }
+        *budget -= cost;
+        rows.push(cells);
     }
-    rows
+    (rows, left)
 }
 
 /// The column a cell reference names, counted from 0: `A1` is 0, `AB7` is 27.
@@ -1438,6 +1487,51 @@ Speaker notes:\n\nSay hello first\n\n\
         );
         assert_eq!(csv("a,b\n1,2\n"), "| a | b |\n| --- | --- |\n| 1 | 2 |");
         assert_eq!(csv(""), "");
+    }
+
+    /// A long table gives its first rows and says how many it left out, and a file gives
+    /// no more than its share of bytes however many sheets it has.
+    #[test]
+    fn a_long_table_is_cut_and_says_so() {
+        let lines: String = (0..MAX_SHEET_ROWS + 20)
+            .map(|n| format!("r{n},x\n"))
+            .collect();
+        let text = csv(&format!("name,mark\n{lines}"));
+        assert!(
+            text.contains(&format!("| r{} | x |", MAX_SHEET_ROWS - 2)),
+            "the last row kept"
+        );
+        assert!(!text.contains(&format!("| r{} | x |", MAX_SHEET_ROWS - 1)));
+        assert!(
+            text.ends_with("21 more rows are left out."),
+            "{}",
+            &text[text.len() - 60..]
+        );
+
+        let rows: String = (1..=MAX_SHEET_ROWS + 1)
+            .map(|n| format!("<row r=\"{n}\"><c r=\"A{n}\"><v>{n}</v></c></row>"))
+            .collect();
+        let sheet =
+            format!("<worksheet><sheetData>{rows}<row r=\"9999\"/></sheetData></worksheet>");
+        let text = xlsx(archive(&workbook_parts(&sheet)), LIMITS).expect("a workbook");
+        assert!(
+            text.contains(&format!("| {MAX_SHEET_ROWS} |")),
+            "the last row kept"
+        );
+        assert!(
+            text.ends_with("1 more row is left out."),
+            "{}",
+            &text[text.len() - 60..]
+        );
+
+        // One wide row takes the whole share: the rows after it are counted, not read.
+        let wide = "w".repeat(MAX_TABLE_BYTES - 10);
+        let text = csv(&format!("{wide}\nsecond\nthird\n"));
+        assert!(
+            text.ends_with("2 more rows are left out."),
+            "{}",
+            &text[text.len() - 60..]
+        );
     }
 
     #[test]
