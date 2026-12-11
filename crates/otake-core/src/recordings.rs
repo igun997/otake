@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
+use crate::adapter::SearchMode;
 use crate::callvideo::{self, Screen};
 use crate::history::{carried, current};
 use crate::kind::Kind;
@@ -275,6 +276,41 @@ impl Session {
             .map_err(|e| Error::unavailable(format!("the documentation rules cannot be read: {e}")))
     }
 
+    /// The documents of the workspace closest to the `topics` of a meeting, for its minutes to
+    /// link to: what several topics lead to comes first. Recordings and pictures are left
+    /// out, and so are `not` (the recording and the note themselves) and the files the
+    /// settings name as the example and the rules. Empty when search is not available.
+    async fn related_documents(&self, topics: &[String], not: &[&String]) -> Vec<String> {
+        const TOPICS: usize = 8;
+        const PER_TOPIC: usize = 3;
+        const MOST: usize = 10;
+        let settings = self.settings();
+        let skipped = [&settings.minutes.example, &settings.rules.file];
+        // By path: how many topics led to it, and when it was first found.
+        let mut found: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        for topic in topics.iter().take(TOPICS) {
+            let Ok(answer) = self.search(topic, SearchMode::Hybrid, 10).await else {
+                continue;
+            };
+            let documents = answer.hits.into_iter().filter(|hit| {
+                !matches!(hit.kind, Kind::Audio | Kind::Video | Kind::Image)
+                    && !not.contains(&&hit.path)
+                    && !skipped.contains(&&hit.path)
+            });
+            for hit in documents.take(PER_TOPIC) {
+                let order = found.len();
+                found.entry(hit.path).or_insert((0, order)).0 += 1;
+            }
+        }
+        let mut ranked: Vec<(String, (usize, usize))> = found.into_iter().collect();
+        ranked.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then(a.1 .1.cmp(&b.1 .1)));
+        ranked
+            .into_iter()
+            .take(MOST)
+            .map(|(path, _)| path)
+            .collect()
+    }
+
     /// Where the minutes note of a recording goes.
     fn minutes_path(&self, recording: &str) -> Result<String> {
         let folder = self.settings().minutes.folder;
@@ -476,6 +512,10 @@ impl Session {
             .map(|picture| (picture.screen, picture.path.clone()))
             .collect();
         let note = minutes::with_pictures(&note, &placed);
+        let related = self
+            .related_documents(&minutes::topics_asked(&note), &[&entry.path, &note_path])
+            .await;
+        let note = minutes::with_related(&note, &related);
         // Pictures of an earlier run that these minutes no longer show.
         let stale: Vec<String> = self
             .files_under(&pictures_dir)

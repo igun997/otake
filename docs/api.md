@@ -470,7 +470,10 @@ a folder named after the note in the attachments folder; pictures of an earlier 
 new minutes no longer show go to the trash). They are written in the language of the
 transcript and never state what the recording does not. When `minutes.example` names a file
 with minutes the company wrote itself (a note, or a Word file), new minutes keep the parts,
-headings and table columns of that file and add the parts above that it lacks.
+headings and table columns of that file and add the parts above that it lacks. Minutes end
+with links to the documents of the workspace that search finds for the meeting's topics (up
+to ten, recordings and pictures left out), so that a meeting leads to its specifications,
+process documents and manuals; without a knowledge engine that part is left out.
 
 ## Storage
 

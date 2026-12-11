@@ -101,13 +101,18 @@ most {wanted} in all, and none for a screen nobody talked about.\n\n",
     )
 }
 
-/// What Otake's own minutes hold, in order.
+/// Most process diagrams in one set of minutes: a reader looks at a few, not at an album.
+const MOST_DIAGRAMS: usize = 8;
+
+/// What Otake's own minutes hold, in order. `{DIAGRAMS}` stands for [`MOST_DIAGRAMS`].
 const STANDARD_PARTS: &str = "# Minutes of Meeting: <the meeting's subject in a few words>\n\n\
 A two-column table with the rows: Subject; Date; Duration; Recording (the link given below); Participants \
 (count and departments, as far as stated); Prepared by (write: Otake, from the recording; to be reviewed by the participants).\n\n\
 ## 1. Attendees\n\
-A table: Speaker (the label used in the transcript); Name or role (only when the meeting itself shows it: a name \
-the speaker is addressed by, a role they speak for; otherwise a dash); Share of the talk. Do not guess names.\n\n\
+A table: Name (as the meeting says it: the name a person is addressed by or introduces themselves with); Role or \
+department (as far as the meeting shows it); Speaker (the label of the voice in the transcript, when it is clear \
+which voice the person is; otherwise a dash). One row for each person the meeting names. The voices nobody named \
+go together in one last row that says how many they are. Do not guess names.\n\n\
 ## 2. Agenda\n\
 A numbered list of the topics in the order discussed.\n\n\
 ## 3. Executive summary\n\
@@ -126,8 +131,9 @@ A table: No (R-01, …); Risk or issue; Impact as discussed; Mitigation or respo
 ## 8. Open points\n\
 A list of the questions and topics left unresolved.\n\n\
 ## 9. Process diagrams\n\
-For each procedure or flow the meeting described step by step (and for a schedule with dates, if one was \
-given), one Mermaid diagram in a ```mermaid code block, each under a `###` title with one sentence saying what \
+For the main procedures or flows the meeting described step by step (and for a schedule with dates, if one was \
+given): at most {DIAGRAMS} diagrams, the ones a reader needs most, with the steps of one process in one diagram \
+rather than a diagram per detail. One Mermaid diagram in a ```mermaid code block, each under a `###` title with one sentence saying what \
 it shows. Use `flowchart TD`; give every node a short id of letters and digits and put every label in double \
 quotes, like `A[\"Barang datang\"]` or `B{\"QC lolos?\"}`; write edge labels as `A -->|\"Ya\"| C`; no quotes, \
 parentheses or line breaks inside a label. Draw only steps that were said. If no flow was described, write one \
@@ -135,24 +141,52 @@ sentence saying so instead.\n\n\
 ## 10. Next meeting\n\
 What was said about the next meeting or the next steps of the series, or that nothing was stated.";
 
+/// How the minutes end: the topics to look up in the workspace, which Otake replaces with
+/// the documents it finds (see [`with_related`]).
+fn related_rule() -> String {
+    format!(
+        "Last part of the document: a heading that says \"Related documents\" (translated, numbered and styled \
+like the other parts), and under it one line for each main topic of the meeting, at most eight, each exactly \
+`{FIND_OPEN}<the topic in four to eight words, as one would search for a document about it>{FIND_CLOSE}`. \
+Nothing else under that heading: Otake replaces these lines with the documents of the workspace it finds."
+    )
+}
+
+const FIND_OPEN: &str = "{{FIND: ";
+const FIND_CLOSE: &str = "}}";
+
 /// The parts of the document: Otake's own, or those of the minutes the company already writes,
 /// kept as they are and enriched with what those lack.
 fn parts_rule(request: &Request<'_>) -> String {
+    let standard = STANDARD_PARTS.replace("{DIAGRAMS}", &MOST_DIAGRAMS.to_string());
     match request.example {
         None => format!(
-            "Write the minutes as Markdown with exactly these parts, in this order (translate the headings):\n\n{STANDARD_PARTS}"
+            "Write the minutes as Markdown with exactly these parts, in this order (translate the headings):\n\n{standard}"
         ),
         Some(example) => format!(
             "Write the minutes in the format this company already uses. Below is one of its own minutes, as \
-text (its pictures and layout are lost). Keep every part of it, in its order, with its headings, numbering, \
-table columns and the way it names things; fill its header (client, place, date, time, topic and the like) \
-from the facts given, and write \"not stated\" where the meeting does not say. Do not copy what it says: it is \
-another meeting. Where its table of topics has a column for remarks, put the full discussion there: the points \
-made and by whom, the conditions, quantities and names said, and the `[hh:mm:ss]` timestamp where the topic \
-starts; the minutes must tell more than the example does. Then, after the parts of the example, add every \
-part of the list below that the example has nothing like (a part the example has in its own words and columns \
-is not repeated), numbered on from the example's last part.\n\n<example>\n{example}\n</example>\n\n\
-The list of parts to add from, in Markdown:\n\n{STANDARD_PARTS}"
+text (its pictures and layout are lost). It is another meeting: take its form, never its content.\n\n\
+1. Keep every part of the example, in its order, with its title, its numbering style and its table columns. \
+Write each part's title as a `##` heading and the document's title as the one `#` heading.\n\
+2. Fill the header from the facts given and from what the meeting says. Where the example has a time and only \
+the duration is known, give the duration. Where the meeting does not say, write \"not stated\".\n\
+3. Where the example lists the participants: one row for each person the meeting names (the name they are \
+addressed by or introduce themselves with), with the role or department as far as the meeting shows it. The \
+voices nobody named go together in one last row that says how many they are. Do not guess names, and do not \
+list voice labels as if they were names.\n\
+4. Where the example has a table of topics: one row per topic in the order discussed. Its remarks hold the \
+whole discussion of the topic: the points made and by whom, the conditions, quantities, documents and systems \
+named, what was concluded, and the `[hh:mm:ss]` timestamp where the topic starts. Fill its columns for a due \
+date and a responsible person only with what was said.\n\
+5. Where the example has a to-do or action list: every action item of the meeting goes there, one row each.\n\
+6. Then add, as further parts numbered on in the example's own style, each of these that the example has \
+nothing like, as the list below describes it: Executive summary (put this one right after the header instead \
+of at the end), Decisions, Risks and issues, Open points, Process diagrams, Next meeting. A part of the list \
+whose content the example already holds in a part of its own is not written again: its participants are the \
+attendees, its topics are the agenda and the discussion, its to-do list is the action items. Nothing is said \
+twice, and there is no second title.\n\n\
+<example>\n{example}\n</example>\n\n\
+The list the added parts come from, in Markdown (its numbers are its own; yours go on from the example's):\n\n{standard}"
         ),
     }
 }
@@ -161,6 +195,7 @@ fn structure(request: &Request<'_>) -> String {
     let language = request.language;
     let screens_rule = screens_rule(request);
     let parts_rule = parts_rule(request);
+    let related_rule = related_rule();
     let language_rule = if language.trim().is_empty() {
         "Write the whole document, headings and table headers included, in the language the meeting was held in.".to_owned()
     } else {
@@ -169,6 +204,7 @@ fn structure(request: &Request<'_>) -> String {
     format!(
         "{language_rule} Keep product, system and document names as they are said.\n\n\
 {parts_rule}\n\n\
+{related_rule}\n\n\
 {screens_rule}Rules: no English phrase stays in a document written in another language (\"not stated\" is translated too); \
 every decision and action item must be traceable to the material; merge duplicates; correct obvious \
 speech-recognition errors only when the context makes the intended word certain; do not mention these \
@@ -381,6 +417,67 @@ pub fn with_pictures(note: &str, pictures: &BTreeMap<usize, String>) -> String {
         out.push('\n');
     }
     out
+}
+
+/// What a line asks Otake to look up (`""` when it names nothing), when it is one of the
+/// lines the writer ends with.
+fn find_of(line: &str) -> Option<&str> {
+    let line = line
+        .trim()
+        .trim_start_matches(['-', '*', ' '])
+        .trim_matches('`');
+    let topic = line
+        .strip_prefix(FIND_OPEN.trim_end())?
+        .strip_suffix(FIND_CLOSE)?;
+    Some(topic.trim())
+}
+
+/// The topics the minutes ask Otake to find documents for, in order.
+pub fn topics_asked(note: &str) -> Vec<String> {
+    note.lines()
+        .filter_map(find_of)
+        .filter(|topic| !topic.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The minutes with the lines that ask for documents replaced by links to `related` (paths
+/// of the workspace). When nothing was found, the lines go and their heading with them.
+pub fn with_related(note: &str, related: &[String]) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut listed = false;
+    // Shown by its name: a path of several folders is long to read.
+    let links: Vec<String> = related
+        .iter()
+        .map(|path| format!("- [[{path}|{}]]", paths::name(path)))
+        .collect();
+    for line in note.lines() {
+        if find_of(line).is_none() {
+            out.push(line);
+            continue;
+        }
+        if listed {
+            continue;
+        }
+        listed = true;
+        if links.is_empty() {
+            // The heading above the lines, and the blank lines around it.
+            while out.last().is_some_and(|last| last.trim().is_empty()) {
+                out.pop();
+            }
+            if out.last().is_some_and(|last| last.starts_with('#')) {
+                out.pop();
+            }
+            while out.last().is_some_and(|last| last.trim().is_empty()) {
+                out.pop();
+            }
+        } else {
+            out.extend(links.iter().map(String::as_str));
+        }
+    }
+    let mut text = out.join("\n");
+    text.push('\n');
+    text
 }
 
 /// Write the minutes note (front matter included). `step` is told what is
@@ -643,5 +740,35 @@ mod tests {
         // The parts Otake has are still on offer for what the example lacks.
         assert!(rules.contains("## 5. Decisions"), "{rules}");
         assert!(rules.contains("## 9. Process diagrams"), "{rules}");
+    }
+
+    #[test]
+    fn the_topics_to_look_up_become_links_or_go_with_their_heading() {
+        let note = "## 5. Keputusan\n\nAda.\n\n## 11. Dokumen terkait\n\n{{FIND: approval purchase order}}\n- `{{FIND: retur barang gagal QC}}`\n{{FIND: }}\n";
+        assert_eq!(
+            topics_asked(note),
+            ["approval purchase order", "retur barang gagal QC"]
+        );
+        let found = [
+            "FS/VOSC004- Print out PO.docx".to_owned(),
+            "BPR/PR PO.pdf".to_owned(),
+        ];
+        assert_eq!(
+            with_related(note, &found),
+            "## 5. Keputusan\n\nAda.\n\n## 11. Dokumen terkait\n\n- [[FS/VOSC004- Print out PO.docx|VOSC004- Print out PO.docx]]\n- [[BPR/PR PO.pdf|PR PO.pdf]]\n"
+        );
+        // Nothing found: the part is not there at all.
+        assert_eq!(
+            with_related(
+                "## 5. Keputusan\n\nAda.\n\n## 11. Dokumen terkait\n\n{{FIND: approval PO}}\n",
+                &[]
+            ),
+            "## 5. Keputusan\n\nAda.\n"
+        );
+        // Minutes that ask for nothing stay as they are.
+        assert_eq!(
+            with_related("# Rapat\n\nIsi.\n", &found),
+            "# Rapat\n\nIsi.\n"
+        );
     }
 }
