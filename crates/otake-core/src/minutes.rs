@@ -118,8 +118,10 @@ A numbered list of the topics in the order discussed.\n\n\
 ## 3. Executive summary\n\
 One paragraph of five to eight sentences: purpose, the main conclusions, what happens next.\n\n\
 ## 4. Discussion\n\
-One `###` subsection per agenda topic, numbered 4.1, 4.2, …: the background, the points raised with who raised \
-them, the conclusion of the topic. Give the `[hh:mm:ss]` timestamp where the topic starts. Be specific: name the \
+One `###` subsection per agenda topic, numbered 4.1, 4.2, …, with the `[hh:mm:ss]` timestamp where the topic \
+starts: the background, how it is done today, what was agreed, the options still open with their status, and \
+the conclusion of the topic. State what is the case and what was agreed; do not retell who said what, and \
+name a person only where it matters who it was (a decision, a commitment, an objection). Be specific: name the \
 documents, systems, quantities and conditions that were said.\n\n\
 ## 5. Decisions\n\
 A table: No (D-01, D-02, …); Decision; Decided or agreed by; Time (timestamp).\n\n\
@@ -166,25 +168,36 @@ fn parts_rule(request: &Request<'_>) -> String {
         Some(example) => format!(
             "Write the minutes in the format this company already uses. Below is one of its own minutes, as \
 text (its pictures and layout are lost). It is another meeting: take its form, never its content.\n\n\
-1. Keep every part of the example, in its order, with its title, its numbering style and its table columns. \
-Write each part's title as a `##` heading and the document's title as the one `#` heading.\n\
-2. Fill the header from the facts given and from what the meeting says. Where the example has a time and only \
-the duration is known, give the duration. Where the meeting does not say, write \"not stated\".\n\
+1. Keep every part of the example, in its order, with its title, its numbering style and its table columns, \
+word for word as the example writes them, in the language the example writes them in. Write each part's title \
+as a `##` heading and the document's title as the one `#` heading.\n\
+2. The header keeps the rows of the example, in their order, filled from the facts given and from what the \
+meeting says. Where the example has a time and only the duration is known, give the duration. Where the \
+meeting does not say, write \"not stated\". After the example's rows add two: the recording (the link given \
+below) and who prepared the minutes (write: Otake, from the recording; to be reviewed by the participants).\n\
 3. Where the example lists the participants: one row for each person the meeting names (the name they are \
-addressed by or introduce themselves with), with the role or department as far as the meeting shows it. The \
-voices nobody named go together in one last row that says how many they are. Do not guess names, and do not \
-list voice labels as if they were names.\n\
-4. Where the example has a table of topics: one row per topic in the order discussed. Its remarks hold the \
-whole discussion of the topic: the points made and by whom, the conditions, quantities, documents and systems \
-named, what was concluded, and the `[hh:mm:ss]` timestamp where the topic starts. Fill its columns for a due \
-date and a responsible person only with what was said.\n\
+addressed by or introduce themselves with), with the role, department or responsibility as far as the meeting \
+shows it. A person who is named without it being clear that they attend is listed too, and the row says so. \
+The voices nobody named go together in one last row that says how many they are. Do not guess names, and do \
+not list voice labels as if they were names.\n\
+4. Where the example has a table of topics: one row per topic in the order discussed, written the way the \
+example writes its rows. The remarks state the outcome of the topic in two to four sentences and give the \
+`[hh:mm:ss]` timestamp where it starts; the columns for a due date and a responsible person hold only what \
+was said. Right under the table, one `###` subsection per row, titled with its number and topic, holds the \
+substance as short labelled lists: how it is done today; what was agreed for the new system; the options \
+still open, each with its status; what the system has to do (fields, checks, reports, printouts, approvals); \
+the examples and figures given. Leave out a label that has nothing under it. State what is the case and what \
+was agreed, as the example does; do not retell who said what. Name a person only where it matters who it \
+was: a decision, a commitment, an objection.\n\
 5. Where the example has a to-do or action list: every action item of the meeting goes there, one row each.\n\
-6. Then add, as further parts numbered on in the example's own style, each of these that the example has \
-nothing like, as the list below describes it: Executive summary (put this one right after the header instead \
-of at the end), Decisions, Risks and issues, Open points, Process diagrams, Next meeting. A part of the list \
-whose content the example already holds in a part of its own is not written again: its participants are the \
-attendees, its topics are the agenda and the discussion, its to-do list is the action items. Nothing is said \
-twice, and there is no second title.\n\n\
+6. Where the example has a part for attachments: list there what these minutes hold instead (the process \
+diagrams, the related documents), or leave the part out when there is nothing to list.\n\
+7. Then add, as further parts numbered on in the example's own style and titled in the language of its \
+titles, each of these that the example has nothing like, as the list below describes it: Executive summary \
+(this one goes right after the header, unnumbered), Decisions, Risks and issues, Open points, Process \
+diagrams, Next meeting. A part of the list whose content the example already holds in a part of its own is \
+not written again: its participants are the attendees, its topics are the agenda and the discussion, its \
+to-do list is the action items. Nothing is said twice, and there is no second title.\n\n\
 <example>\n{example}\n</example>\n\n\
 The list the added parts come from, in Markdown (its numbers are its own; yours go on from the example's):\n\n{standard}"
         ),
@@ -196,10 +209,17 @@ fn structure(request: &Request<'_>) -> String {
     let screens_rule = screens_rule(request);
     let parts_rule = parts_rule(request);
     let related_rule = related_rule();
-    let language_rule = if language.trim().is_empty() {
-        "Write the whole document, headings and table headers included, in the language the meeting was held in.".to_owned()
+    // A company's own format keeps its own titles: only what is said under them is in the
+    // language of the meeting.
+    let what = if request.example.is_some() {
+        "what the document says"
     } else {
-        format!("Write the whole document, headings and table headers included, in this language: {language}.")
+        "the whole document, headings and table headers included,"
+    };
+    let language_rule = if language.trim().is_empty() {
+        format!("Write {what} in the language the meeting was held in.")
+    } else {
+        format!("Write {what} in this language: {language}.")
     };
     format!(
         "{language_rule} Keep product, system and document names as they are said.\n\n\
