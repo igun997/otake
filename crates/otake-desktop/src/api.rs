@@ -1026,6 +1026,9 @@ pub struct InstalledRecord {
     /// The version before it, kept as the way back.
     pub previous: Option<String>,
     pub listed: bool,
+    /// The marketplace it was installed from, when it was installed from one.
+    #[serde(default)]
+    pub marketplace: Option<String>,
     pub automatic: bool,
     pub available: Option<Available>,
     /// Why a newer release is not offered, or why an update failed.
@@ -1050,18 +1053,76 @@ pub struct Installed {
     pub settings: Vec<InstalledSetting>,
 }
 
-/// A plugin of the list of reviewed plugins.
+/// A plugin as a marketplace lists it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Listed {
     pub name: String,
     pub repository: String,
+    /// One line.
     pub description: String,
+    /// A few paragraphs of plain text.
+    #[serde(default)]
+    pub about: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub categories: Vec<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    /// Paths in the marketplace's repository, read with [`Api::marketplace_picture`].
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub screenshots: Vec<String>,
+    #[serde(default)]
+    pub homepage: Option<String>,
+}
+
+/// A repository that lists plugins. `official` is the one Otake keeps.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Marketplace {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub repository: String,
+    pub official: bool,
+    /// Read with a token. The token itself is never answered.
+    #[serde(default)]
+    pub private: bool,
+    /// Why its list could not be read now; what it lists is then what was read before.
+    #[serde(default)]
+    pub error: Option<String>,
+    pub plugins: Vec<Listed>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct PluginsAnswer {
     pub installed: Vec<Installed>,
-    pub listed: Vec<Listed>,
+    #[serde(default)]
+    pub marketplaces: Vec<Marketplace>,
+    /// What a server from before there were marketplaces answers: its reviewed plugins.
+    #[serde(default)]
+    listed: Vec<Listed>,
+}
+
+impl PluginsAnswer {
+    /// The answer of an older server as one marketplace, Otake's own.
+    pub fn with_marketplaces(mut self) -> PluginsAnswer {
+        if self.marketplaces.is_empty() && !self.listed.is_empty() {
+            self.marketplaces.push(Marketplace {
+                id: "official".into(),
+                name: "Otake marketplace".into(),
+                description: String::new(),
+                repository: String::new(),
+                official: true,
+                private: false,
+                error: None,
+                plugins: std::mem::take(&mut self.listed),
+            });
+        }
+        self
+    }
 }
 
 /// The newest release of a repository that this Otake can install, read and checked.
@@ -1070,6 +1131,9 @@ pub struct Offer {
     pub manifest: Manifest,
     pub approval: Approval,
     pub listed: bool,
+    /// The marketplace that lists it, when one does.
+    #[serde(default)]
+    pub marketplace: Option<String>,
     pub notes: Option<String>,
 }
 
@@ -2151,25 +2215,63 @@ impl Api {
 
     // ----- plugins: the installation (admin) ----------------------------------------
 
-    pub fn plugins(&self) -> Call<PluginsAnswer> {
-        self.get("/api/plugins".into())
+    /// What is installed, and the marketplaces with what they list. `fresh` reads the
+    /// marketplaces again now, instead of what the server read within the hour.
+    pub fn plugins(&self, fresh: bool) -> Call<PluginsAnswer> {
+        let query = if fresh {
+            vec![("fresh", "true".to_owned())]
+        } else {
+            Vec::new()
+        };
+        self.get_with("/api/plugins".into(), query)
     }
 
     /// The newest release of `repository` (`owner/name`) that this Otake can install. Read and
-    /// checked, not installed.
-    pub fn plugin_offer(&self, repository: &str) -> Call<Offer> {
-        self.get_with(
-            "/api/plugins/offer".into(),
-            vec![("repository", repository.to_owned())],
+    /// checked, not installed. `marketplace` is the one it was chosen from.
+    pub fn plugin_offer(&self, repository: &str, marketplace: Option<&str>) -> Call<Offer> {
+        let mut query = vec![("repository", repository.to_owned())];
+        if let Some(marketplace) = marketplace {
+            query.push(("marketplace", marketplace.to_owned()));
+        }
+        self.get_with("/api/plugins/offer".into(), query)
+    }
+
+    /// Installs the release of an offer. `approval` and `marketplace` are the ones the offer
+    /// showed.
+    pub fn install_plugin(
+        &self,
+        repository: &str,
+        approval: &Approval,
+        marketplace: Option<&str>,
+    ) -> Call<Installed> {
+        self.post(
+            "/api/plugins".into(),
+            json!({"repository": repository, "approval": approval, "marketplace": marketplace}),
         )
     }
 
-    /// Installs the release of an offer. `approval` is the one the offer showed.
-    pub fn install_plugin(&self, repository: &str, approval: &Approval) -> Call<Installed> {
+    /// Adds a repository that lists plugins. `token` is for one that is not public; the
+    /// server keeps it.
+    pub fn add_marketplace(&self, repository: &str, token: Option<&str>) -> Call<Marketplace> {
         self.post(
-            "/api/plugins".into(),
-            json!({"repository": repository, "approval": approval}),
+            "/api/marketplaces".into(),
+            json!({"repository": repository, "token": token}),
         )
+    }
+
+    /// Takes a marketplace away. What was installed from it stays installed.
+    pub fn remove_marketplace(&self, id: &str) -> Call<()> {
+        self.remove(format!("/api/marketplaces/{id}"))
+    }
+
+    /// The bytes of an icon or a screenshot a marketplace lists.
+    pub fn marketplace_picture(&self, id: &str, path: &str) -> Call<Vec<u8>> {
+        Box::pin(self.send(
+            Method::GET,
+            format!("/api/marketplaces/{id}/picture"),
+            Self::at(path),
+            Body::None,
+        ))
     }
 
     /// Sets whether the plugin updates by itself, and its settings. A setting given as `None`

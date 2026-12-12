@@ -480,6 +480,52 @@ pub fn open_file_view(
     );
 }
 
+/// A picture a marketplace lists, as the app draws it. What it is is read from its bytes,
+/// as the server does: `None` for anything that is not a PNG, a JPEG or a WebP picture.
+pub fn picture(bytes: Vec<u8>) -> Option<std::sync::Arc<gpui_kit::Image>> {
+    use gpui_kit::ImageFormat;
+    let format = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        ImageFormat::Png
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        ImageFormat::Jpeg
+    } else if bytes.len() > 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        ImageFormat::Webp
+    } else {
+        return None;
+    };
+    Some(std::sync::Arc::new(gpui_kit::Image::from_bytes(
+        format, bytes,
+    )))
+}
+
+/// The icon of a plugin at `size` px, or a plain tile when its listing has none, or it has
+/// not come in yet.
+pub fn plugin_icon(image: Option<&std::sync::Arc<gpui_kit::Image>>, size: f32, cx: &App) -> Div {
+    let p = cx.palette();
+    let radius = px((size * 0.22).round());
+    let tile = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded(radius)
+        .bg(p.bg_callout);
+    match image {
+        Some(image) => tile.child(
+            gpui_kit::img(image.clone())
+                .size(px(size))
+                .rounded(radius)
+                .object_fit(gpui_kit::ObjectFit::Cover),
+        ),
+        None => tile.child(crate::ui::icon(
+            crate::assets::IconName::Puzzle,
+            px((size * 0.5).round()),
+            p.text_muted,
+        )),
+    }
+}
+
 /// What a person is asked to agree to before a plugin is installed or updated.
 pub struct Agreement {
     pub name: String,
@@ -487,6 +533,8 @@ pub struct Agreement {
     pub description: String,
     pub approval: Approval,
     pub listed: bool,
+    /// The marketplace it comes from, when that is not Otake's own.
+    pub source: Option<String>,
     /// What the release says is new, if it says anything.
     pub notes: Option<String>,
     /// The word on the button that agrees: "Install" or "Update".
@@ -528,22 +576,27 @@ impl Render for AgreementBody {
         let text = cx.palette().text;
         let mut asks = vec![
             if approval.runtime == Runtime::Native {
-                "It runs as a program of its own, outside the sandbox, with your rights.".to_owned()
+                "It runs as a program of its own on the computer Otake runs on, with the same rights as Otake.".to_owned()
             } else {
-                "It runs in the sandbox.".to_owned()
+                "It runs in a sandbox: it reaches only what is listed here.".to_owned()
             },
             if approval.network.is_empty() {
-                "It reaches no host on the network.".to_owned()
+                "Internet: none.".to_owned()
             } else {
-                format!("It may reach {}.", approval.network.join(", "))
+                format!(
+                    "Internet: only these addresses: {}.",
+                    approval.network.join(", ")
+                )
+            },
+            if approval.files {
+                "Files: only the folders a workspace hands to it.".to_owned()
+            } else {
+                "Files: none.".to_owned()
             },
         ];
-        if approval.files {
-            asks.push("It gets the folders a workspace hands to it.".to_owned());
-        }
         if !approval.scopes.is_empty() {
             asks.push(format!(
-                "It signs in to an account of yours, with access to: {}.",
+                "Sign-in: an account you sign in with, with access to: {}.",
                 approval.scopes.join(", ")
             ));
         }
@@ -558,15 +611,29 @@ impl Render for AgreementBody {
                     agreement.name, agreement.version, agreement.description
                 )),
         );
-        if !agreement.listed {
-            column = column.child(notice(
-                "Nobody reviewed this plugin. It is not on the list of reviewed plugins.",
+        column = column.child(match (&agreement.source, agreement.listed) {
+            (_, true) => notice(
+                "This plugin was reviewed for Otake's marketplace.",
+                Tone::Ok,
+                None,
+                cx,
+            ),
+            (Some(source), false) => notice(
+                format!(
+                    "This plugin comes from {source}, a marketplace added to this Otake. It was not reviewed by Otake."
+                ),
+                Tone::Neutral,
+                None,
+                cx,
+            ),
+            (None, false) => notice(
+                "Nobody reviewed this plugin. Install it only if you trust who made it.",
                 Tone::Warn,
                 None,
                 cx,
-            ));
-        }
-        let mut list = stack().child(field_hint("What it asks for", cx));
+            ),
+        });
+        let mut list = stack().child(field_hint("What it is allowed to do", cx));
         for line in asks {
             list = list.child(div().text_size(theme::TEXT_UI).text_color(text).child(line));
         }

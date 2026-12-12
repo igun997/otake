@@ -16,6 +16,7 @@ mod files;
 mod mail;
 mod media;
 mod members;
+mod plugin_listing;
 mod plugins;
 mod requirements;
 mod server;
@@ -138,7 +139,7 @@ impl Section {
             Section::Storage => "Storage",
             Section::Requirements => "Requirements",
             Section::Tokens => "Access tokens",
-            Section::Plugins => "Installed plugins",
+            Section::Plugins => "Plugin marketplace",
             Section::Mcp => "AI agents (MCP)",
             Section::Servers => "Servers",
             Section::Appearance => "Appearance",
