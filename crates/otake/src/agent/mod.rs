@@ -472,7 +472,12 @@ fn task_of(run: &Run) -> Value {
         "question": run.waiting,
         "error": run.error,
         "schedule": run.origin,
-        "changes": run.plan.len(),
+        // The changes that still wait for a person.
+        "changes": run
+            .plan
+            .iter()
+            .filter(|item| item.state == runs::ItemState::Proposed)
+            .count(),
         "applying": run.applying,
     })
 }

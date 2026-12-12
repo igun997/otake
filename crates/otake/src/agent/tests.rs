@@ -927,6 +927,7 @@ async fn what_needs_a_person_is_listed_until_it_is_dismissed() {
         home["tasks"][0]["needs"], "Its changes wait to be applied",
         "{home}"
     );
+    assert_eq!(home["tasks"][0]["changes"], 1, "{home}");
     let (status, dismissed) = harness
         .send(Method::POST, &format!("/agent/runs/{run}/dismiss"), None)
         .await;
@@ -1131,7 +1132,7 @@ async fn the_agent_signs_in_with_the_vault_after_a_yes_and_saves_a_picture() {
                 now["waiting"]["text"]
                     .as_str()
                     .unwrap()
-                    .contains("`Portal`"),
+                    .contains("\"Portal\""),
                 "{now}"
             );
             break;
@@ -1165,7 +1166,10 @@ async fn the_agent_signs_in_with_the_vault_after_a_yes_and_saves_a_picture() {
     assert_eq!(done["state"], "done", "{done}");
     assert!(done.get("waiting").is_none(), "{done}");
     let steps = done["steps"].to_string();
-    assert!(steps.contains("Typing `Portal` from the vault"), "{steps}");
+    assert!(
+        steps.contains("Typing \\\"Portal\\\" from the vault"),
+        "{steps}"
+    );
     assert!(
         steps.contains("Taking a picture of the page for Reports/report.png"),
         "{steps}"

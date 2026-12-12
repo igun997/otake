@@ -323,7 +323,7 @@ impl Ctx {
             return Ok(());
         }
         let text = format!(
-            "May the agent type `{}` from the vault into {host}?",
+            "May the agent sign in to {host} with \"{}\" from the vault?",
             secret.name
         );
         let wait = if self.grants.is_some() {
@@ -416,7 +416,7 @@ pub(super) fn step_line(name: &str, args: &Value) -> Option<String> {
         },
         "browser_click" => format!("Clicking control {} of the page", args["control"]),
         "browser_type" => match args["secret"].as_str() {
-            Some(secret) => format!("Typing `{secret}` from the vault"),
+            Some(secret) => format!("Typing \"{secret}\" from the vault"),
             None => "Typing into the page".to_owned(),
         },
         "browser_choose" => format!("Choosing \"{}\"", cut(&text("option"), 60)),

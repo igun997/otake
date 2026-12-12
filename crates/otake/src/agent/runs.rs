@@ -199,13 +199,15 @@ impl Run {
         if self.dismissed || self.applying {
             return None;
         }
+        let any = |state: ItemState| self.plan.iter().any(|item| item.state == state);
         match self.state {
             RunState::Running => None,
-            RunState::Done => self
-                .plan
-                .iter()
-                .any(|item| item.state == ItemState::Proposed)
-                .then_some("Its changes wait to be applied"),
+            RunState::Done if any(ItemState::Proposed) => Some("Its changes wait to be applied"),
+            // A change a schedule made with nobody there, and that did not work.
+            RunState::Done if self.origin.is_some() && any(ItemState::Failed) => {
+                Some("A change it made did not work")
+            }
+            RunState::Done => None,
             // A run nobody watched: somebody should hear that it failed.
             RunState::Failed => self.origin.is_some().then_some("It failed"),
         }
@@ -503,6 +505,15 @@ mod tests {
             title: "Every morning".into(),
         });
         assert_eq!(failed.needs(), Some("It failed"));
+
+        // A change that did not work: the person who applied it saw that, a schedule's
+        // run had nobody to see it.
+        let mut broken = stored("d", 4, RunState::Done).run;
+        broken.plan.push(run.plan[0].clone());
+        broken.plan[0].state = ItemState::Failed;
+        assert_eq!(broken.needs(), None);
+        broken.origin = failed.origin.clone();
+        assert_eq!(broken.needs(), Some("A change it made did not work"));
 
         let mut asking = stored("c", 3, RunState::Running).run;
         asking.waiting = Some(Question {
