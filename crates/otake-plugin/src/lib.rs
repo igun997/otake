@@ -20,5 +20,8 @@ mod tests;
 pub use host::{FileInfo, Host, HostCalls, Limits, MEANT_FOR};
 pub use manifest::{Approval, Auth, Kind, Manifest, OAuth, Permissions, Provides, Setting, API};
 pub use sandbox::{Instance, Runtime};
-pub use store::{prove, Available, Installed, Listed, Offer, Record, Source, Store};
+pub use store::{
+    clean_repository, prove, Available, Catalog, Installed, Listed, Marketplace, Offer, Picture,
+    Record, Source, Store, OFFICIAL,
+};
 pub use wasmtime::Module;

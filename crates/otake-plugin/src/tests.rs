@@ -655,7 +655,7 @@ async fn a_plugin_is_installed_from_its_releases_after_a_yes_to_what_it_asks() {
     shelf.publish(&base, "0.1.0", &release_manifest("0.1.0"), sample(), None);
 
     let offer = store
-        .offer("https://github.com/acme/sample-plugin")
+        .offer("https://github.com/acme/sample-plugin", None)
         .await
         .expect("an offer");
     assert_eq!(offer.manifest.version.to_string(), "0.1.0");
@@ -665,19 +665,19 @@ async fn a_plugin_is_installed_from_its_releases_after_a_yes_to_what_it_asks() {
     // A yes to something else than what the release asks installs nothing.
     let mut narrower = offer.approval.clone();
     narrower.files = false;
-    let refused = store.install(REPOSITORY, &narrower).await;
+    let refused = store.install(REPOSITORY, &narrower, None).await;
     assert!(matches!(refused, Err(Error::Conflict(_))));
     assert!(store.list().expect("a list").is_empty());
 
     let installed = store
-        .install(REPOSITORY, &offer.approval)
+        .install(REPOSITORY, &offer.approval, None)
         .await
         .expect("installed");
     assert_eq!(installed.record.current.to_string(), "0.1.0");
     // A reviewed plugin keeps itself up to date.
     assert!(installed.record.listed && installed.record.automatic);
     assert_eq!(store.list().expect("a list").len(), 1);
-    let again = store.install(REPOSITORY, &offer.approval).await;
+    let again = store.install(REPOSITORY, &offer.approval, None).await;
     assert!(matches!(again, Err(Error::Conflict(_))));
 
     // What was installed runs.
@@ -704,9 +704,9 @@ async fn a_release_that_cannot_be_trusted_is_not_installed() {
             let (shelf, base) = github().await;
             change(&shelf, &base);
             let store = store_at(&dir, &base);
-            let refused = match store.offer(REPOSITORY).await {
+            let refused = match store.offer(REPOSITORY, None).await {
                 Ok(offer) => store
-                    .install(REPOSITORY, &offer.approval)
+                    .install(REPOSITORY, &offer.approval, None)
                     .await
                     .expect_err("refused")
                     .to_string(),
@@ -787,7 +787,9 @@ async fn a_release_that_cannot_be_trusted_is_not_installed() {
 
     // A repository nobody can see.
     let (_, base) = github().await;
-    let hidden = store_at(dir.path(), &base).offer("acme/private").await;
+    let hidden = store_at(dir.path(), &base)
+        .offer("acme/private", None)
+        .await;
     assert!(
         matches!(hidden, Err(Error::NotFound(message)) if message.contains("no public repository"))
     );
@@ -800,9 +802,9 @@ async fn updates_keep_the_way_back_and_wait_when_they_ask_for_more() {
     let store = store_at(dir.path(), &base);
     let version_dir = |version: &str| dir.path().join("plugins/sample").join(version);
     shelf.publish(&base, "0.1.0", &release_manifest("0.1.0"), sample(), None);
-    let offer = store.offer(REPOSITORY).await.expect("an offer");
+    let offer = store.offer(REPOSITORY, None).await.expect("an offer");
     store
-        .install(REPOSITORY, &offer.approval)
+        .install(REPOSITORY, &offer.approval, None)
         .await
         .expect("installed");
     assert!(store
@@ -901,6 +903,185 @@ async fn updates_keep_the_way_back_and_wait_when_they_ask_for_more() {
         .note
         .expect("what went wrong")
         .contains("Version 0.2.2 was not installed"));
+    assert!(store.module("sample").is_ok());
+}
+
+/// A marketplace lists plugins with their texts and pictures. What its list says is not
+/// trusted: an entry that names no plugin is left out, a text is cut, a path that is not a
+/// picture of the repository is dropped, and only a picture the list names is fetched, and
+/// only when its bytes are a picture.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_marketplace_lists_plugins_with_their_pictures() {
+    use crate::testing::{MARKETPLACE, PIXEL};
+    let (shelf, base) = github().await;
+    let dir = tempfile::tempdir().expect("a folder");
+    let store = store_at(dir.path(), &base);
+    shelf.list(
+        MARKETPLACE,
+        &json!({"name": "  Acme   plugins ", "description": "What Acme reviewed.", "plugins": [
+            {
+                "id": "sample", "name": "Sample", "repository": "https://github.com/acme/sample-plugin",
+                "description": "Counts   things.\nQuickly.", "about": "It counts.\n\nReally.",
+                "author": "Acme", "categories": ["Tools", ""], "version": "v0.1.0", "otake": ">=0.8.0",
+                "icon": "plugins/sample/icon.png",
+                "screenshots": ["plugins/sample/shots/one.png", "../secret.png", "plugins/sample/run.sh", "/etc/passwd.png"],
+                "homepage": "javascript:alert(1)",
+            },
+            // The second entry of one id, one without a repository, and one with a bad id.
+            {"id": "sample", "name": "Another", "repository": "acme/other"},
+            {"id": "lost", "name": "Lost"},
+            {"id": "Bad Id", "name": "Bad", "repository": "acme/bad"},
+            {"id": "plain", "name": "Plain", "repository": "acme/plain", "version": "soon", "icon": "icon.svg"},
+        ]}),
+    );
+    shelf.put(MARKETPLACE, "plugins/sample/icon.png", PIXEL);
+    shelf.put(
+        MARKETPLACE,
+        "plugins/sample/shots/one.png",
+        b"<html>not a picture</html>",
+    );
+
+    let catalogs = store.catalogs(false).await;
+    assert_eq!(catalogs.len(), 1);
+    let own = &catalogs[0];
+    assert_eq!(
+        (own.id.as_str(), own.name.as_str()),
+        ("official", "Acme plugins")
+    );
+    assert!(own.official && !own.private && own.error.is_none());
+    let ids: Vec<&str> = own.plugins.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["sample", "plain"]);
+    let sample_listed = &own.plugins[0];
+    assert_eq!(sample_listed.repository, REPOSITORY);
+    assert_eq!(sample_listed.description, "Counts things. Quickly.");
+    assert_eq!(sample_listed.about, "It counts.\n\nReally.");
+    assert_eq!(sample_listed.categories, ["tools"]);
+    assert_eq!(sample_listed.version.as_deref(), Some("0.1.0"));
+    assert_eq!(
+        sample_listed.icon.as_deref(),
+        Some("plugins/sample/icon.png")
+    );
+    assert_eq!(sample_listed.screenshots, ["plugins/sample/shots/one.png"]);
+    assert_eq!(sample_listed.homepage, None);
+    let plain = &own.plugins[1];
+    assert!(plain.version.is_none() && plain.icon.is_none());
+
+    let icon = store
+        .picture("official", "plugins/sample/icon.png")
+        .await
+        .expect("the icon");
+    assert_eq!((icon.kind, &*icon.bytes), ("image/png", PIXEL));
+    // Bytes that are no picture are not given out as one.
+    let fake = store
+        .picture("official", "plugins/sample/shots/one.png")
+        .await;
+    assert!(matches!(fake, Err(Error::Invalid(_))), "{fake:?}");
+    // A file of the repository that the list does not name stays where it is.
+    let unnamed = store.picture("official", "index.json").await;
+    assert!(matches!(unnamed, Err(Error::NotFound(_))), "{unnamed:?}");
+    let nowhere = store.picture("elsewhere", "plugins/sample/icon.png").await;
+    assert!(matches!(nowhere, Err(Error::NotFound(_))), "{nowhere:?}");
+
+    // A list that cannot be read now keeps what was read, and says why.
+    shelf.put(MARKETPLACE, "index.json", b"not json");
+    let stale = store.catalogs(true).await;
+    assert_eq!(stale[0].plugins.len(), 2);
+    assert!(stale[0]
+        .error
+        .as_deref()
+        .is_some_and(|e| e.contains("not a list of plugins")));
+}
+
+/// A marketplace that is not public is read with its token, and so are the releases of the
+/// plugins it lists. The token goes with nothing else: a repository the marketplace does not
+/// name is asked for without it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_marketplace_installs_private_plugins_with_its_token() {
+    use crate::testing::MARKETPLACE;
+    use crate::Marketplace;
+    let (shelf, base) = github().await;
+    let dir = tempfile::tempdir().expect("a folder");
+    let store = store_at(dir.path(), &base);
+    // Otake's own lists nothing; the company's own lists the sample, and both are locked.
+    shelf.list(MARKETPLACE, &json!({"plugins": []}));
+    shelf.list(
+        "acme/internal",
+        &json!({"name": "Acme internal", "plugins": [
+            {"id": "sample", "name": "Sample", "repository": REPOSITORY, "icon": "sample.png"}
+        ]}),
+    );
+    shelf.put("acme/internal", "sample.png", crate::testing::PIXEL);
+    shelf.lock("acme/internal", "secret-token");
+    shelf.lock(REPOSITORY, "secret-token");
+    shelf.publish(&base, "0.1.0", &release_manifest("0.1.0"), sample(), None);
+
+    // Nobody sees the plugin without the marketplace.
+    let hidden = store.offer(REPOSITORY, None).await;
+    assert!(matches!(hidden, Err(Error::NotFound(_))), "{hidden:?}");
+
+    let internal = |token: &str| Marketplace {
+        id: Marketplace::id_of("acme/internal"),
+        repository: "acme/internal".to_owned(),
+        token: Some(token.to_owned()),
+    };
+    assert_eq!(internal("x").id, "acme-internal");
+    // A wrong token, and none at all, are told apart before anything is kept.
+    let wrong = store.try_marketplace(&internal("wrong")).await;
+    assert!(
+        matches!(&wrong, Err(Error::Invalid(message)) if message.contains("does not accept the token")),
+        "{wrong:?}"
+    );
+    let open = Marketplace {
+        token: None,
+        ..internal("x")
+    };
+    let closed = store.try_marketplace(&open).await;
+    assert!(matches!(closed, Err(Error::NotFound(_))), "{closed:?}");
+
+    store.set_marketplaces(vec![internal("secret-token")]);
+    let catalogs = store.catalogs(false).await;
+    assert_eq!(catalogs.len(), 2);
+    assert!(catalogs[1].private && !catalogs[1].official);
+    assert_eq!(catalogs[1].name, "Acme internal");
+    let icon = store
+        .picture("acme-internal", "sample.png")
+        .await
+        .expect("its icon");
+    assert_eq!(icon.kind, "image/png");
+
+    let offer = store
+        .offer(REPOSITORY, Some("acme-internal"))
+        .await
+        .expect("an offer");
+    assert_eq!(offer.marketplace.as_deref(), Some("acme-internal"));
+    assert!(!offer.listed);
+    let installed = store
+        .install(REPOSITORY, &offer.approval, Some("acme-internal"))
+        .await
+        .expect("installed");
+    assert_eq!(
+        installed.record.marketplace.as_deref(),
+        Some("acme-internal")
+    );
+    // Only Otake's own marketplace makes a plugin update by itself.
+    assert!(!installed.record.listed && !installed.record.automatic);
+    assert!(store.module("sample").is_ok());
+
+    // Updates are looked for with the same token.
+    shelf.publish(&base, "0.2.0", &release_manifest("0.2.0"), sample(), None);
+    let seen = store.check("sample").await.expect("checked").record;
+    assert_eq!(
+        seen.available.expect("an update").version.to_string(),
+        "0.2.0"
+    );
+    let updated = store.update("sample", None).await.expect("updated").record;
+    assert_eq!(updated.current.to_string(), "0.2.0");
+
+    // The marketplace taken away, its token is gone with it: the plugin stays as it is.
+    store.set_marketplaces(Vec::new());
+    assert_eq!(store.catalogs(false).await.len(), 1);
+    let lost = store.check("sample").await;
+    assert!(matches!(lost, Err(Error::NotFound(_))), "{lost:?}");
     assert!(store.module("sample").is_ok());
 }
 

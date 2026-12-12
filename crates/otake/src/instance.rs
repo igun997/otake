@@ -360,6 +360,17 @@ pub struct ConnectionEntry {
     pub token: String,
 }
 
+/// A marketplace an admin added: a repository on GitHub that lists plugins (`plugins/`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketplaceEntry {
+    pub id: String,
+    /// `owner/name`.
+    pub repository: String,
+    /// A GitHub token for a repository that is not public, and for the plugins it lists.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub token: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InstanceFile {
@@ -384,6 +395,9 @@ pub struct InstanceFile {
     /// The settings of installed plugins, by plugin (`plugins/`).
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub plugins: std::collections::BTreeMap<String, crate::plugins::PluginSection>,
+    /// The marketplaces beside Otake's own (`plugins/`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub marketplaces: Vec<MarketplaceEntry>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<UserEntry>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -399,19 +413,71 @@ pub struct Instance {
     outside: Mutex<Outside>,
 }
 
-/// What another process did to the tokens of the file while this one ran.
+/// What another process added to the file while this one ran: tokens
+/// (`otake server token add`) and marketplaces (`otake plugin marketplace add`).
 #[derive(Debug, Default)]
 struct Outside {
-    /// The ids of the tokens the file held when it was last read or written here: a token
-    /// that is in the file and not among these was added by another process.
-    seen: BTreeSet<String>,
-    /// The tokens another process added: written along with this process's own until that
-    /// process takes them out of the file again.
-    carried: Vec<TokenEntry>,
+    tokens: Added<TokenEntry>,
+    marketplaces: Added<MarketplaceEntry>,
 }
 
-fn token_ids(file: &InstanceFile) -> BTreeSet<String> {
-    file.tokens.iter().map(|token| token.id.clone()).collect()
+impl Outside {
+    fn of(file: &InstanceFile) -> Outside {
+        Outside {
+            tokens: Added::of(&file.tokens, |token| &token.id),
+            marketplaces: Added::of(&file.marketplaces, |marketplace| &marketplace.id),
+        }
+    }
+}
+
+/// The entries another process added to one list of the file.
+#[derive(Debug)]
+struct Added<T> {
+    /// The ids the list held when the file was last read or written here: an entry that is
+    /// in the file and not among these was added by another process.
+    seen: BTreeSet<String>,
+    /// What another process added: written along with this process's own until that
+    /// process takes it out of the file again.
+    carried: Vec<T>,
+}
+
+impl<T> Default for Added<T> {
+    fn default() -> Added<T> {
+        Added {
+            seen: BTreeSet::new(),
+            carried: Vec::new(),
+        }
+    }
+}
+
+impl<T: Clone> Added<T> {
+    fn of(list: &[T], id: fn(&T) -> &String) -> Added<T> {
+        Added {
+            seen: list.iter().map(|entry| id(entry).clone()).collect(),
+            carried: Vec::new(),
+        }
+    }
+
+    /// Puts into `mine` what another process added to the list `there` of the file, and
+    /// keeps out what that process took away again.
+    fn merge(&mut self, mine: &mut Vec<T>, there: Vec<T>, id: fn(&T) -> &String) {
+        self.carried
+            .retain(|carried| there.iter().any(|entry| id(entry) == id(carried)));
+        for entry in there {
+            let known = self.seen.contains(id(&entry))
+                || mine.iter().any(|own| id(own) == id(&entry))
+                || self.carried.iter().any(|kept| id(kept) == id(&entry));
+            if !known {
+                self.carried.push(entry);
+            }
+        }
+        for entry in &self.carried {
+            if !mine.iter().any(|own| id(own) == id(entry)) {
+                mine.push(entry.clone());
+            }
+        }
+        self.seen = mine.iter().map(|entry| id(entry).clone()).collect();
+    }
 }
 
 impl Instance {
@@ -432,10 +498,7 @@ impl Instance {
         };
         Ok(Instance {
             path: path.to_path_buf(),
-            outside: Mutex::new(Outside {
-                seen: token_ids(&file),
-                carried: Vec::new(),
-            }),
+            outside: Mutex::new(Outside::of(&file)),
             file,
         })
     }
@@ -444,34 +507,33 @@ impl Instance {
     /// leaves the previous file intact. The file holds token hashes and
     /// endpoint keys, so it is readable by its owner only.
     ///
-    /// A token another process added to the file since (`otake server token add` while the
-    /// server runs) is kept: a running server learns of it at its next start, and must not
-    /// drop it before then.
+    /// A token or a marketplace another process added to the file since
+    /// (`otake server token add`, `otake plugin marketplace add` while the server runs) is
+    /// kept: a running server learns of it at its next start, and must not drop it before
+    /// then.
     pub fn save(&self) -> Result<()> {
         let mut outside = self
             .outside
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut file = self.file.clone();
-        if let Ok(there) = Instance::load(&self.path) {
-            let there = there.file.tokens;
-            outside
-                .carried
-                .retain(|carried| there.iter().any(|token| token.id == carried.id));
-            for token in there {
-                let known = outside.seen.contains(&token.id)
-                    || file.tokens.iter().any(|mine| mine.id == token.id);
-                if !known {
-                    outside.carried.push(token);
-                }
-            }
-        }
-        for token in &outside.carried {
-            if !file.tokens.iter().any(|mine| mine.id == token.id) {
-                file.tokens.push(token.clone());
-            }
-        }
-        outside.seen = token_ids(&file);
+        let there = Instance::load(&self.path).map(|there| there.file);
+        // A file that cannot be read now adds nothing; what was carried before stays.
+        let (tokens, marketplaces) = match there {
+            Ok(there) => (there.tokens, there.marketplaces),
+            Err(_) => (
+                outside.tokens.carried.clone(),
+                outside.marketplaces.carried.clone(),
+            ),
+        };
+        outside
+            .tokens
+            .merge(&mut file.tokens, tokens, |token| &token.id);
+        outside
+            .marketplaces
+            .merge(&mut file.marketplaces, marketplaces, |marketplace| {
+                &marketplace.id
+            });
         let text = toml::to_string_pretty(&file).map_err(|e| Error::internal(e.to_string()))?;
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;

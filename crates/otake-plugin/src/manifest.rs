@@ -303,7 +303,7 @@ fn covered(host: &str, before: &Permissions) -> bool {
     }
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     let edge = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
     let bytes = id.as_bytes();
     !bytes.is_empty()

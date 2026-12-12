@@ -320,6 +320,7 @@ impl AppState {
                 .parent()
                 .map_or_else(|| PathBuf::from("plugins"), |dir| dir.join("plugins")),
         );
+        plugins.set_marketplaces(&file.marketplaces);
         let instance = Arc::new(Mutex::new(instance));
         let servers = {
             let instance = instance.clone();

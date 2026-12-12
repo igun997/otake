@@ -1,5 +1,6 @@
-//! The plugins of an installation: installing one from the releases of its public repository,
-//! updating it, and going back to the version before.
+//! The plugins of an installation: installing one from the releases of its repository,
+//! updating it, and going back to the version before. And the marketplaces: repositories
+//! that list plugins with their name, picture and screenshots, to choose from.
 //!
 //! A release is taken only when `SHA256SUMS` vouches for what was downloaded, its manifest is
 //! sound and fits this Otake, and its module loads in the sandbox and describes itself. The
@@ -26,25 +27,36 @@ const MANIFEST: &str = "plugin.toml";
 const MODULE: &str = "plugin.wasm";
 const SUMS: &str = "SHA256SUMS";
 const RECORD: &str = "installed.json";
-/// The reviewed plugins, as shipped with this build. The copy in the repository is newer.
+/// The list of Otake's own marketplace, as shipped with this build. The copy in its
+/// repository is newer.
 const SHIPPED_INDEX: &str = include_str!("../../../plugins/index.json");
+/// The list of a marketplace, at the top of its repository.
+const INDEX: &str = "index.json";
 
 const SMALL: usize = 256 * 1024;
+/// A list of plugins with their texts.
+const MAX_INDEX: usize = 2 * 1024 * 1024;
+/// An icon or a screenshot.
+const MAX_PICTURE: usize = 2 * 1024 * 1024;
+/// Pictures kept in memory; past this the oldest half goes.
+const PICTURES_KEPT: usize = 120;
+const MOST_SCREENSHOTS: usize = 8;
 const MAX_MODULE: usize = 64 * 1024 * 1024;
 const MAX_PROGRAM: usize = 256 * 1024 * 1024;
 /// How long the answer about what is listed and released is good for.
 const FRESH_MS: i64 = 60 * 60 * 1000;
 
-/// Where releases and the list of reviewed plugins come from. Tests name a server of their
-/// own.
+/// Where releases and the lists of plugins come from. Tests name a server of their own.
 #[derive(Debug, Clone)]
 pub struct Source {
-    /// The API that lists releases.
+    /// The API that lists releases, and reads what a token is needed for.
     pub api: String,
     /// The host releases are downloaded from.
     pub download: String,
-    /// The address of the list of reviewed plugins.
-    pub index: String,
+    /// The host the files of a public repository are read from.
+    pub raw: String,
+    /// The repository of Otake's own marketplace.
+    pub official: String,
 }
 
 impl Default for Source {
@@ -52,8 +64,8 @@ impl Default for Source {
         Source {
             api: "https://api.github.com".to_owned(),
             download: "https://github.com".to_owned(),
-            index: "https://raw.githubusercontent.com/igun997/otake/main/plugins/index.json"
-                .to_owned(),
+            raw: "https://raw.githubusercontent.com".to_owned(),
+            official: "igun997/otake-marketplace".to_owned(),
         }
     }
 }
@@ -65,24 +77,169 @@ impl Source {
         Source {
             api: base.to_owned(),
             download: base.to_owned(),
-            index: format!("{base}/index.json"),
+            raw: format!("{base}/raw"),
+            official: "acme/marketplace".to_owned(),
         }
     }
 }
 
-/// A plugin somebody reviewed: an entry of `plugins/index.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The id of Otake's own marketplace: the one every installation has, whose plugins are
+/// reviewed.
+pub const OFFICIAL: &str = "official";
+
+/// A repository that lists plugins. An installation has Otake's own and the ones its admin
+/// added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Marketplace {
+    pub id: String,
+    /// `owner/name` on GitHub.
+    pub repository: String,
+    /// A GitHub token that may read the repository and the plugins it lists, for those that
+    /// are not public. It is sent to GitHub's API and nowhere else, and only for this
+    /// repository and the repositories its list names.
+    pub token: Option<String>,
+}
+
+impl Marketplace {
+    /// The id a marketplace gets from its repository: `acme/Plugins` is `acme-plugins`.
+    pub fn id_of(repository: &str) -> String {
+        let id: String = repository
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        id.trim_matches('-').to_owned()
+    }
+}
+
+/// A plugin as a marketplace lists it: an entry of its `index.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Listed {
     pub id: String,
     pub name: String,
     pub repository: String,
-    #[serde(default)]
+    /// One line.
     pub description: String,
+    /// What it does, in a few paragraphs of plain text.
+    pub about: String,
+    pub author: String,
+    pub categories: Vec<String>,
+    /// The newest release when the list was made. What is installed is read from the
+    /// plugin's own releases.
+    pub version: Option<String>,
+    /// The Otake versions that release runs on.
+    pub otake: Option<String>,
+    /// Paths in the marketplace's repository.
+    pub icon: Option<String>,
+    pub screenshots: Vec<String>,
+    pub homepage: Option<String>,
 }
 
-#[derive(Deserialize)]
+impl Listed {
+    /// The entry with what cannot be shown taken out, or `None` when it names no plugin. A
+    /// list is written by people Otake does not know: nothing of it is trusted to be short,
+    /// or to point where it should.
+    fn sound(mut self) -> Option<Listed> {
+        let short = |text: &str, most: usize| -> String {
+            let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            line.chars().take(most).collect()
+        };
+        if !crate::manifest::valid_id(&self.id) {
+            return None;
+        }
+        self.repository = clean_repository(&self.repository).ok()?;
+        self.name = short(&self.name, 60);
+        if self.name.is_empty() {
+            return None;
+        }
+        self.description = short(&self.description, 200);
+        self.about = self.about.trim().chars().take(4000).collect();
+        self.author = short(&self.author, 60);
+        self.categories = self
+            .categories
+            .iter()
+            .map(|category| short(category, 24).to_lowercase())
+            .filter(|category| !category.is_empty())
+            .take(5)
+            .collect();
+        self.version = self
+            .version
+            .filter(|version| parse_tag(version).is_some())
+            .map(|version| version.trim_start_matches('v').to_owned());
+        self.otake = self
+            .otake
+            .filter(|fits| semver::VersionReq::parse(fits).is_ok());
+        self.icon = self.icon.filter(|path| picture_path(path));
+        self.screenshots.retain(|path| picture_path(path));
+        self.screenshots.truncate(MOST_SCREENSHOTS);
+        self.homepage = self
+            .homepage
+            .filter(|address| address.starts_with("https://") && address.len() <= 200)
+            .filter(|address| !address.contains(char::is_whitespace));
+        Some(self)
+    }
+}
+
+/// Whether `path` can be the path of a picture in a marketplace's repository.
+fn picture_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    path.len() <= 200
+        && !path.starts_with('/')
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b' '))
+        })
+        && [".png", ".jpg", ".jpeg", ".webp"]
+            .iter()
+            .any(|extension| lower.ends_with(extension))
+}
+
+/// What the bytes of a picture are, by how they start. Anything else is not shown.
+fn picture_kind(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.len() > 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
 struct Index {
+    name: String,
+    description: String,
     plugins: Vec<Listed>,
+}
+
+/// A marketplace and what it lists, as last read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Catalog {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub repository: String,
+    /// Otake's own: its plugins are reviewed, and update by themselves.
+    pub official: bool,
+    /// Read with a token.
+    pub private: bool,
+    /// Why its list could not be read now. What is listed is then what was read before.
+    pub error: Option<String>,
+    pub plugins: Vec<Listed>,
+}
+
+/// An icon or a screenshot of a listed plugin.
+#[derive(Debug, Clone)]
+pub struct Picture {
+    pub kind: &'static str,
+    pub bytes: Arc<[u8]>,
 }
 
 /// A newer release that fits, seen at the last check.
@@ -104,9 +261,12 @@ pub struct Record {
     #[serde(default)]
     pub previous: Option<Version>,
     pub approved: Approval,
-    /// Whether it is on the list of reviewed plugins.
+    /// Whether Otake's own marketplace lists it: a reviewed plugin.
     #[serde(default)]
     pub listed: bool,
+    /// The marketplace it was installed from, when it was installed from one.
+    #[serde(default)]
+    pub marketplace: Option<String>,
     /// Whether it updates by itself.
     #[serde(default)]
     pub automatic: bool,
@@ -138,6 +298,8 @@ pub struct Offer {
     pub manifest: Manifest,
     pub approval: Approval,
     pub listed: bool,
+    /// The marketplace that lists it, when one does.
+    pub marketplace: Option<String>,
     pub notes: Option<String>,
 }
 
@@ -158,6 +320,9 @@ struct ApiRelease {
 struct ApiAsset {
     name: String,
     browser_download_url: String,
+    /// The address of the file in the API: the one a token opens.
+    #[serde(default)]
+    url: String,
 }
 
 /// A release whose manifest was read, checked and found to fit.
@@ -183,7 +348,12 @@ pub struct Store {
     http: reqwest::Client,
     /// Compiled modules by plugin, with the version they are of.
     modules: Mutex<HashMap<String, (Version, wasmtime::Module)>>,
-    index: Mutex<Option<(i64, Vec<Listed>)>>,
+    /// The marketplaces of this installation, Otake's own first.
+    marketplaces: Mutex<Vec<Marketplace>>,
+    /// What each marketplace lists, as last read, and when.
+    catalogs: Mutex<HashMap<String, (i64, Catalog)>>,
+    /// The pictures shown lately, by marketplace and path, with when each was read.
+    pictures: Mutex<HashMap<(String, String), (i64, Picture)>>,
     /// Installs, updates and removals run one at a time.
     turn: tokio::sync::Mutex<()>,
 }
@@ -203,6 +373,11 @@ impl Store {
             .read_timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| Error::internal(format!("cannot start the network: {e}")))?;
+        let official = Marketplace {
+            id: OFFICIAL.to_owned(),
+            repository: source.official.clone(),
+            token: None,
+        };
         Ok(Store {
             root: root.to_owned(),
             source,
@@ -210,7 +385,9 @@ impl Store {
             runtime,
             http,
             modules: Mutex::default(),
-            index: Mutex::default(),
+            marketplaces: Mutex::new(vec![official]),
+            catalogs: Mutex::default(),
+            pictures: Mutex::default(),
             turn: tokio::sync::Mutex::default(),
         })
     }
@@ -319,57 +496,253 @@ impl Store {
         Ok(Instance::native(&program, calls))
     }
 
-    // ----- the list of reviewed plugins -------------------------------------
+    // ----- marketplaces -----------------------------------------------------
 
-    /// The reviewed plugins: the list in the repository, or the one this build shipped with
-    /// when that cannot be reached.
-    pub async fn listed(&self) -> Vec<Listed> {
-        let cached = self
-            .index
+    /// The marketplaces an admin added, after Otake's own. What was read of a marketplace
+    /// that is no longer among them is forgotten, and of one whose repository or token
+    /// changed.
+    pub fn set_marketplaces(&self, added: Vec<Marketplace>) {
+        let mut all = vec![Marketplace {
+            id: OFFICIAL.to_owned(),
+            repository: self.source.official.clone(),
+            token: None,
+        }];
+        for marketplace in added {
+            if !all.iter().any(|known| known.id == marketplace.id) {
+                all.push(marketplace);
+            }
+        }
+        let mut current = self
+            .marketplaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let same =
+            |id: &str| current.iter().find(|m| m.id == id) == all.iter().find(|m| m.id == id);
+        self.catalogs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if let Some((at, plugins)) = &cached {
-            if now_ms() - at < FRESH_MS {
-                return plugins.clone();
-            }
-        }
-        let fetched = async {
-            let bytes = self.fetch(&self.source.index, SMALL).await?;
-            serde_json::from_slice::<Index>(&bytes)
-                .map_err(|e| Error::unavailable(format!("the list of plugins cannot be read: {e}")))
-        }
-        .await;
-        let plugins = match fetched {
-            Ok(index) => index.plugins,
-            Err(e) => {
-                tracing::debug!("using the shipped list of plugins: {e}");
-                match cached {
-                    Some((_, plugins)) => plugins,
-                    None => serde_json::from_str::<Index>(SHIPPED_INDEX)
-                        .map(|index| index.plugins)
-                        .unwrap_or_default(),
-                }
-            }
-        };
-        *self.index.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some((now_ms(), plugins.clone()));
-        plugins
+            .retain(|id, _| same(id));
+        self.pictures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(id, _), _| same(id));
+        *current = all;
     }
 
-    async fn is_listed(&self, repository: &str) -> bool {
-        self.listed()
+    fn marketplaces(&self) -> Vec<Marketplace> {
+        self.marketplaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Reads one file of a marketplace's repository: through the API with its token, from the
+    /// host of public files without one.
+    async fn file_of(&self, marketplace: &Marketplace, path: &str, max: usize) -> Result<Vec<u8>> {
+        let repository = &marketplace.repository;
+        let path: Vec<String> = path.split('/').map(encode).collect();
+        let path = path.join("/");
+        let read = match &marketplace.token {
+            Some(token) => {
+                let url = format!("{}/repos/{repository}/contents/{path}", self.source.api);
+                self.fetch(&url, max, Some(token), RAW).await
+            }
+            None => {
+                let url = format!("{}/{repository}/HEAD/{path}", self.source.raw);
+                self.fetch(&url, max, None, ANY).await
+            }
+        };
+        read.map_err(|e| match (e, &marketplace.token) {
+            (Error::NotFound(_), Some(_)) => Error::not_found(format!(
+                "GitHub shows no {path} in {repository} to this token: the repository may be missing, or the token may not read it"
+            )),
+            (Error::NotFound(_), None) => Error::not_found(format!(
+                "there is no {path} in a public repository {repository}"
+            )),
+            (other, _) => other,
+        })
+    }
+
+    /// What `marketplace` lists now.
+    async fn read_catalog(&self, marketplace: &Marketplace) -> Result<Catalog> {
+        let bytes = self.file_of(marketplace, INDEX, MAX_INDEX).await?;
+        let index: Index = serde_json::from_slice(&bytes).map_err(|e| {
+            Error::invalid(format!(
+                "the {INDEX} of {} is not a list of plugins: {e}",
+                marketplace.repository
+            ))
+        })?;
+        Ok(self.catalog_of(marketplace, index, None))
+    }
+
+    fn catalog_of(
+        &self,
+        marketplace: &Marketplace,
+        index: Index,
+        error: Option<String>,
+    ) -> Catalog {
+        let mut plugins: Vec<Listed> = Vec::new();
+        for listed in index.plugins.into_iter().filter_map(Listed::sound) {
+            // One entry per plugin: the first one named is the one.
+            if !plugins.iter().any(|known| known.id == listed.id) {
+                plugins.push(listed);
+            }
+        }
+        let name: String = index.name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let name: String = name.chars().take(60).collect();
+        Catalog {
+            id: marketplace.id.clone(),
+            name: if name.is_empty() {
+                marketplace.repository.clone()
+            } else {
+                name
+            },
+            description: index.description.trim().chars().take(300).collect(),
+            repository: marketplace.repository.clone(),
+            official: marketplace.id == OFFICIAL,
+            private: marketplace.token.is_some(),
+            error,
+            plugins,
+        }
+    }
+
+    /// Every marketplace of this installation with what it lists, Otake's own first. A list
+    /// read within the hour is not read again unless `fresh`. One that cannot be read now
+    /// says why and keeps what was read before; Otake's own then falls back to the list this
+    /// build shipped with.
+    pub async fn catalogs(&self, fresh: bool) -> Vec<Catalog> {
+        let mut all = Vec::new();
+        for marketplace in self.marketplaces() {
+            let cached = self
+                .catalogs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&marketplace.id)
+                .cloned();
+            if let Some((at, catalog)) = &cached {
+                if !fresh && now_ms() - at < FRESH_MS {
+                    all.push(catalog.clone());
+                    continue;
+                }
+            }
+            let catalog = match self.read_catalog(&marketplace).await {
+                Ok(catalog) => catalog,
+                Err(e) => {
+                    tracing::debug!("the list of {} was not read: {e}", marketplace.repository);
+                    let before = match cached {
+                        Some((_, before)) => before,
+                        None if marketplace.id == OFFICIAL => {
+                            let shipped = serde_json::from_str(SHIPPED_INDEX).unwrap_or_default();
+                            self.catalog_of(&marketplace, shipped, None)
+                        }
+                        None => self.catalog_of(&marketplace, Index::default(), None),
+                    };
+                    Catalog {
+                        error: Some(e.to_string()),
+                        ..before
+                    }
+                }
+            };
+            self.catalogs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(marketplace.id.clone(), (now_ms(), catalog.clone()));
+            all.push(catalog);
+        }
+        all
+    }
+
+    /// What `marketplace` would list, without making it one of this installation's: to see
+    /// that a repository and its token are right before they are kept.
+    pub async fn try_marketplace(&self, marketplace: &Marketplace) -> Result<Catalog> {
+        self.read_catalog(marketplace).await
+    }
+
+    /// The plugins of Otake's own marketplace: the reviewed ones.
+    pub async fn listed(&self) -> Vec<Listed> {
+        self.catalogs(false)
             .await
-            .iter()
-            .any(|listed| listed.repository.eq_ignore_ascii_case(repository))
+            .into_iter()
+            .find(|catalog| catalog.official)
+            .map(|catalog| catalog.plugins)
+            .unwrap_or_default()
+    }
+
+    /// The marketplace that lists `repository`, `wanted` when it does, and the token that
+    /// reads the repository. A token goes only with a repository its own marketplace names.
+    async fn lister(&self, repository: &str, wanted: Option<&str>) -> Option<Marketplace> {
+        let catalogs = self.catalogs(false).await;
+        let lists = |id: &str| {
+            catalogs.iter().any(|catalog| {
+                catalog.id == id
+                    && catalog
+                        .plugins
+                        .iter()
+                        .any(|listed| listed.repository.eq_ignore_ascii_case(repository))
+            })
+        };
+        let marketplaces = self.marketplaces();
+        let named = wanted.and_then(|id| marketplaces.iter().find(|m| m.id == id && lists(id)));
+        named
+            .or_else(|| marketplaces.iter().find(|m| lists(&m.id)))
+            .cloned()
+    }
+
+    /// An icon or a screenshot a marketplace's list names for one of its plugins. Any other
+    /// path is refused, and anything that is not a PNG, JPEG or WebP picture.
+    pub async fn picture(&self, marketplace: &str, path: &str) -> Result<Picture> {
+        let key = (marketplace.to_owned(), path.to_owned());
+        let kept = self
+            .pictures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .cloned();
+        if let Some((at, picture)) = kept {
+            if now_ms() - at < FRESH_MS {
+                return Ok(picture);
+            }
+        }
+        let named = self.catalogs(false).await.iter().any(|catalog| {
+            catalog.id == marketplace
+                && catalog.plugins.iter().any(|listed| {
+                    listed.icon.as_deref() == Some(path)
+                        || listed.screenshots.iter().any(|shot| shot == path)
+                })
+        });
+        let source = self
+            .marketplaces()
+            .into_iter()
+            .find(|known| known.id == marketplace)
+            .filter(|_| named)
+            .ok_or_else(|| Error::not_found("this marketplace lists no such picture"))?;
+        let bytes = self.file_of(&source, path, MAX_PICTURE).await?;
+        let kind = picture_kind(&bytes)
+            .ok_or_else(|| Error::invalid(format!("{path} is not a PNG, JPEG or WebP picture")))?;
+        let picture = Picture {
+            kind,
+            bytes: bytes.into(),
+        };
+        let mut pictures = self.pictures.lock().unwrap_or_else(PoisonError::into_inner);
+        if pictures.len() >= PICTURES_KEPT {
+            let mut ages: Vec<i64> = pictures.values().map(|(at, _)| *at).collect();
+            ages.sort_unstable();
+            let middle = ages[ages.len() / 2];
+            pictures.retain(|_, (at, _)| *at > middle);
+        }
+        pictures.insert(key, (now_ms(), picture.clone()));
+        Ok(picture)
     }
 
     // ----- install, update, the way back ------------------------------------
 
     /// What installing `repository` (`owner/name`) would install, and what it asks for.
-    pub async fn offer(&self, repository: &str) -> Result<Offer> {
+    /// `marketplace` is the one it was chosen from, when it was chosen from one.
+    pub async fn offer(&self, repository: &str, marketplace: Option<&str>) -> Result<Offer> {
         let repository = clean_repository(repository)?;
-        let candidate = match self.newest(&repository, None, None).await? {
+        let lister = self.lister(&repository, marketplace).await;
+        let token = lister.as_ref().and_then(|m| m.token.as_deref());
+        let candidate = match self.newest(&repository, None, None, token).await? {
             Found::Fits(candidate) => candidate,
             Found::Nothing(why) => {
                 return Err(Error::invalid(why.unwrap_or_else(|| {
@@ -379,7 +752,8 @@ impl Store {
         };
         Ok(Offer {
             approval: candidate.manifest.approval(),
-            listed: self.is_listed(&repository).await,
+            listed: lister.as_ref().is_some_and(|m| m.id == OFFICIAL),
+            marketplace: lister.map(|m| m.id),
             notes: candidate.release.html_url.clone(),
             manifest: candidate.manifest,
         })
@@ -387,10 +761,17 @@ impl Store {
 
     /// Installs the newest release of `repository` that fits. `approved` is what the person
     /// saw and agreed to; a release that asks for anything else is not installed.
-    pub async fn install(&self, repository: &str, approved: &Approval) -> Result<Installed> {
+    pub async fn install(
+        &self,
+        repository: &str,
+        approved: &Approval,
+        marketplace: Option<&str>,
+    ) -> Result<Installed> {
         let repository = clean_repository(repository)?;
         let _turn = self.turn.lock().await;
-        let candidate = match self.newest(&repository, None, None).await? {
+        let lister = self.lister(&repository, marketplace).await;
+        let token = lister.as_ref().and_then(|m| m.token.as_deref());
+        let candidate = match self.newest(&repository, None, None, token).await? {
             Found::Fits(candidate) => candidate,
             Found::Nothing(why) => {
                 return Err(Error::invalid(why.unwrap_or_else(|| {
@@ -413,8 +794,8 @@ impl Store {
             )));
         }
         std::fs::create_dir_all(&folder)?;
-        self.place(&candidate).await?;
-        let listed = self.is_listed(&repository).await;
+        self.place(&candidate, token).await?;
+        let listed = lister.as_ref().is_some_and(|m| m.id == OFFICIAL);
         let now = now_ms();
         let record = Record {
             repository,
@@ -422,6 +803,7 @@ impl Store {
             previous: None,
             approved: approved.clone(),
             listed,
+            marketplace: lister.map(|m| m.id),
             // A reviewed plugin keeps itself up to date; another one waits to be asked.
             automatic: listed,
             installed: now,
@@ -441,15 +823,33 @@ impl Store {
         self.look(id).await.map(|(installed, _)| installed)
     }
 
+    /// The token that reads the releases of an installed plugin, if one is needed: that of
+    /// the marketplace it came from, while that one still lists it.
+    async fn token_of(&self, record: &Record) -> Option<String> {
+        self.lister(&record.repository, record.marketplace.as_deref())
+            .await
+            .and_then(|marketplace| marketplace.token)
+    }
+
     async fn look(&self, id: &str) -> Result<(Installed, Option<Box<Candidate>>)> {
         let mut record = self.record(id)?;
+        let token = self.token_of(&record).await;
         let found = self
             .newest(
                 &record.repository,
                 Some(&record.current),
                 record.left.as_ref(),
+                token.as_deref(),
             )
-            .await?;
+            .await
+            .map_err(|e| match (e, &record.marketplace, &token) {
+                // Installed from a marketplace that is gone, or that no longer lists it.
+                (Error::NotFound(_), Some(_), None) => Error::not_found(format!(
+                    "the releases of {} cannot be read: the marketplace it came from is no longer one of this Otake's, or no longer lists it",
+                    record.repository
+                )),
+                (other, _, _) => other,
+            })?;
         record.checked = Some(now_ms());
         let candidate = match found {
             Found::Fits(candidate) => {
@@ -494,7 +894,8 @@ impl Store {
                 candidate.manifest.id
             )));
         }
-        if let Err(e) = self.place(&candidate).await {
+        let token = self.token_of(&record).await;
+        if let Err(e) = self.place(&candidate, token.as_deref()).await {
             // The version that runs keeps running; what went wrong is kept for the person.
             record.note = Some(format!(
                 "Version {} was not installed: {e}",
@@ -560,14 +961,14 @@ impl Store {
 
     /// Downloads the program of a release, checks it, proves that it loads, and puts the
     /// release into its folder beside the others.
-    async fn place(&self, candidate: &Candidate) -> Result<()> {
+    async fn place(&self, candidate: &Candidate, token: Option<&str>) -> Result<()> {
         let manifest = &candidate.manifest;
         let (asset, max) = match manifest.runtime {
             Kind::Wasm => (MODULE.to_owned(), MAX_MODULE),
             Kind::Native => (program_name()?, MAX_PROGRAM),
         };
         let program = self
-            .asset(&manifest.repository, &candidate.release, &asset, max)
+            .asset(&manifest.repository, &candidate.release, &asset, max, token)
             .await?;
         vouched(&candidate.sums, &asset, &program)?;
         if manifest.runtime == Kind::Wasm {
@@ -599,19 +1000,23 @@ impl Store {
         repository: &str,
         than: Option<&Version>,
         left: Option<&Version>,
+        token: Option<&str>,
     ) -> Result<Found> {
         let url = format!(
             "{}/repos/{repository}/releases?per_page=20",
             self.source.api
         );
         let listing = self
-            .fetch(&url, 4 * 1024 * 1024)
+            .fetch(&url, 4 * 1024 * 1024, token, JSON)
             .await
-            .map_err(|e| match e {
-                Error::NotFound(_) => Error::not_found(format!(
+            .map_err(|e| match (e, token) {
+                (Error::NotFound(_), None) => Error::not_found(format!(
                     "there is no public repository {repository} on GitHub"
                 )),
-                other => other,
+                (Error::NotFound(_), Some(_)) => Error::not_found(format!(
+                    "GitHub shows no repository {repository} to the token of its marketplace"
+                )),
+                (other, _) => other,
             })?;
         let releases: Vec<ApiRelease> = serde_json::from_slice(&listing).map_err(|e| {
             Error::unavailable(format!("GitHub's answer is not a list of releases: {e}"))
@@ -625,7 +1030,7 @@ impl Store {
         versions.sort_by(|a, b| b.0.cmp(&a.0));
         let mut why = None;
         for (version, release) in versions {
-            match self.read(repository, &version, release).await {
+            match self.read(repository, &version, release, token).await {
                 Ok(candidate) => return Ok(Found::Fits(Box::new(candidate))),
                 // The newest release says why nothing newer is offered.
                 Err(e) => {
@@ -643,11 +1048,14 @@ impl Store {
         repository: &str,
         version: &Version,
         release: ApiRelease,
+        token: Option<&str>,
     ) -> Result<Candidate> {
-        let sums = self.asset(repository, &release, SUMS, SMALL).await?;
+        let sums = self.asset(repository, &release, SUMS, SMALL, token).await?;
         let sums = String::from_utf8(sums)
             .map_err(|_| Error::invalid("the release's SHA256SUMS is not text"))?;
-        let manifest_text = self.asset(repository, &release, MANIFEST, SMALL).await?;
+        let manifest_text = self
+            .asset(repository, &release, MANIFEST, SMALL, token)
+            .await?;
         vouched(&sums, MANIFEST, &manifest_text)?;
         let text = std::str::from_utf8(&manifest_text)
             .map_err(|_| Error::invalid("plugin.toml is not text"))?;
@@ -679,19 +1087,35 @@ impl Store {
     }
 
     /// Downloads one file of a release, from the release's own download path and nowhere
-    /// else.
+    /// else. With a token it is read through the API, where a release that is not public
+    /// is: from the files of this repository's releases and nowhere else.
     async fn asset(
         &self,
         repository: &str,
         release: &ApiRelease,
         name: &str,
         max: usize,
+        token: Option<&str>,
     ) -> Result<Vec<u8>> {
         let listed = release
             .assets
             .iter()
             .find(|asset| asset.name == name)
             .ok_or_else(|| Error::invalid(format!("the release has no {name}")))?;
+        if let Some(token) = token {
+            let files = format!("{}/repos/{repository}/releases/assets/", self.source.api);
+            let number = listed
+                .url
+                .get(files.len()..)
+                .filter(|_| listed.url[..files.len()].eq_ignore_ascii_case(&files))
+                .filter(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or_else(|| {
+                    Error::invalid(format!("{name} is not among the files of its release"))
+                })?;
+            return self
+                .fetch(&format!("{files}{number}"), max, Some(token), BYTES)
+                .await;
+        }
         let expected = format!(
             "{}/{repository}/releases/download/{}/{name}",
             self.source.download, release.tag_name
@@ -701,18 +1125,35 @@ impl Store {
                 "{name} is not on the download path of its release"
             )));
         }
-        self.fetch(&expected, max).await
+        self.fetch(&expected, max, None, ANY).await
     }
 
-    async fn fetch(&self, url: &str, max: usize) -> Result<Vec<u8>> {
-        let response = self
-            .http
-            .get(url)
-            .header(reqwest::header::ACCEPT, "application/vnd.github+json, */*")
+    /// One GET. A token goes to GitHub's API and to no other host: the client drops it when
+    /// the API answers with another host's address, as it does for the file of a release.
+    async fn fetch(
+        &self,
+        url: &str,
+        max: usize,
+        token: Option<&str>,
+        accept: &str,
+    ) -> Result<Vec<u8>> {
+        let mut request = self.http.get(url).header(reqwest::header::ACCEPT, accept);
+        if let Some(token) = token {
+            if !url.starts_with(&format!("{}/", self.source.api)) {
+                return Err(Error::internal("a token is for GitHub's API only"));
+            }
+            request = request.bearer_auth(token);
+        }
+        let response = request
             .send()
             .await
             .map_err(|e| Error::unavailable(format!("could not reach GitHub: {e}")))?;
         let status = response.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(Error::invalid(
+                "GitHub does not accept the token: it may have expired or been revoked",
+            ));
+        }
         if !status.is_success() {
             let limited = status == reqwest::StatusCode::TOO_MANY_REQUESTS
                 || (status == reqwest::StatusCode::FORBIDDEN
@@ -744,8 +1185,28 @@ impl Store {
     }
 }
 
+/// What a request asks GitHub for: JSON of the API, a file as it is through the API, the
+/// bytes of a release's file, or whatever is at an address.
+const JSON: &str = "application/vnd.github+json";
+const RAW: &str = "application/vnd.github.raw+json";
+const BYTES: &str = "application/octet-stream";
+const ANY: &str = "application/vnd.github+json, */*";
+
+/// One part of a path as an address carries it.
+fn encode(part: &str) -> String {
+    let mut out = String::with_capacity(part.len());
+    for byte in part.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 /// `owner/name`, also when a whole GitHub address was pasted.
-fn clean_repository(given: &str) -> Result<String> {
+pub fn clean_repository(given: &str) -> Result<String> {
     let trimmed = given
         .trim()
         .trim_start_matches("https://github.com/")

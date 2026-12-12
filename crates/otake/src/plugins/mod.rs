@@ -1,10 +1,16 @@
 //! Plugins (`docs/api.md`, "Plugins"): what is installed in this Otake, and what each
 //! workspace switched on.
 //!
-//! A plugin is installed once, by an admin, from the releases of its public repository
-//! (`otake_plugin::Store`). A workspace then switches it on and hands it folders; from then on
-//! an instance of it runs for that workspace when something calls it, with the workspace
-//! behind [`host::WorkspaceHost`] as the only thing it can reach.
+//! A plugin is installed once, by an admin, from the releases of its repository
+//! (`otake_plugin::Store`), chosen from a marketplace or named by its repository. A workspace
+//! then switches it on and hands it folders; from then on an instance of it runs for that
+//! workspace when something calls it, with the workspace behind [`host::WorkspaceHost`] as the
+//! only thing it can reach.
+//!
+//! A marketplace is a repository that lists plugins. Every installation has Otake's own; an
+//! admin adds others, with a GitHub token for one that is not public. The token stays in
+//! `instance.toml`: no answer of the API carries it, and the pictures of a marketplace reach
+//! a browser through this server.
 
 mod auth;
 mod check;
@@ -20,14 +26,17 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::Html;
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{Html, IntoResponse as _, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use otake_core::session::Session;
 use otake_core::{now_ms, paths, Error};
 use otake_plugin::protocol::Describe;
-use otake_plugin::{Approval, HostCalls, Installed, Instance, Limits, Manifest, Source, Store};
+use otake_plugin::{
+    Approval, Catalog, HostCalls, Installed, Instance, Limits, Manifest, Marketplace, Source,
+    Store, OFFICIAL,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -117,6 +126,8 @@ pub struct Plugins {
     root: PathBuf,
     /// Where releases come from, when not GitHub: tests name a server of their own.
     source: Mutex<Option<Source>>,
+    /// The marketplaces the admin added, as `instance.toml` has them.
+    marketplaces: Mutex<Vec<Marketplace>>,
     store: OnceLock<Result<Arc<Store>, String>>,
     /// By workspace and plugin.
     live: Mutex<HashMap<(String, String), Arc<Live>>>,
@@ -138,6 +149,7 @@ impl Plugins {
         Plugins {
             root,
             source: Mutex::default(),
+            marketplaces: Mutex::default(),
             store: OnceLock::new(),
             live: Mutex::default(),
             signins: auth::Pending::default(),
@@ -152,6 +164,22 @@ impl Plugins {
     #[cfg(test)]
     pub fn use_source(&self, source: Source) {
         *lock(&self.source) = Some(source);
+    }
+
+    /// The marketplaces beside Otake's own, as the installation's configuration names them.
+    pub fn set_marketplaces(&self, entries: &[crate::instance::MarketplaceEntry]) {
+        let added: Vec<Marketplace> = entries
+            .iter()
+            .map(|entry| Marketplace {
+                id: entry.id.clone(),
+                repository: entry.repository.clone(),
+                token: Some(entry.token.clone()).filter(|token| !token.is_empty()),
+            })
+            .collect();
+        *lock(&self.marketplaces) = added.clone();
+        if let Some(Ok(store)) = self.store.get() {
+            store.set_marketplaces(added);
+        }
     }
 
     /// What is installed, as of a few seconds ago at most: for what asks often. An
@@ -220,9 +248,10 @@ impl Plugins {
                     .parse()
                     .map_err(|e| format!("this build has no version: {e}"))?;
                 let runtime = otake_plugin::Runtime::new().map_err(|e| e.to_string())?;
-                Store::open(&self.root, otake, Arc::new(runtime), source)
-                    .map(Arc::new)
-                    .map_err(|e| e.to_string())
+                let store = Store::open(&self.root, otake, Arc::new(runtime), source)
+                    .map_err(|e| e.to_string())?;
+                store.set_marketplaces(lock(&self.marketplaces).clone());
+                Ok(Arc::new(store))
             })
             .clone()
             .map_err(|e| Error::unavailable(format!("plugins cannot run here: {e}")))
@@ -316,28 +345,51 @@ fn installed_json(state: &AppState, plugin: &Installed) -> Value {
     json!({"manifest": plugin.manifest, "record": plugin.record, "settings": settings})
 }
 
-async fn list(State(state): App, _: Admin) -> Api {
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ListQuery {
+    /// Read the marketplaces again now, instead of what was read within the hour.
+    fresh: bool,
+}
+
+/// `GET /api/plugins`: what is installed, and the marketplaces with what they list.
+async fn list(State(state): App, _: Admin, Query(query): Query<ListQuery>) -> Api {
     let store = state.plugins.store()?;
     let installed: Vec<Value> = store
         .list()?
         .iter()
         .map(|plugin| installed_json(&state, plugin))
         .collect();
+    let marketplaces = store.catalogs(query.fresh).await;
+    // An app from before there were marketplaces reads the reviewed plugins from `listed`.
+    let listed = marketplaces
+        .iter()
+        .find(|catalog| catalog.official)
+        .map(|catalog| catalog.plugins.clone())
+        .unwrap_or_default();
     Ok(Json(json!({
         "otake": env!("CARGO_PKG_VERSION"),
         "installed": installed,
-        "listed": store.listed().await,
+        "marketplaces": marketplaces,
+        "listed": listed,
     })))
 }
 
 #[derive(Deserialize)]
 struct OfferQuery {
     repository: String,
+    /// The marketplace it was chosen from.
+    #[serde(default)]
+    marketplace: Option<String>,
 }
 
 /// `GET /api/plugins/offer`: what installing a repository would install and ask for.
 async fn offer(State(state): App, _: Admin, Query(query): Query<OfferQuery>) -> Api {
-    let offer = state.plugins.store()?.offer(&query.repository).await?;
+    let offer = state
+        .plugins
+        .store()?
+        .offer(&query.repository, query.marketplace.as_deref())
+        .await?;
     Ok(Json(json!(offer)))
 }
 
@@ -346,6 +398,160 @@ struct InstallBody {
     repository: String,
     /// What the admin saw in the offer and agreed to.
     approval: Approval,
+    /// The marketplace it was chosen from.
+    #[serde(default)]
+    marketplace: Option<String>,
+}
+
+// ----- marketplaces (an admin) ----------------------------------------------
+
+#[derive(Deserialize)]
+struct MarketplaceBody {
+    /// `owner/name`, or the address of the repository on GitHub.
+    repository: String,
+    /// For a repository that is not public.
+    #[serde(default)]
+    token: Option<String>,
+}
+
+fn token_given(token: Option<String>) -> Option<String> {
+    token
+        .map(|token| token.trim().to_owned())
+        .filter(|token| !token.is_empty())
+}
+
+/// Writes the marketplaces of the configuration and makes them the ones in use.
+fn keep_marketplaces(
+    state: &AppState,
+    change: impl FnOnce(&mut Vec<crate::instance::MarketplaceEntry>),
+) -> Result<(), ApiError> {
+    let mut instance = state.instance();
+    change(&mut instance.file_mut().marketplaces);
+    instance.save()?;
+    state
+        .plugins
+        .set_marketplaces(&instance.file().marketplaces);
+    Ok(())
+}
+
+/// `POST /api/marketplaces`: adds a repository that lists plugins. Its list is read first,
+/// with the token given: one that cannot be read is not added.
+async fn marketplace_add(
+    State(state): App,
+    _: Admin,
+    Json(body): Json<MarketplaceBody>,
+) -> Api<(StatusCode, Json<Catalog>)> {
+    let store = state.plugins.store()?;
+    let repository = otake_plugin::clean_repository(&body.repository).map_err(|_| {
+        ApiError::invalid("a marketplace is named by its repository on GitHub, as `owner/name`")
+    })?;
+    let id = Marketplace::id_of(&repository);
+    let taken = store
+        .catalogs(false)
+        .await
+        .iter()
+        .any(|known| known.id == id || known.repository.eq_ignore_ascii_case(&repository));
+    if taken || id == OFFICIAL {
+        return Err(ApiError::conflict(format!(
+            "{repository} is a marketplace of this Otake already"
+        )));
+    }
+    let marketplace = Marketplace {
+        id: id.clone(),
+        repository: repository.clone(),
+        token: token_given(body.token),
+    };
+    let catalog = store.try_marketplace(&marketplace).await?;
+    keep_marketplaces(&state, |all| {
+        all.push(crate::instance::MarketplaceEntry {
+            id,
+            repository,
+            token: marketplace.token.unwrap_or_default(),
+        });
+    })?;
+    Ok((StatusCode::CREATED, Json(catalog)))
+}
+
+#[derive(Deserialize)]
+struct TokenBody {
+    /// The new token; `null` or `""` takes the token away.
+    token: Option<String>,
+}
+
+/// `PUT /api/marketplaces/{id}`: another token for a marketplace. It is tried first.
+async fn marketplace_token(
+    State(state): App,
+    _: Admin,
+    Path(id): Path<String>,
+    Json(body): Json<TokenBody>,
+) -> Api<Json<Catalog>> {
+    let store = state.plugins.store()?;
+    let repository = state
+        .instance()
+        .file()
+        .marketplaces
+        .iter()
+        .find(|entry| entry.id == id)
+        .map(|entry| entry.repository.clone())
+        .ok_or_else(|| ApiError::not_found("there is no such marketplace to change"))?;
+    let marketplace = Marketplace {
+        id: id.clone(),
+        repository,
+        token: token_given(body.token),
+    };
+    let catalog = store.try_marketplace(&marketplace).await?;
+    keep_marketplaces(&state, |all| {
+        if let Some(entry) = all.iter_mut().find(|entry| entry.id == id) {
+            entry.token = marketplace.token.unwrap_or_default();
+        }
+    })?;
+    Ok(Json(catalog))
+}
+
+/// `DELETE /api/marketplaces/{id}`: takes a marketplace away. What was installed from it
+/// stays installed.
+async fn marketplace_remove(
+    State(state): App,
+    _: Admin,
+    Path(id): Path<String>,
+) -> Api<StatusCode> {
+    if id == OFFICIAL {
+        return Err(ApiError::invalid("Otake's own marketplace stays"));
+    }
+    let known = state
+        .instance()
+        .file()
+        .marketplaces
+        .iter()
+        .any(|entry| entry.id == id);
+    if !known {
+        return Err(ApiError::not_found("there is no such marketplace"));
+    }
+    keep_marketplaces(&state, |all| all.retain(|entry| entry.id != id))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct PictureQuery {
+    path: String,
+}
+
+/// `GET /api/marketplaces/{id}/picture?path=`: an icon or a screenshot a marketplace lists.
+/// Read by this server, so that the token of a marketplace never reaches a browser, and
+/// given out only as the picture its bytes say it is.
+async fn marketplace_picture(
+    State(state): App,
+    _: Admin,
+    Path(id): Path<String>,
+    Query(query): Query<PictureQuery>,
+) -> Api<Response> {
+    let picture = state.plugins.store()?.picture(&id, &query.path).await?;
+    let headers = [
+        (header::CONTENT_TYPE, picture.kind),
+        (header::CACHE_CONTROL, "private, max-age=3600"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ];
+    Ok((headers, picture.bytes.to_vec()).into_response())
 }
 
 /// What is installed changed, or how `plugin` runs: its running instances are dropped, and
@@ -363,7 +569,13 @@ async fn install(
     Json(body): Json<InstallBody>,
 ) -> Api<(StatusCode, Json<Value>)> {
     let store = state.plugins.store()?;
-    let installed = store.install(&body.repository, &body.approval).await?;
+    let installed = store
+        .install(
+            &body.repository,
+            &body.approval,
+            body.marketplace.as_deref(),
+        )
+        .await?;
     changed(&state, &installed.manifest.id).await;
     Ok((
         StatusCode::CREATED,
@@ -476,6 +688,12 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/plugins/{plugin}/check", post(check))
         .route("/api/plugins/{plugin}/update", post(update))
         .route("/api/plugins/{plugin}/back", post(back))
+        .route("/api/marketplaces", post(marketplace_add))
+        .route(
+            "/api/marketplaces/{id}",
+            put(marketplace_token).delete(marketplace_remove),
+        )
+        .route("/api/marketplaces/{id}/picture", get(marketplace_picture))
 }
 
 // ----- a workspace ----------------------------------------------------------
@@ -834,12 +1052,20 @@ async fn worker(state: Weak<AppState>) {
 pub enum Command {
     /// Show the plugins installed in this Otake
     List,
-    /// Install the newest release of a plugin: `owner/name` of its public repository on GitHub
+    /// Install the newest release of a plugin: its id in a marketplace, or `owner/name` of its
+    /// repository on GitHub
     Install {
         repository: String,
         /// Agree to what the plugin asks for without being asked
         #[arg(long)]
         yes: bool,
+    },
+    /// Show what the marketplaces list, or what of it matches some words
+    Search { words: Vec<String> },
+    /// The marketplaces plugins are chosen from
+    Marketplace {
+        #[command(subcommand)]
+        action: MarketplaceAction,
     },
     /// Install the newer release of a plugin, if there is one
     Update {
@@ -866,6 +1092,22 @@ pub enum Command {
         dir: PathBuf,
         versions: Vec<String>,
     },
+}
+
+/// `otake plugin marketplace ...`
+#[derive(clap::Subcommand)]
+pub enum MarketplaceAction {
+    /// Show the marketplaces of this Otake
+    List,
+    /// Add a repository on GitHub that lists plugins, as `owner/name`
+    Add {
+        repository: String,
+        /// A GitHub token, for a repository that is not public and the plugins it lists
+        #[arg(long, env = "OTAKE_MARKETPLACE_TOKEN", hide_env_values = true)]
+        token: Option<String>,
+    },
+    /// Take a marketplace away; what was installed from it stays
+    Remove { id: String },
 }
 
 /// What a plugin asks for, one line each, for a person to agree to.
@@ -905,11 +1147,58 @@ pub async fn command(config: &std::path::Path, command: Command) -> Result<(), S
         .parent()
         .map_or_else(|| PathBuf::from("plugins"), |dir| dir.join("plugins"));
     let store = || {
-        Plugins::new(root.clone())
-            .store()
-            .map_err(|e| e.to_string())
+        let plugins = Plugins::new(root.clone());
+        let instance = crate::instance::Instance::load(config).map_err(|e| e.to_string())?;
+        plugins.set_marketplaces(&instance.file().marketplaces);
+        plugins.store().map_err(|e| e.to_string())
     };
     match command {
+        Command::Search { words } => {
+            let words: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
+            let mut found = 0;
+            for catalog in store()?.catalogs(true).await {
+                if let Some(error) = &catalog.error {
+                    eprintln!("{} could not be read now: {error}", catalog.name);
+                }
+                for listed in &catalog.plugins {
+                    let text = format!(
+                        "{} {} {} {} {}",
+                        listed.id,
+                        listed.name,
+                        listed.description,
+                        listed.author,
+                        listed.categories.join(" ")
+                    )
+                    .to_lowercase();
+                    if !words.iter().all(|word| text.contains(word)) {
+                        continue;
+                    }
+                    found += 1;
+                    let version = listed
+                        .version
+                        .as_ref()
+                        .map(|version| format!(" {version}"))
+                        .unwrap_or_default();
+                    println!(
+                        "{}{version} ({}, in {})",
+                        listed.name, listed.id, catalog.name
+                    );
+                    if !listed.description.is_empty() {
+                        println!("  {}", listed.description);
+                    }
+                }
+            }
+            if found == 0 {
+                println!("No plugin in the marketplaces matches.");
+            } else {
+                println!("Install one with `otake plugin install <id>`.");
+            }
+            Ok(())
+        }
+        Command::Marketplace { action } => {
+            let store = store()?;
+            marketplace_command(config, &store, action).await
+        }
         Command::Test { dir, fixtures } => check::test(&dir, fixtures.as_deref()).await,
         Command::Lowest { dir, versions } => {
             let text = std::fs::read_to_string(dir.join("plugin.toml"))
@@ -954,13 +1243,35 @@ pub async fn command(config: &std::path::Path, command: Command) -> Result<(), S
         }
         Command::Install { repository, yes } => {
             let store = store()?;
-            let offer = store.offer(&repository).await.map_err(|e| e.to_string())?;
+            // An id names what a marketplace lists under it; Otake's own is asked first.
+            let (repository, marketplace) = if repository.contains('/') {
+                (repository, None)
+            } else {
+                let catalogs = store.catalogs(false).await;
+                catalogs
+                    .iter()
+                    .find_map(|catalog| {
+                        let listed = catalog.plugins.iter().find(|p| p.id == repository)?;
+                        Some((listed.repository.clone(), Some(catalog.id.clone())))
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "no marketplace lists a plugin `{repository}`: see `otake plugin search`, or name its repository as `owner/name`"
+                        )
+                    })?
+            };
+            let offer = store
+                .offer(&repository, marketplace.as_deref())
+                .await
+                .map_err(|e| e.to_string())?;
             println!("{} {}", offer.manifest.name, offer.manifest.version);
             if !offer.manifest.description.is_empty() {
                 println!("{}", offer.manifest.description);
             }
-            if !offer.listed {
-                println!("Nobody reviewed this plugin.");
+            match &offer.marketplace {
+                Some(id) if id == OFFICIAL => {}
+                Some(_) => println!("It comes from a marketplace your admin added."),
+                None => println!("No marketplace lists this plugin: nobody reviewed it."),
             }
             println!("It asks for:");
             for line in asks(&offer.approval) {
@@ -970,7 +1281,7 @@ pub async fn command(config: &std::path::Path, command: Command) -> Result<(), S
                 return Err("nothing was installed".to_owned());
             }
             let installed = store
-                .install(&repository, &offer.approval)
+                .install(&repository, &offer.approval, offer.marketplace.as_deref())
                 .await
                 .map_err(|e| e.to_string())?;
             println!(
@@ -1029,6 +1340,91 @@ pub async fn command(config: &std::path::Path, command: Command) -> Result<(), S
     }
 }
 
+/// Runs `otake plugin marketplace ...`. What it changes is written to the configuration; a
+/// running server takes it up when it next starts.
+async fn marketplace_command(
+    config: &std::path::Path,
+    store: &Store,
+    action: MarketplaceAction,
+) -> Result<(), String> {
+    let text = |e: Error| e.to_string();
+    match action {
+        MarketplaceAction::List => {
+            for catalog in store.catalogs(true).await {
+                let kind = match (catalog.official, catalog.private) {
+                    (true, _) => "Otake's own",
+                    (false, true) => "private",
+                    (false, false) => "public",
+                };
+                println!(
+                    "{} ({}, {}, {kind}): {} plugins",
+                    catalog.name,
+                    catalog.id,
+                    catalog.repository,
+                    catalog.plugins.len()
+                );
+                if let Some(error) = catalog.error {
+                    println!("  It could not be read now: {error}");
+                }
+            }
+            Ok(())
+        }
+        MarketplaceAction::Add { repository, token } => {
+            let repository = otake_plugin::clean_repository(&repository).map_err(|_| {
+                "a marketplace is named by its repository on GitHub, as `owner/name`".to_owned()
+            })?;
+            let id = Marketplace::id_of(&repository);
+            let mut instance = crate::instance::Instance::load(config).map_err(text)?;
+            let taken =
+                store.catalogs(false).await.iter().any(|known| {
+                    known.id == id || known.repository.eq_ignore_ascii_case(&repository)
+                });
+            if taken {
+                return Err(format!(
+                    "{repository} is a marketplace of this Otake already"
+                ));
+            }
+            let marketplace = Marketplace {
+                id: id.clone(),
+                repository: repository.clone(),
+                token: token_given(token),
+            };
+            let catalog = store.try_marketplace(&marketplace).await.map_err(text)?;
+            instance
+                .file_mut()
+                .marketplaces
+                .push(crate::instance::MarketplaceEntry {
+                    id,
+                    repository,
+                    token: marketplace.token.unwrap_or_default(),
+                });
+            instance.save().map_err(text)?;
+            println!(
+                "Added {} with {} plugins. A running server shows it after a restart.",
+                catalog.name,
+                catalog.plugins.len()
+            );
+            Ok(())
+        }
+        MarketplaceAction::Remove { id } => {
+            let mut instance = crate::instance::Instance::load(config).map_err(text)?;
+            let before = instance.file().marketplaces.len();
+            instance
+                .file_mut()
+                .marketplaces
+                .retain(|entry| entry.id != id);
+            if instance.file().marketplaces.len() == before {
+                return Err(format!(
+                    "there is no marketplace `{id}` to remove: see `otake plugin marketplace list`"
+                ));
+            }
+            instance.save().map_err(text)?;
+            println!("Removed {id}. What was installed from it stays installed.");
+            Ok(())
+        }
+    }
+}
+
 /// For the tests of what builds on plugins.
 #[cfg(test)]
 pub(crate) mod testing {
@@ -1048,9 +1444,9 @@ pub(crate) mod testing {
         shelf.publish(&base, "0.1.0", &text, sample(), None);
         state.plugins.use_source(Source::at(&base));
         let store = state.plugins.store().expect("the store");
-        let offer = store.offer(REPOSITORY).await.expect("an offer");
+        let offer = store.offer(REPOSITORY, None).await.expect("an offer");
         store
-            .install(REPOSITORY, &offer.approval)
+            .install(REPOSITORY, &offer.approval, None)
             .await
             .expect("installed");
         let session = state.session(workspace).await.expect("the workspace");
@@ -1072,6 +1468,176 @@ mod tests {
     use crate::http::router;
     use crate::instance::Role;
     use crate::uploads::testing::{call, As};
+
+    /// An admin adds a marketplace that is not public, sees its plugins and their pictures,
+    /// installs one of them, and takes the marketplace away again. Its token is kept by the
+    /// server and is in no answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_admin_adds_a_private_marketplace_and_installs_from_it() {
+        use tower::ServiceExt as _;
+
+        let (shelf, base) = github().await;
+        shelf.list(
+            "acme/internal",
+            &json!({"name": "Acme internal", "plugins": [{
+                "id": "sample", "name": "Sample", "repository": REPOSITORY,
+                "description": "Counts things.", "version": "0.1.0", "icon": "sample/icon.png",
+            }]}),
+        );
+        shelf.put(
+            "acme/internal",
+            "sample/icon.png",
+            otake_plugin::testing::PIXEL,
+        );
+        shelf.lock("acme/internal", "secret-token");
+        shelf.lock(REPOSITORY, "secret-token");
+        let manifest = release_manifest("0.1.0").replace(">=0.8.0", ">=0.1.0");
+        shelf.publish(&base, "0.1.0", &manifest, sample(), None);
+
+        let root = tempfile::tempdir().expect("a folder");
+        let (state, _, device) = crate::state::testing::served(root.path()).await;
+        state.plugins.use_source(super::Source::at(&base));
+        let (_, admin) = state
+            .instance()
+            .add_token("admin", Role::Admin, None)
+            .expect("an admin token");
+        let token = admin.clone();
+        let (admin, device) = (As::Token(admin), As::Token(device));
+        let app = router(state.clone());
+        let add = |body: serde_json::Value| {
+            let (app, admin) = (app.clone(), &admin);
+            async move { call(&app, admin, Method::POST, "/api/marketplaces", Some(body)).await }
+        };
+
+        let before = call(&app, &admin, Method::GET, "/api/plugins", None).await;
+        assert_eq!(
+            before.body["marketplaces"].as_array().map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(before.body["marketplaces"][0]["official"], true);
+
+        // Only an admin adds one, and only one that can be read with what was given.
+        let refused = call(
+            &app,
+            &device,
+            Method::POST,
+            "/api/marketplaces",
+            Some(json!({"repository": "acme/internal", "token": "secret-token"})),
+        )
+        .await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        let wrong = add(json!({"repository": "acme/internal", "token": "wrong"})).await;
+        assert_eq!(wrong.status, StatusCode::BAD_REQUEST, "{}", wrong.body);
+        let closed = add(json!({"repository": "acme/internal"})).await;
+        assert_eq!(closed.status, StatusCode::NOT_FOUND, "{}", closed.body);
+        assert!(state.instance().file().marketplaces.is_empty());
+
+        let added = add(json!({
+            "repository": "https://github.com/acme/internal",
+            "token": " secret-token ",
+        }))
+        .await;
+        assert_eq!(added.status, StatusCode::CREATED, "{}", added.body);
+        assert_eq!(added.body["id"], "acme-internal");
+        assert_eq!(added.body["name"], "Acme internal");
+        assert_eq!(added.body["private"], true);
+        assert_eq!(added.body["plugins"][0]["id"], "sample");
+        let again = add(json!({"repository": "acme/internal", "token": "secret-token"})).await;
+        assert_eq!(again.status, StatusCode::CONFLICT);
+        // The server keeps the token; no answer shows it.
+        assert_eq!(
+            state.instance().file().marketplaces[0].token,
+            "secret-token"
+        );
+        let listed = call(&app, &admin, Method::GET, "/api/plugins?fresh=true", None).await;
+        assert_eq!(listed.body["marketplaces"][1]["id"], "acme-internal");
+        for answer in [&added.body, &listed.body] {
+            assert!(!answer.to_string().contains("secret-token"), "{answer}");
+        }
+
+        // A picture the marketplace lists comes through the server, as the picture it is.
+        let picture = |path: &'static str| {
+            let app = app.clone();
+            let request = axum::http::Request::builder()
+                .uri(format!(
+                    "/api/marketplaces/acme-internal/picture?path={path}"
+                ))
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .expect("a request");
+            async move { app.oneshot(request).await.expect("an answer") }
+        };
+        let icon = picture("sample/icon.png").await;
+        assert_eq!(icon.status(), StatusCode::OK);
+        assert_eq!(icon.headers()["content-type"], "image/png");
+        assert_eq!(icon.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(picture("index.json").await.status(), StatusCode::NOT_FOUND);
+
+        // Installed from that marketplace, with its token, and waiting to be asked to update.
+        let offer = call(
+            &app,
+            &admin,
+            Method::GET,
+            &format!("/api/plugins/offer?repository={REPOSITORY}&marketplace=acme-internal"),
+            None,
+        )
+        .await;
+        assert_eq!(offer.status, StatusCode::OK, "{}", offer.body);
+        assert_eq!(offer.body["marketplace"], "acme-internal");
+        let installed = call(
+            &app,
+            &admin,
+            Method::POST,
+            "/api/plugins",
+            Some(json!({
+                "repository": REPOSITORY,
+                "approval": offer.body["approval"],
+                "marketplace": "acme-internal",
+            })),
+        )
+        .await;
+        assert_eq!(installed.status, StatusCode::CREATED, "{}", installed.body);
+        assert_eq!(installed.body["record"]["marketplace"], "acme-internal");
+        assert_eq!(installed.body["record"]["automatic"], false);
+
+        // A token that does not work is not taken in place of the one that does.
+        let swapped = call(
+            &app,
+            &admin,
+            Method::PUT,
+            "/api/marketplaces/acme-internal",
+            Some(json!({"token": "wrong"})),
+        )
+        .await;
+        assert_eq!(swapped.status, StatusCode::BAD_REQUEST, "{}", swapped.body);
+        assert_eq!(
+            state.instance().file().marketplaces[0].token,
+            "secret-token"
+        );
+
+        // Otake's own stays; the added one goes, and what came from it stays installed.
+        let own = call(
+            &app,
+            &admin,
+            Method::DELETE,
+            "/api/marketplaces/official",
+            None,
+        )
+        .await;
+        assert_eq!(own.status, StatusCode::BAD_REQUEST);
+        let gone = call(
+            &app,
+            &admin,
+            Method::DELETE,
+            "/api/marketplaces/acme-internal",
+            None,
+        )
+        .await;
+        assert_eq!(gone.status, StatusCode::NO_CONTENT);
+        let after = call(&app, &admin, Method::GET, "/api/plugins", None).await;
+        assert_eq!(after.body["marketplaces"].as_array().map(Vec::len), Some(1));
+        assert_eq!(after.body["installed"][0]["manifest"]["id"], "sample");
+    }
 
     /// An admin installs a plugin after seeing what it asks for; a workspace switches it on
     /// and hands it a folder; its settings keep their secrets; removing it removes all of it.
