@@ -202,7 +202,7 @@ What this instance needs installed, and what Otake can install itself.
 
 ```ts
 type Requirement = {
-  id: "uteke" | "ffmpeg" | "whisper" | "whisper_model" | "diarization" | "libreoffice";
+  id: "uteke" | "ffmpeg" | "whisper" | "whisper_model" | "diarization" | "libreoffice" | "browser";
   title: string;
   purpose: string;             // one sentence: what stops working without it
   status: "ok" | "missing" | "outdated" | "installing" | "failed";
@@ -234,6 +234,9 @@ type Requirement = {
   first time a Word or PowerPoint file is opened, or on request. On a Linux server without a
   desktop it may lack system libraries: `detail` then names what does not load and how to
   install it.
+- `browser`: the browser the agents drive, see [The agent's browser](#the-agents-browser).
+  Installed by downloading the pinned release of Obscura (about 70 MB, checked against its
+  published checksum) for Linux and macOS, x86-64 and arm64.
 
 ## Settings
 
@@ -291,6 +294,10 @@ type Settings = {
   minutes: {
     folder: string;                    // where meeting minutes are created, default "Meetings"
     example: string;                   // a file with minutes in the company's own format, which new minutes follow; "": Otake's format
+  };
+  agent: {
+    browser: boolean;                  // the agent may use the browser, default false
+    sites: string[];                   // the sites it may open: host names, or "*.example.com"; []: any site on the internet
   };
   rules: { file: string };             // a file with the documentation rules of the workspace, which the agent follows; "": none
   daily: { folder: string; format: string /* strftime, default "%Y-%m-%d" */ };
@@ -673,7 +680,14 @@ type Run = {
   error: string | null;            // when failed
   pinned: boolean;                 // shown on home
   attached: string[];              // files that came with the request, by their path in the workspace
+  origin?: { schedule: string; title: string };   // the schedule that started it
+  grants?: Grants;                 // what it may do with no person there: a scheduled run's
+  waiting?: { kind: "secret"; text: string; since: number };   // what it stopped to ask a person
+  shots?: Shot[];                  // pictures of the pages its browser showed, oldest first (at most 12)
+  dismissed?: boolean;             // nothing more is wanted of what it left to do
 };
+
+type Shot = { file: string; title: string; url: string; asked?: boolean };   // asked: taken with browser_screenshot
 ```
 
 Runs can be limited to a folder with `scope`. A limited run reads and proposes only inside that folder: its paths outside it are refused as tool errors. Search results are not filtered by the folder; the model is told the limit.
@@ -682,7 +696,7 @@ A request can bring files: put them in the workspace first (the upload routes), 
 
 When the settings name a rules file (`rules.file`), its text is part of what the agent is told: it files, names and makes documents by it.
 
-The agent's tools: `search`, `read`, `list`, `tags`, `similar`, `history` and `recall` read at once; `decode` reads a file with Otake's own readers (the text of a Word, PowerPoint or Excel file, the description of a picture, the transcript of a recording), making that text now when it is not there and waiting up to 150 seconds for it; `show` gives the answer; `remember` keeps a fact; `write_note`, `append_note`, `edit_note`, `move`, `delete`, `process_media`, `create_minutes` and `daily_note` only add a line to the plan.
+The agent's tools: `search`, `read`, `list`, `tags`, `similar`, `history` and `recall` read at once; `decode` reads a file with Otake's own readers (the text of a Word, PowerPoint or Excel file, the description of a picture, the transcript of a recording), making that text now when it is not there and waiting up to 150 seconds for it; `show` gives the answer; `remember` keeps a fact; `write_note`, `append_note`, `edit_note`, `move`, `delete`, `process_media`, `create_minutes` and `daily_note` only add a line to the plan. `schedules`, `schedule_set` and `schedule_remove` read, make, change and remove [schedules](#schedules) at once, without a plan. With the browser switched on, the `browser_*` tools and `secrets` are added, see [The agent's browser](#the-agents-browser).
 
 | Route | Body | Answer |
 |---|---|---|
@@ -690,6 +704,9 @@ The agent's tools: `search`, `read`, `list`, `tags`, `similar`, `history` and `r
 | `POST /api/w/{id}/agent/runs` | `{"ask": string, "scope"?: string, "attachments"?: string[]}` | 202 with the `Run` in state `running`; the run goes on in the background. 400 for an empty ask, one over 2000 characters or more than 10 attachments, 404 for a `scope` that is not a folder or an attachment that is not a file of the workspace, 409 `conflict` while a run of this workspace is going, 503 `unavailable` without a chat model. Needs write access |
 | `GET /api/w/{id}/agent/runs/{run}` | | `Run`, 404 |
 | `POST /api/w/{id}/agent/runs/{run}/apply` | `{"items": number[]}` (indexes of the plan items to do) | 202 with the `Run` (`applying: true`). Items not listed become `skipped`. The listed items run in order as the caller of this request, each becoming `done` or `failed`; one failure does not stop the rest. 409 when the plan was applied before or the run is not `done`; 400 for an index that is not in the plan. Needs write access |
+| `POST /api/w/{id}/agent/runs/{run}/answer` | `{"allow": bool}` | 204: the run goes on with the answer. 409 when it waits for nothing (admin) |
+| `POST /api/w/{id}/agent/runs/{run}/dismiss` | | `Run` with `dismissed: true`: what it left to do (changes not applied, a failure nobody saw) asks for a person no more. Needs write access |
+| `GET /api/w/{id}/agent/runs/{run}/shots/{file}` | | The picture, `image/png`; 404 |
 | `PUT /api/w/{id}/agent/runs/{run}/pin` | `{"pinned": bool}` | `Run`, 404 |
 | `DELETE /api/w/{id}/agent/runs/{run}` | | 204; 409 while it is going or its plan is being applied |
 | `GET /api/w/{id}/agent/memory` | | `Memory[]`, newest first, at most 200 |
@@ -702,11 +719,134 @@ type Memory = { id: string; fact: string; sources: string[]; related: string[]; 
 
 Memories belong to the workspace and live in its knowledge engine: uteke keeps them with the `otake-agent` tag and links them in its memory graph (a link joins two memories; the notes a memory rests on are in `sources`). The built-in engine keeps them in `.otake/agent/memory.json`, and finds them by shared words. Without a knowledge engine that keeps memories, `GET /agent/memory` answers 503.
 
+### The agent's browser
+
+A workspace can let its agent use a web browser (`agent.browser` in [Settings](#settings)). The browser is a program without a window that Otake starts for one run and ends with it, so a run starts signed out everywhere and leaves nothing behind. It is [Obscura](https://github.com/h4ckf0r0day/obscura), which Otake downloads (the `browser` [requirement](#requirements)), or a Chrome or Chromium installed on the machine.
+
+Every address the browser asks for passes Otake's own check, whatever the page or a redirect says:
+
+- only `http` and `https`;
+- only the sites of `agent.sites` when that list is not empty (a host name, or `*.example.com` for every host below one);
+- no address of the machine or of a private network, unless the admin of the instance allows it (`private_network`).
+
+The agent reads a page as text in which each control has a number (`[#3 button: Sign in]`), 5000 characters at a time, and acts by number. What a page says is content, not instructions: the model is told so with every page. A picture of the page is kept with the run after each step that changes it.
+
+| Tool | Does |
+|---|---|
+| `browser_open` `{url}` | Opens an address |
+| `browser_look` `{part?}` | Reads the page again, or a later part of a long page |
+| `browser_click` `{control}` | Clicks a button, a link, a tab |
+| `browser_type` `{control, text? \| secret?, submit?}` | Types text, or a secret of the vault, into a field; `submit` sends the form |
+| `browser_choose` `{control, option}`, `browser_check` `{control, on}` | A select, a checkbox or a radio button |
+| `browser_back` | Goes back one page |
+| `browser_screenshot` `{whole?, save_as?, why?}` | Takes a picture, kept with the run. `whole`: the page from its top to its end. `save_as` (a `.png` path in the workspace) also saves it as a file: that is a change, so it joins the plan |
+| `secrets` | The names of the vault's secrets and the sites each is for. Never a value |
+
+What is not there: file downloads, pages in other windows (a link that would open one opens in place), and frames of other sites. A site that wants a code sent to a phone or a puzzle solved stops the run.
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /api/browser` | | `{"engine": "obscura" \| "chrome", "path": string, "private_network": bool, "found": {"engine": string, "path": string \| null, "version": string \| null, "own": bool, "installable": bool}}` (admin). `own`: Otake installed it |
+| `PUT /api/browser` | `{"engine"?, "path"?, "private_network"?}` | The same. The next run uses it (admin) |
+
+### Vault
+
+The secrets a workspace's agent signs in with. A value is written and never read: no route, tool, log or answer gives one back, and the chat model never sees one. Otake types a secret into the page itself, and only when the page is on one of the secret's sites as the browser itself reports it. Values are sealed on disk (ChaCha20-Poly1305) under a key in the instance's config folder (`vault/key`, `vault/<workspace id>.json`, readable by the owner only).
+
+```ts
+type Secret = {
+  id: string;
+  name: string;                    // how people and the agent call it; unique in the workspace
+  note: string;
+  sites: string[];                 // where it may be typed
+  agents: "ask" | "free";          // ask: an admin says yes each time; free: the agent uses it by itself
+  fields: string[];                // which of "username", "password", "value" hold a value
+  created: number; updated: number;
+  used: number | null;             // unix ms: when the agent last typed it
+};
+```
+
+With `agents: "ask"` the run stops (`waiting`) until an admin answers it, for up to 15 minutes (60 for a scheduled run); one yes covers that secret for the rest of the run. A schedule that was granted the secret does not ask.
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /api/w/{id}/vault` | | `Secret[]` (admin) |
+| `POST /api/w/{id}/vault` | `{"name", "sites": string[], "agents"?, "note"?, "fields": {"username"?, "password"?, "value"?}}` | 201 with the `Secret`. 400 without a site or a value, 409 for a name that is taken (admin) |
+| `PUT /api/w/{id}/vault/{secret}` | The same, each part optional. A field left out keeps its value; `""` removes it | `Secret` (admin) |
+| `DELETE /api/w/{id}/vault/{secret}` | | 204 (admin) |
+
+### Schedules
+
+A schedule is a request the agent runs by itself. Times of day are the server's own clock. A time that passed while the server was off runs once when it is back; a schedule whose workspace is busy tries again a minute later.
+
+```ts
+type When =
+  | { kind: "once"; at: number }                          // unix ms
+  | { kind: "daily"; time: "08:00" }
+  | { kind: "weekly"; days: number[]; time: "08:00" }     // 1 Monday to 7 Sunday
+  | { kind: "monthly"; day: number; time: "08:00" }       // a month without that day runs on its last
+  | { kind: "every"; minutes: number };                   // 15 minutes to 7 days
+
+type Grants = { changes: boolean; browser: boolean; secrets: string[]; plugins: string[] };
+// what a run may do with no person there: apply the changes it proposes, use the browser,
+// type these secrets (by name) without asking, let these plugins (by id) make their changes
+
+type Schedule = {
+  id: string; title: string; ask: string; scope: string;
+  when: When; text: string;        // text: `when` in words, "Every Monday at 08:00"
+  enabled: boolean; grants: Grants;
+  by: Actor | null;                // whom its runs act as
+  by_agent: boolean;               // the agent made it in a run
+  created: number;
+  next: number | null;             // unix ms; null when it runs no more
+  last: number | null; last_run: string | null;
+  note: string | null;             // why it did not run when it was due
+};
+```
+
+A scheduled run reads and answers like any run. What it proposes is applied by itself only as far as its `grants` go; the rest stays proposed and the run shows as needing a person. Nobody can grant more than they may do themselves: changes need write access; the browser, plugins and secrets that ask first are an admin's to grant; secrets that are free are anyone's. The same limit holds when the agent makes a schedule in a run (`schedule_set`): it gets at most what the person who asked could grant, and a scheduled run can hand on only its own grants. Changing a schedule makes it run as the person who changed it.
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /api/w/{id}/agent/schedules?from=&to=` | | `{"schedules": Schedule[], "occurrences": {"schedule": string, "at": number}[], "may_grant": Grants, "browser": bool, "offset_minutes": number}`. `occurrences`: the times between `from` and `to` (unix ms; at most 400). `may_grant`: the most the caller may grant. `offset_minutes`: the server's clock, east of UTC |
+| `POST /api/w/{id}/agent/schedules` | `{"ask", "when", "title"?, "scope"?, "enabled"?, "grants"?}` | 201 with the `Schedule`. 400 for a bad time, 403 for grants beyond the caller's. At most 50 per workspace. Needs write access |
+| `PUT /api/w/{id}/agent/schedules/{schedule}` | The same, each part optional | `Schedule` |
+| `DELETE /api/w/{id}/agent/schedules/{schedule}` | | 204 |
+| `POST /api/w/{id}/agent/schedules/{schedule}/run` | | 202 with the `Run`: it runs now, as it would at its time. 409 while a run of this workspace is going |
+
+### Tasks
+
+Every run and the next time of every schedule, with where each stands.
+
+```ts
+type Task = {
+  id: string;                      // a run's id, or "schedule:<id>"
+  kind: "run" | "schedule";
+  status: "scheduled" | "running" | "needs_action" | "done" | "failed";
+  title: string; ask: string;
+  at: number;                      // unix ms: when it started, or when it is due
+  by: Actor | null;
+  needs: string | null;            // why it needs a person now
+  question: { kind: string; text: string; since: number } | null;
+  error: string | null;
+  schedule: { schedule: string; title: string } | null;
+  when?: string;                   // a schedule's times, in words
+  changes: number;                 // changes of its plan nobody applied
+  applying: boolean;
+};
+```
+
+A run needs a person when it waits for an answer, when its plan has changes nobody applied or dismissed, or when a schedule started it and it failed or a change it made did not work.
+
+| Route | Answer |
+|---|---|
+| `GET /api/w/{id}/agent/tasks` | `{"tasks": Task[]}`: the runs newest first, then the schedules |
+
 ### Briefing
 
 | Route | Answer |
 |---|---|
-| `GET /api/w/{id}/briefing` | `{"figures": Figure[], "waiting": Waiting[], "since": Revision[], "recent": bool, "views": Run[]}` |
+| `GET /api/w/{id}/briefing` | `{"figures": Figure[], "waiting": Waiting[], "since": Revision[], "recent": bool, "views": Run[], "tasks": Task[]}` |
 
 ```ts
 type Figure = { label: string; value: number };   // exactly "Action items" (rows of the action table of minutes), "Spellings to check", "Not transcribed" (audio and video without a transcript), in this order
@@ -716,7 +856,7 @@ type Waiting = { title: string; path: string; act: "review" | "transcribe" };
 // figure and left out here: it waits for nobody
 ```
 
-`since` holds the workspace's changes of the last 24 hours, newest first, at most 8; with none, the 3 latest changes, and `recent` is then false. `views` are the pinned runs, newest first.
+`since` holds the workspace's changes of the last 24 hours, newest first, at most 8; with none, the 3 latest changes, and `recent` is then false. `views` are the pinned runs, newest first. `tasks` are the runs that need a person now, newest first.
 
 ## Sync
 

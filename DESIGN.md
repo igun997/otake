@@ -206,6 +206,18 @@ Rooms+ — decided from `web/proto/revamp` (branch `proto-revamp`), mixed from C
   bars, a table, sources. A view can be pinned to home.
 - The agent changes a workspace only through a plan: every change is a line a person can
   untick, nothing happens before Apply, and what is removed goes to the trash.
+- A run that **waits for a person** says so on the warning tint, with the two answers under the
+  question (Allow, Do not allow), in the thread and on its task.
+- **Tasks** is a board of five columns in this order: Needs action, Running, Scheduled, Done,
+  Failed. A column is a sunken panel, a task a raised card. The same tasks are one list with
+  the status as a chip; a phone opens on the list. Status is never colour alone: the column or
+  the chip names it.
+- **Schedules** is a month from Monday, each day with at most two entries and "n more"; a
+  phone shows a dot per entry. Today is the accent disc, the picked day the accent tint, and
+  the picked day's entries are listed beside the month (under it when narrow). Times are 24
+  hours, as the schedules themselves say them.
+- A **secret** is a write-only field: once saved it shows "Saved. Leave empty to keep it." and
+  never its value.
 
 ## Plugins
 
