@@ -8,33 +8,38 @@
   <dt>Runs</dt>
   <dd>
     {#if approval.runtime === 'native'}
-      As a program of its own, outside the sandbox, with your rights
+      As a program of its own on the computer Otake runs on, with the same rights as Otake
     {:else}
-      In the sandbox
+      In a sandbox: it reaches only what is listed here
     {/if}
   </dd>
 
-  <dt>Reaches</dt>
+  <dt>Internet</dt>
   <dd>
     {#if approval.network.length > 0}
+      Only these addresses
       <ul class="hosts">
         {#each approval.network as host (host)}
           <li><code>{host}</code></li>
         {/each}
       </ul>
     {:else}
-      No hosts
+      None
     {/if}
   </dd>
 
-  {#if approval.files}
-    <dt>Files</dt>
-    <dd>The folders a workspace hands to it</dd>
-  {/if}
+  <dt>Files</dt>
+  <dd>
+    {#if approval.files}
+      Only the folders a workspace hands to it
+    {:else}
+      None
+    {/if}
+  </dd>
 
   {#if approval.scopes.length > 0}
     <dt>Sign-in</dt>
-    <dd>An account of yours, with access to: {approval.scopes.join(', ')}</dd>
+    <dd>An account you sign in with, with access to: {approval.scopes.join(', ')}</dd>
   {/if}
 </dl>
 
@@ -42,8 +47,8 @@
   .hosts {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
-    margin: 0;
+    gap: 2px 8px;
+    margin: 2px 0 0;
     padding: 0;
     list-style: none;
   }

@@ -59,7 +59,7 @@
 
     {#if !auth.ready}
       <p class="notice notice-warn" role="note">
-        Fill in the OAuth client ID and secret in the settings of {plugin.name} under Installed plugins, then sign in.
+        Fill in the OAuth client ID and secret in the settings of {plugin.name} under Plugin marketplace, then sign in.
         Register this redirect address with the provider:
       </p>
       <CopyBlock label="Redirect address" text={auth.redirect_uri} />

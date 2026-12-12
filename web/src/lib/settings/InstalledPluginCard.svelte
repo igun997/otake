@@ -5,9 +5,21 @@
   import { toasts } from '../stores/toasts.svelte';
   import { errorMessage, formatTime } from '../util';
   import PluginApprovalList from './PluginApprovalList.svelte';
+  import PluginIcon from './PluginIcon.svelte';
 
-  // `onchange` takes the plugin as the server now has it; null when it was removed.
-  let { plugin, onchange }: { plugin: InstalledPlugin; onchange: (next: InstalledPlugin | null) => void } = $props();
+  // `onchange` takes the plugin as the server now has it; null when it was removed. `icon` is the one
+  // its listing has; `source` names the marketplace it came from when that is not Otake's own.
+  let {
+    plugin,
+    icon = null,
+    source = '',
+    onchange,
+  }: {
+    plugin: InstalledPlugin;
+    icon?: { marketplace: string; path: string | null } | null;
+    source?: string;
+    onchange: (next: InstalledPlugin | null) => void;
+  } = $props();
 
   const id = $derived(plugin.manifest.id);
   const record = $derived(plugin.record);
@@ -130,12 +142,15 @@
 
 <article class="plugin" aria-labelledby="plugin-{id}">
   <header class="head">
+    <PluginIcon marketplace={icon?.marketplace ?? null} path={icon?.path ?? null} size={40} />
     <div class="names">
       <h4 id="plugin-{id}" class="title">{plugin.manifest.name} <span class="muted">{record.current}</span></h4>
       <p class="field-hint">{plugin.manifest.description}</p>
     </div>
     {#if record.listed}
       <span class="chip chip-ok">Reviewed</span>
+    {:else if source}
+      <span class="chip">From {source}</span>
     {:else}
       <span class="chip chip-warn">Not reviewed</span>
     {/if}
@@ -289,13 +304,13 @@
   .head {
     display: flex;
     align-items: flex-start;
-    justify-content: space-between;
     gap: 12px;
     min-width: 0;
   }
 
   .names {
     display: flex;
+    flex: 1 1 auto;
     flex-direction: column;
     gap: 2px;
     min-width: 0;

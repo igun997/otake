@@ -62,7 +62,7 @@
         { id: 'sec-requirements', label: 'Requirements' },
         { id: 'sec-tokens', label: 'Access tokens' },
         { id: 'sec-mcp', label: 'AI agents (MCP)' },
-        { id: 'sec-plugin-install', label: 'Installed plugins', admin: true },
+        { id: 'sec-plugin-install', label: 'Plugin marketplace', admin: true },
         { id: 'sec-servers', label: 'Servers' },
         { id: 'sec-appearance', label: 'Appearance' },
         { id: 'sec-about', label: 'About' },

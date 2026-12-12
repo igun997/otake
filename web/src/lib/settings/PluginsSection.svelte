@@ -56,7 +56,7 @@
 
   {#if loaded && pluginsStore.items.length === 0}
     <p class="muted">
-      No plugins are installed on this Otake.{session.admin ? ' Install one under Installed plugins.' : ''}
+      No plugins are installed on this Otake.{session.admin ? ' Install one under Plugin marketplace.' : ''}
     </p>
   {/if}
 

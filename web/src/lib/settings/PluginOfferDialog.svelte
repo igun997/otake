@@ -1,17 +1,20 @@
 <script lang="ts">
-  import type { PluginOffer } from '../api';
+  import type { Marketplace, PluginOffer } from '../api';
   import Modal from '../ui/Modal.svelte';
   import PluginApprovalList from './PluginApprovalList.svelte';
 
   // The offer a plugin is installed from: what it asks is shown, and Install sends back exactly that approval.
+  // `market` is the marketplace that lists it, when one does.
   let {
     offer,
+    market,
     busy,
     error,
     oninstall,
     onclose,
   }: {
     offer: PluginOffer | null;
+    market: Marketplace | null;
     busy: boolean;
     error: string;
     oninstall: (offer: PluginOffer) => void;
@@ -25,14 +28,20 @@
       <p>Version {offer.manifest.version} of {offer.manifest.name}, from <code>{offer.manifest.repository}</code>.</p>
       <p class="field-hint">{offer.manifest.description}</p>
 
-      {#if !offer.listed}
+      {#if offer.listed}
+        <p class="notice notice-ok" role="note">This plugin was reviewed for Otake's marketplace.</p>
+      {:else if market}
+        <p class="notice" role="note">
+          This plugin comes from {market.name}, a marketplace added to this Otake. It was not reviewed by Otake.
+        </p>
+      {:else}
         <p class="notice notice-warn" role="note">Nobody reviewed this plugin. Install it only if you trust who made it.</p>
       {/if}
       {#if offer.notes}
         <p class="field-hint">{offer.notes}</p>
       {/if}
 
-      <h4 class="sub-title">It asks for</h4>
+      <h4 class="sub-title">What it is allowed to do</h4>
       <PluginApprovalList approval={offer.approval} />
 
       {#if error}

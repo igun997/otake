@@ -836,6 +836,8 @@ export type InstalledPlugin = {
     previous: string | null;
     approved: PluginApproval;
     listed: boolean;
+    /** The marketplace it was installed from, or null when it was named by its repository. */
+    marketplace?: string | null;
     automatic: boolean;
     installed: number;
     updated: number;
@@ -857,9 +859,45 @@ export type InstalledPlugin = {
     value: string | null;
   }[];
 };
-export type PluginOffer = { manifest: PluginManifest; approval: PluginApproval; listed: boolean; notes: string | null };
-export type ListedPlugin = { id: string; name: string; repository: string; description: string };
-export type PluginList = { otake: string; installed: InstalledPlugin[]; listed: ListedPlugin[] };
+export type PluginOffer = {
+  manifest: PluginManifest;
+  approval: PluginApproval;
+  listed: boolean;
+  /** The marketplace that lists it, or null. */
+  marketplace: string | null;
+  notes: string | null;
+};
+/** A plugin as a marketplace lists it. */
+export type ListedPlugin = {
+  id: string;
+  name: string;
+  repository: string;
+  /** One line. */
+  description: string;
+  /** A few paragraphs of plain text. */
+  about: string;
+  author: string;
+  categories: string[];
+  version: string | null;
+  /** Paths in the marketplace's repository: shown through `marketplaces.picture`. */
+  icon: string | null;
+  screenshots: string[];
+  homepage: string | null;
+};
+/** A repository that lists plugins. `official` is the one Otake keeps. */
+export type Marketplace = {
+  id: string;
+  name: string;
+  description: string;
+  repository: string;
+  official: boolean;
+  /** Read with a token. The token itself is never answered. */
+  private: boolean;
+  /** Why its list could not be read now; what it lists is then what was read before. */
+  error: string | null;
+  plugins: ListedPlugin[];
+};
+export type PluginList = { otake: string; installed: InstalledPlugin[]; marketplaces: Marketplace[] };
 
 /**
  * A folder of a plugin's store (a folder of the server or service the plugin talks to).
@@ -922,10 +960,13 @@ const pluginPath = (id: string): string => encodeURIComponent(id);
 
 /** Plugins installed on this Otake. Admins only. */
 export const plugins = {
-  list: () => request<PluginList>('/api/plugins'),
-  offer: (repository: string) => request<PluginOffer>(`/api/plugins/offer${qs({ repository })}`),
-  install: (repository: string, approval: PluginApproval) =>
-    request<InstalledPlugin>('/api/plugins', { json: { repository, approval } }),
+  /** `fresh` reads the marketplaces again now, instead of what was read within the hour. */
+  list: (fresh = false) => request<PluginList>(`/api/plugins${qs({ fresh: fresh || undefined })}`),
+  /** `marketplace` is the one the plugin was chosen from, when it was chosen from one. */
+  offer: (repository: string, marketplace?: string | null) =>
+    request<PluginOffer>(`/api/plugins/offer${qs({ repository, marketplace })}`),
+  install: (repository: string, approval: PluginApproval, marketplace?: string | null) =>
+    request<InstalledPlugin>('/api/plugins', { json: { repository, approval, marketplace: marketplace ?? null } }),
   /** A setting given as null or "" is cleared; one that is not named stays as it is. */
   save: (id: string, body: { automatic?: boolean; settings?: Record<string, string | null> }) =>
     request<InstalledPlugin>(`/api/plugins/${pluginPath(id)}`, { method: 'PUT', json: body }),
@@ -937,6 +978,15 @@ export const plugins = {
     }),
   back: (id: string) => request<InstalledPlugin>(`/api/plugins/${pluginPath(id)}/back`, { method: 'POST' }),
   remove: (id: string) => request<void>(`/api/plugins/${pluginPath(id)}`, { method: 'DELETE' }),
+};
+
+export const marketplaces = {
+  /** Adds a repository that lists plugins. The token is for one that is not public; it is kept by the server. */
+  add: (repository: string, token?: string) =>
+    request<Marketplace>('/api/marketplaces', { json: { repository, token: token || null } }),
+  remove: (id: string) => request<void>(`/api/marketplaces/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  /** The address of an icon or a screenshot a marketplace lists, served by this server. */
+  picture: (id: string, path: string) => `/api/marketplaces/${encodeURIComponent(id)}/picture${qs({ path })}`,
 };
 
 /** The plugins of the workspace on screen. Listing them is open to everyone; changing them is an admin's. */
