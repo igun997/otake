@@ -278,6 +278,7 @@ path-style addresses; Test connection writes, reads and deletes one small object
 otake whisper install --model large-v3-turbo   # build whisper.cpp, fetch the model and Silero VAD
 otake speakers install                         # sherpa-onnx and its models (about 460 MB to fetch)
 otake office install                           # LibreOffice, to show Word and PowerPoint files as their pages
+otake browser install                          # Obscura, the browser the agent drives (about 70 MB to fetch)
 ```
 
 Speech to text is local (whisper.cpp), a remote OpenAI-compatible `/audio/transcriptions`

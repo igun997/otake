@@ -103,6 +103,11 @@ enum Command {
         #[command(subcommand)]
         action: ToolAction,
     },
+    /// Manage Obscura, the browser the agent drives
+    Browser {
+        #[command(subcommand)]
+        action: ToolAction,
+    },
     /// Install, update and test plugins
     Plugin {
         #[command(subcommand)]
@@ -312,6 +317,23 @@ async fn tool_command(command: Command) -> Result<(), String> {
                     println!("LibreOffice at {path} does not start: {reason}");
                 }
                 _ => println!("LibreOffice: not installed"),
+            }
+        }
+        Command::Browser { action } => {
+            let obscura = crate::browser::engine::BrowserSection::default();
+            let found = crate::browser::engine::probe(&obscura).await;
+            if matches!(action, ToolAction::Install) && found.path.is_none() {
+                step("Downloading Obscura");
+                crate::browser::engine::install().await.map_err(text)?;
+            }
+            let found = crate::browser::engine::probe(&obscura).await;
+            match (&found.path, &found.version) {
+                (Some(path), Some(version)) => println!("Obscura {version} at {path}"),
+                (Some(path), None) => println!("Obscura at {path} does not start"),
+                (None, _) if found.installable => println!("Obscura: not installed"),
+                (None, _) => println!(
+                    "Obscura: not installed, and it has no download for this machine. Use Chrome: Settings, Browser"
+                ),
             }
         }
         _ => {}

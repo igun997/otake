@@ -289,7 +289,7 @@ pub async fn list(state: &AppState) -> Vec<Value> {
             },
             installable: browser.installable && browser.path.is_none(),
             hint: format!(
-                "Otake downloads Obscura {} into its data folder. To use an installed Chrome or Chromium instead, set `engine = \"chrome\"` under `[browser]` in instance.toml",
+                "`otake browser install` downloads Obscura {} into Otake's data folder. To use an installed Chrome or Chromium instead, choose it under Settings, Browser",
                 crate::browser::engine::PINNED_VERSION
             ),
             models: None,
