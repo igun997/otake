@@ -129,6 +129,25 @@
       </div>
     {/each}
 
+    {#if data?.tasks && data.tasks.length > 0}
+      <section aria-labelledby="home-tasks">
+        <h2 id="home-tasks">The agent needs you</h2>
+        <ul class="card waiting">
+          {#each data.tasks as task (task.id)}
+            <li>
+              <span class="waiting-text">
+                <span class="waiting-title">{task.title || task.ask}</span>
+                <span class="waiting-file">
+                  {task.schedule ? `${task.schedule.title} · ` : ''}{task.question?.text ?? task.error ?? task.needs ?? ''}
+                </span>
+              </span>
+              <button type="button" class="link" onclick={() => ui.go('tasks')}>Open</button>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
+
     {#if data && data.waiting.length > 0}
       <section aria-labelledby="home-waiting">
         <h2 id="home-waiting">Waiting for you</h2>

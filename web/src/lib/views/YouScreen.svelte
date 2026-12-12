@@ -5,6 +5,7 @@
   import PluginStatusLine from '../plugins/PluginStatusLine.svelte';
   import { pluginsStore } from '../stores/plugins.svelte';
   import { session } from '../stores/session.svelte';
+  import { tasks } from '../stores/tasks.svelte';
   import { theme, type ThemeChoice } from '../stores/theme.svelte';
   import { ui } from '../stores/ui.svelte';
   import { workspace } from '../stores/workspace.svelte';
@@ -36,6 +37,21 @@
             <span class="label">Workspace</span>
             <span class="value">{workspace.name}</span>
           </span>
+          <ChevronRight size={18} aria-hidden="true" />
+        </button>
+      </li>
+      <li>
+        <button type="button" class="row" onclick={() => ui.go('tasks')}>
+          <span class="row-text">
+            <span class="value">Tasks</span>
+            {#if tasks.needing > 0}<span class="label">{tasks.needing} need your action</span>{/if}
+          </span>
+          <ChevronRight size={18} aria-hidden="true" />
+        </button>
+      </li>
+      <li>
+        <button type="button" class="row" onclick={() => ui.go('schedules')}>
+          <span class="row-text"><span class="value">Schedules</span></span>
           <ChevronRight size={18} aria-hidden="true" />
         </button>
       </li>

@@ -44,7 +44,7 @@ export type AppInfo = {
 export type FsDir = { name: string; path: string; is_workspace: boolean };
 export type FsListing = { path: string; parent: string | null; dirs: FsDir[] };
 
-export type RequirementId = 'uteke' | 'ffmpeg' | 'whisper' | 'whisper_model' | 'diarization' | 'libreoffice';
+export type RequirementId = 'uteke' | 'ffmpeg' | 'whisper' | 'whisper_model' | 'diarization' | 'libreoffice' | 'browser';
 export type RequirementStatus = 'ok' | 'missing' | 'outdated' | 'installing' | 'failed';
 export type WhisperModel = { name: string; size_mb: number; note: string; installed: boolean; selected: boolean };
 export type Requirement = {
@@ -108,6 +108,8 @@ export type Settings = {
     overridden: EndpointField[];
   };
   minutes: { folder: string; example: string };
+  /** What the agent may reach beyond the workspace: the browser, and the sites it may open. */
+  agent: { browser: boolean; sites: string[] };
   rules: { file: string };
   daily: { folder: string; format: string };
   attachments: { folder: string };
@@ -498,6 +500,26 @@ export const api = {
   agentPin: (run: string, pinned: boolean) =>
     request<Run>(wsUrl(`/agent/runs/${run}/pin`), { method: 'PUT', json: { pinned } }),
   agentRemove: (run: string) => request<void>(wsUrl(`/agent/runs/${run}`), { method: 'DELETE' }),
+  /** The yes or no a run waits for. An admin's to give. */
+  agentAnswer: (run: string, allow: boolean) => request<void>(wsUrl(`/agent/runs/${run}/answer`), { json: { allow } }),
+  /** Nothing more is wanted of what the run left to do. */
+  agentDismiss: (run: string) => request<Run>(wsUrl(`/agent/runs/${run}/dismiss`), { method: 'POST' }),
+  /** The address of a picture a run's browser took. */
+  agentShot: (run: string, file: string) => wsUrl(`/agent/runs/${run}/shots/${encodeURIComponent(file)}`),
+  tasks: () => request<{ tasks: Task[] }>(wsUrl('/agent/tasks')),
+  schedules: (from?: number, to?: number) => request<SchedulePage>(wsUrl(`/agent/schedules${qs({ from, to })}`)),
+  scheduleCreate: (draft: ScheduleDraft) => request<Schedule>(wsUrl('/agent/schedules'), { json: draft }),
+  scheduleUpdate: (id: string, draft: ScheduleDraft) =>
+    request<Schedule>(wsUrl(`/agent/schedules/${id}`), { method: 'PUT', json: draft }),
+  scheduleRemove: (id: string) => request<void>(wsUrl(`/agent/schedules/${id}`), { method: 'DELETE' }),
+  scheduleRun: (id: string) => request<Run>(wsUrl(`/agent/schedules/${id}/run`), { method: 'POST' }),
+  vault: () => request<Secret[]>(wsUrl('/vault')),
+  secretCreate: (draft: SecretDraft) => request<Secret>(wsUrl('/vault'), { json: draft }),
+  secretUpdate: (id: string, draft: SecretDraft) => request<Secret>(wsUrl(`/vault/${id}`), { method: 'PUT', json: draft }),
+  secretRemove: (id: string) => request<void>(wsUrl(`/vault/${id}`), { method: 'DELETE' }),
+  browser: () => request<BrowserInfo>('/api/browser'),
+  browserSave: (change: { engine?: string; path?: string; private_network?: boolean }) =>
+    request<BrowserInfo>('/api/browser', { method: 'PUT', json: change }),
   memories: () => request<Memory[]>(wsUrl('/agent/memory')),
   forgetMemory: (id: string) => request<void>(wsUrl(`/agent/memory/${id}`), { method: 'DELETE' }),
 
@@ -576,6 +598,122 @@ export type Run = {
   pinned: boolean;
   /** Files that came with the request, in the workspace. */
   attached: string[];
+  /** The schedule that started it; absent for a run a person asked for. */
+  origin?: { schedule: string; title: string };
+  /** What it may do without a person: a scheduled run's. */
+  grants?: Grants;
+  /** What it waits for a person to say, while it does. */
+  waiting?: { kind: string; text: string; since: number };
+  /** The pages its browser showed, oldest first. */
+  shots?: { file: string; title: string; url: string; asked?: boolean }[];
+  dismissed?: boolean;
+};
+
+/** What a schedule's runs may do without a person. */
+export type Grants = { changes: boolean; browser: boolean; secrets: string[]; plugins: string[] };
+
+/** When a schedule runs. Times of day are the server's own clock. */
+export type When =
+  | { kind: 'once'; at: number }
+  | { kind: 'daily'; time: string }
+  | { kind: 'weekly'; days: number[]; time: string }
+  | { kind: 'monthly'; day: number; time: string }
+  | { kind: 'every'; minutes: number };
+
+export type Schedule = {
+  id: string;
+  title: string;
+  ask: string;
+  scope: string;
+  when: When;
+  /** `when` in words. */
+  text: string;
+  enabled: boolean;
+  grants: Grants;
+  by: Actor | null;
+  by_agent: boolean;
+  created: number;
+  /** Unix ms, or null when it runs no more. */
+  next: number | null;
+  last: number | null;
+  last_run: string | null;
+  /** Why it did not run when it was due. */
+  note: string | null;
+};
+
+export type ScheduleDraft = {
+  title?: string;
+  ask?: string;
+  scope?: string;
+  when?: When;
+  enabled?: boolean;
+  grants?: Grants;
+};
+
+export type SchedulePage = {
+  schedules: Schedule[];
+  occurrences: { schedule: string; at: number }[];
+  /** The most the caller may grant a schedule. */
+  may_grant: Grants;
+  /** Whether this workspace's agent has the browser. */
+  browser: boolean;
+  /** The server's clock, as minutes east of UTC. */
+  offset_minutes: number;
+};
+
+export type TaskStatus = 'scheduled' | 'running' | 'needs_action' | 'done' | 'failed';
+
+/** A run of the agent, or the next time of a schedule, with where it stands. */
+export type Task = {
+  /** A run's id, or `schedule:<id>` for a time to come. */
+  id: string;
+  kind: 'run' | 'schedule';
+  status: TaskStatus;
+  title: string;
+  ask: string;
+  /** Unix ms: when it started, or when it is due. */
+  at: number;
+  by: Actor | null;
+  /** Why it needs a person now, or null. */
+  needs: string | null;
+  question: { kind: string; text: string; since: number } | null;
+  error: string | null;
+  schedule: { schedule: string; title: string } | null;
+  when?: string;
+  changes: number;
+  applying: boolean;
+};
+
+/** A secret of the vault: everything but its values. */
+export type Secret = {
+  id: string;
+  name: string;
+  note: string;
+  sites: string[];
+  /** `ask`: a person says yes each time; `free`: the agent uses it by itself. */
+  agents: 'ask' | 'free';
+  /** The fields that hold a value: username, password, value. */
+  fields: string[];
+  created: number;
+  updated: number;
+  used: number | null;
+};
+
+export type SecretDraft = {
+  name?: string;
+  note?: string;
+  sites?: string[];
+  agents?: 'ask' | 'free';
+  /** A field left out keeps its value; "" removes it. */
+  fields?: Record<string, string | null>;
+};
+
+/** The browser the agents of this Otake use. */
+export type BrowserInfo = {
+  engine: 'obscura' | 'chrome';
+  path: string;
+  private_network: boolean;
+  found: { engine: string; path: string | null; version: string | null; own: boolean; installable: boolean };
 };
 
 /** `ready` is false when no chat model is set up. */
@@ -585,6 +723,8 @@ export type AgentState = { runs: Run[]; busy: boolean; ready: boolean; suggestio
 export type Briefing = {
   figures: { label: string; value: number }[];
   waiting: { title: string; path: string; act: 'review' | 'transcribe' }[];
+  /** The runs of the agent that need a person now. */
+  tasks?: Task[];
   since: Revision[];
   /** True when `since` is the last 24 hours, false when it is only the latest changes. */
   recent: boolean;

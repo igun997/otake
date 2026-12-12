@@ -19,7 +19,7 @@ export type DrawerSide = 'right';
  * tab); a phone-sized one shows one place at a time, so the file list and the person have a
  * screen each too. A `plugin` place is a page view of a plugin, named by `pluginPage`.
  */
-export type Place = 'home' | 'files' | 'agent' | 'you' | 'view' | 'plugin';
+export type Place = 'home' | 'files' | 'agent' | 'tasks' | 'schedules' | 'you' | 'view' | 'plugin';
 
 const MODE_KEY = 'otake.mode';
 

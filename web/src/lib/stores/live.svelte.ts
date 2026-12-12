@@ -6,7 +6,9 @@ import { history } from './history.svelte';
 import { meta } from './meta.svelte';
 import { pluginsStore } from './plugins.svelte';
 import { requirements } from './requirements.svelte';
+import { schedules } from './schedules.svelte';
 import { tabs } from './tabs.svelte';
+import { tasks } from './tasks.svelte';
 import { toasts } from './toasts.svelte';
 import { workspace } from './workspace.svelte';
 
@@ -53,6 +55,8 @@ function reloadWorkspace(): void {
   void pluginsStore.load().catch(report);
   void meta.refresh();
   void agent.load();
+  void tasks.load();
+  schedules.stale();
   briefing.stale();
 }
 
@@ -77,7 +81,12 @@ function onMessage(message: LiveMessage): void {
       if (workspace.active) void pluginsStore.load().catch(report);
       return;
     case 'agent':
-      if (workspace.active) void agent.changed((message.data as { run: string }).run);
+      // A run moved on, or a schedule changed: the event names either.
+      if (!workspace.active) return;
+      void agent.changed((message.data as { run: string }).run);
+      tasks.stale();
+      schedules.stale();
+      briefing.stale();
       return;
     case 'remote':
       if (workspace.active) void workspace.loadRemote().catch(report);

@@ -16,7 +16,9 @@ import { docs } from './docs.svelte';
 import { followWorkspace, startAppEvents, unfollowWorkspace } from './live.svelte';
 import { meta } from './meta.svelte';
 import { pluginsStore } from './plugins.svelte';
+import { schedules } from './schedules.svelte';
 import { tabs } from './tabs.svelte';
+import { tasks } from './tasks.svelte';
 import { toasts } from './toasts.svelte';
 import { ui } from './ui.svelte';
 import { workspace } from './workspace.svelte';
@@ -281,6 +283,8 @@ class SessionStore {
     tabs.reset();
     meta.clear();
     agent.reset();
+    tasks.reset();
+    schedules.reset();
     briefing.reset();
     ui.pendingRename = null;
     workspace.reset();

@@ -23,6 +23,8 @@
   import FolderView from './FolderView.svelte';
   import GraphView from './GraphView.svelte';
   import HomeView from './HomeView.svelte';
+  import SchedulesView from './SchedulesView.svelte';
+  import TasksView from './TasksView.svelte';
   import MediaView from './MediaView.svelte';
   import NoteView from './NoteView.svelte';
   import PluginFileDialog from '../plugins/PluginFileDialog.svelte';
@@ -40,7 +42,7 @@
   const showing = $derived.by(() => {
     if (ui.place === 'plugin') return 'plugin';
     if (ui.place === 'view' && active) return 'view';
-    if (ui.place === 'agent') return 'agent';
+    if (ui.place === 'agent' || ui.place === 'tasks' || ui.place === 'schedules') return ui.place;
     if (!viewport.compact) return 'home';
     return ui.place === 'view' ? 'files' : ui.place;
   });
@@ -136,6 +138,10 @@
         <FilesScreen />
       {:else if showing === 'agent'}
         <AgentChat layout="page" />
+      {:else if showing === 'tasks'}
+        <TasksView />
+      {:else if showing === 'schedules'}
+        <SchedulesView />
       {:else if showing === 'you'}
         <YouScreen />
       {:else}

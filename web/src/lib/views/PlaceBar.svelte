@@ -5,8 +5,10 @@
   import { ui, type Place } from '../stores/ui.svelte';
   import Logo from '../ui/Logo.svelte';
 
-  /** A file or a folder's page counts as being among the files. */
-  const here = $derived<Place>(ui.place === 'view' ? 'files' : ui.place);
+  /** A file or a folder's page counts as being among the files, and the pages opened from the person's screen as that screen. */
+  const here = $derived<Place>(
+    ui.place === 'view' ? 'files' : ui.place === 'tasks' || ui.place === 'schedules' ? 'you' : ui.place,
+  );
 </script>
 
 <nav class="places" aria-label="Places">

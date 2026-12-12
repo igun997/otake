@@ -17,7 +17,10 @@
   import SpeechForm from '../settings/SpeechForm.svelte';
   import SyncSection from '../settings/SyncSection.svelte';
   import PluginsSection from '../settings/PluginsSection.svelte';
+  import AgentForm from '../settings/AgentForm.svelte';
+  import BrowserSection from '../settings/BrowserSection.svelte';
   import TokensSection from '../settings/TokensSection.svelte';
+  import VaultSection from '../settings/VaultSection.svelte';
   import UpdatePanel from '../settings/UpdatePanel.svelte';
   import { SettingsDraft } from '../settings/draft.svelte';
   import { requirements } from '../stores/requirements.svelte';
@@ -47,6 +50,8 @@
         { id: 'sec-media', label: 'Media' },
         { id: 'sec-speech', label: 'Speech to text' },
         { id: 'sec-chat', label: 'Chat model' },
+        { id: 'sec-agent', label: 'Agent', admin: true },
+        { id: 'sec-vault', label: 'Vault', admin: true },
         { id: 'sec-files', label: 'Files' },
         { id: 'sec-sync', label: 'Sync' },
         { id: 'sec-plugins', label: 'Plugins' },
@@ -59,6 +64,7 @@
         { id: 'sec-account', label: 'Account' },
         { id: 'sec-email', label: 'Email', admin: true, server: true },
         { id: 'sec-storage', label: 'Storage', admin: true, server: true },
+        { id: 'sec-browser', label: 'Browser', admin: true },
         { id: 'sec-requirements', label: 'Requirements' },
         { id: 'sec-tokens', label: 'Access tokens' },
         { id: 'sec-mcp', label: 'AI agents (MCP)' },
@@ -76,7 +82,7 @@
   // What a member may change: their own account and tokens. The other sections a member sees have no form to change.
   const MEMBER_EDITABLE = new Set(['sec-account', 'sec-tokens', 'sec-mcp']);
   // Sections built from the workspace settings: they wait for the draft.
-  const NEEDS_DRAFT = new Set(['sec-engine', 'sec-media', 'sec-speech', 'sec-chat', 'sec-files']);
+  const NEEDS_DRAFT = new Set(['sec-engine', 'sec-media', 'sec-speech', 'sec-chat', 'sec-agent', 'sec-files']);
 
   /** Whether this caller sees a section: a member only their own, an administrator the rest, others not the admin ones. */
   function visible(section: Section): boolean {
@@ -237,6 +243,12 @@
                   <SpeechForm {draft} terms />
                 {:else if active === 'sec-chat' && draft}
                   <ChatForm {draft} ffmpeg={workspace.status?.ffmpeg ?? null} />
+                {:else if active === 'sec-agent' && draft}
+                  <AgentForm {draft} />
+                {:else if active === 'sec-vault'}
+                  <VaultSection />
+                {:else if active === 'sec-browser'}
+                  <BrowserSection />
                 {:else if active === 'sec-files' && draft}
                   <FilesForm {draft} />
                 {:else if active === 'sec-plugins'}

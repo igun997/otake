@@ -39,7 +39,13 @@
     void agent.runs.length;
     void last?.steps.length;
     void last?.state;
-    void tick().then(() => scroller?.scrollTo({ top: scroller.scrollHeight }));
+    void tick().then(() => {
+      // A run opened from the tasks comes into sight; otherwise the foot of the thread does.
+      const spot = agent.spot === null ? null : document.getElementById(`run-${agent.spot}`);
+      agent.spot = null;
+      if (spot) spot.scrollIntoView({ block: 'start' });
+      else scroller?.scrollTo({ top: scroller.scrollHeight });
+    });
   });
 
   const usable = $derived(agent.loaded && agent.error === '' && agent.ready);

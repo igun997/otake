@@ -1,9 +1,23 @@
 <script lang="ts">
-  import { CalendarDays, ChevronDown, House, Network, PanelLeft, Puzzle, Search, Settings, SquarePen, Tag } from '@lucide/svelte';
+  import {
+    CalendarClock,
+    CalendarDays,
+    ChevronDown,
+    House,
+    ListChecks,
+    Network,
+    PanelLeft,
+    Puzzle,
+    Search,
+    Settings,
+    SquarePen,
+    Tag,
+  } from '@lucide/svelte';
   import { createNote, openDaily, openGraph, openHome } from '../actions';
   import { pluginsStore } from '../stores/plugins.svelte';
   import { session } from '../stores/session.svelte';
   import { tabs } from '../stores/tabs.svelte';
+  import { tasks } from '../stores/tasks.svelte';
   import { ui } from '../stores/ui.svelte';
   import { workspace } from '../stores/workspace.svelte';
   import Logo from '../ui/Logo.svelte';
@@ -11,7 +25,8 @@
   import SidebarFooter from './SidebarFooter.svelte';
 
   const atAgent = $derived(ui.place === 'agent');
-  const atHome = $derived(!atAgent && ui.place !== 'plugin' && (ui.place !== 'view' || tabs.active === null));
+  const ofAgent = $derived(atAgent || ui.place === 'tasks' || ui.place === 'schedules');
+  const atHome = $derived(!ofAgent && ui.place !== 'plugin' && (ui.place !== 'view' || tabs.active === null));
   const atGraph = $derived(ui.place !== 'plugin' && !atHome && tabs.active?.kind === 'graph');
 </script>
 
@@ -42,6 +57,19 @@
     <button class="nav-row" aria-current={atAgent ? 'page' : undefined} onclick={() => ui.go('agent')}>
       <span class="ico" aria-hidden="true"><Logo size={16} /></span>
       <span>Agent</span>
+    </button>
+    <button class="nav-row" aria-current={ui.place === 'tasks' ? 'page' : undefined} onclick={() => ui.go('tasks')}>
+      <span class="ico" aria-hidden="true"><ListChecks size={16} /></span>
+      <span>Tasks</span>
+      {#if tasks.needing > 0}
+        <span class="count" title="{tasks.needing} need your action">
+          {tasks.needing}<span class="sr-only"> need your action</span>
+        </span>
+      {/if}
+    </button>
+    <button class="nav-row" aria-current={ui.place === 'schedules' ? 'page' : undefined} onclick={() => ui.go('schedules')}>
+      <span class="ico" aria-hidden="true"><CalendarClock size={16} /></span>
+      <span>Schedules</span>
     </button>
     <button class="nav-row" title="Search (Ctrl+K)" onclick={() => ui.focusSearch()}>
       <span class="ico" aria-hidden="true"><Search size={16} /></span>
@@ -195,6 +223,22 @@
 
   .nav-row:hover {
     background: var(--bg-hover);
+  }
+
+  /* How many of a place's things need a person. */
+  .count {
+    display: inline-grid;
+    place-items: center;
+    min-width: 18px;
+    height: 18px;
+    margin-inline-start: auto;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--warn-soft);
+    color: var(--text);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
   }
 
   /* Where you are: a raised row, in the text colour. */

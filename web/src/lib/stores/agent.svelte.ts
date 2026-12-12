@@ -28,6 +28,8 @@ class AgentStore {
   news = $state(false);
   /** Runs that came in or changed while this page was open: their parts arrive one by one. */
   fresh = new SvelteSet<string>();
+  /** A run to bring into sight when the conversation is next on screen. */
+  spot = $state<string | null>(null);
   /** A request is on its way to the server. */
   #sending = $state(false);
   /** Files picked for the next request: `path` is empty while one is still being sent to the workspace. */
@@ -111,6 +113,15 @@ class AgentStore {
   async apply(id: string, items: number[]): Promise<void> {
     try {
       this.put(await api.agentApply(id, items));
+    } catch (err) {
+      toasts.error(err);
+    }
+  }
+
+  /** Nothing more is wanted of what the run left to do. */
+  async dismiss(id: string): Promise<void> {
+    try {
+      this.put(await api.agentDismiss(id));
     } catch (err) {
       toasts.error(err);
     }
