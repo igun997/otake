@@ -110,6 +110,8 @@ pub async fn list(state: &AppState) -> Vec<Value> {
     let speech = whisper::probe().await;
     let speakers = diarize::probe().await;
     let office = soffice::probe().await;
+    let browser_config = state.instance().file().browser.clone();
+    let browser = crate::browser::engine::probe(&browser_config).await;
     let selected = default_model(state);
 
     let models: Vec<Value> = whisper::MODELS
@@ -270,6 +272,28 @@ pub async fn list(state: &AppState) -> Vec<Value> {
             ),
             models: None,
         },
+        Row {
+            id: "browser",
+            title: "Browser for the agent",
+            purpose: "Lets the agent open web pages, sign in with the secrets of the vault and do what a request asks there. Each workspace switches it on in its settings.",
+            status: if browser.path.is_some() { "ok" } else { "missing" },
+            detail: match (&browser.path, &browser.version, browser.engine) {
+                (Some(path), version, engine) => format!(
+                    "{} {} at {path}{}",
+                    if engine == "chrome" { "Chrome" } else { "Obscura" },
+                    version.as_deref().unwrap_or("of an unknown version"),
+                    if browser.own { ", installed by Otake" } else { "" }
+                ),
+                (None, _, "chrome") => "No Chrome or Chromium was found".to_owned(),
+                (None, _, _) => "Not installed. Otake downloads Obscura, a browser that needs no Chrome: about 70 MB".to_owned(),
+            },
+            installable: browser.installable && browser.path.is_none(),
+            hint: format!(
+                "Otake downloads Obscura {} into its data folder. To use an installed Chrome or Chromium instead, set `engine = \"chrome\"` under `[browser]` in instance.toml",
+                crate::browser::engine::PINNED_VERSION
+            ),
+            models: None,
+        },
     ];
     rows.into_iter()
         .map(|row| {
@@ -344,6 +368,10 @@ async fn run(state: &Arc<AppState>, id: &str, model: Option<String>) -> Result<(
         }
         "diarization" => diarize::install(&step).await?,
         "libreoffice" => soffice::install(&step).await?,
+        "browser" => {
+            step("Downloading Obscura");
+            crate::browser::engine::install().await?;
+        }
         _ => return Err(Error::not_found("no such requirement")),
     }
     Ok(())

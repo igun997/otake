@@ -11,11 +11,13 @@ use rig_core::providers::openai::OpenAIConfig;
 use serde_json::Value;
 
 use super::blocks::cut;
-use super::runs::{ItemState, RunState, Runs, Stored};
-use super::tools::{self, Ctx, Steps, MAX_TURNS};
+use super::runs::{Grants, ItemState, RunState, Runs, Stored};
+use super::tools::{self, Ctx, Manner, Steps, LONG_TURNS, MAX_TURNS};
 use crate::mcp::{self, Who};
 use crate::state::AppState;
 
+/// What the call behind a plan item is named when it saves a picture the run's browser took.
+pub(crate) const SAVE_SHOT: &str = "save_shot";
 const TITLE_MAX: usize = 80;
 const ERROR_MAX: usize = 400;
 
@@ -30,7 +32,59 @@ pub(crate) async fn execute(job: Job) {
     let actor = job.ctx.who.caller.actor.clone();
     let ctx = job.ctx.clone();
     let outcome = history::acting(actor, answer(job)).await;
+    // The run's browser goes with it.
+    ctx.page.lock().await.take();
     ctx.change(|stored| finish(stored, outcome));
+    if let Some(grants) = &ctx.grants {
+        apply_granted(&ctx, grants).await;
+    }
+}
+
+/// The plan items of a finished run that its grants cover: the changes to the workspace
+/// when it may make them, and the changing tools of the plugins it was given.
+async fn granted(ctx: &Ctx, grants: &Grants) -> Vec<usize> {
+    let Some(stored) = ctx.runs.get(&ctx.run) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    for (index, call) in stored.calls.iter().enumerate() {
+        if stored.run.plan.get(index).map(|item| item.state) != Some(ItemState::Proposed) {
+            continue;
+        }
+        let covered = match call.name.strip_prefix(tools::PLUGIN_CALL) {
+            Some(tool) => match crate::plugins::tools::find(&ctx.state, &ctx.session, tool).await {
+                Ok((live, _)) => grants.plugins.contains(&live.manifest.id),
+                Err(_) => false,
+            },
+            None => {
+                grants.changes
+                    && (call.name == SAVE_SHOT || tools::PROPOSING.contains(&call.name.as_str()))
+            }
+        };
+        if covered {
+            items.push(index);
+        }
+    }
+    items
+}
+
+/// Applies, without a person, what a scheduled run proposed and was granted. The rest of
+/// its plan stays proposed, and the run then waits for a person.
+async fn apply_granted(ctx: &Ctx, grants: &Grants) {
+    let items = granted(ctx, grants).await;
+    if ctx.runs.begin_granted(&ctx.run, &items).is_none() {
+        return;
+    }
+    ctx.session.announce_agent(&ctx.run);
+    apply(Apply {
+        state: ctx.state.clone(),
+        session: ctx.session.clone(),
+        who: ctx.who.clone(),
+        runs: ctx.runs.clone(),
+        run: ctx.run.clone(),
+        items,
+    })
+    .await;
 }
 
 /// Record how the run ended.
@@ -65,12 +119,25 @@ async fn answer(job: Job) -> Result<String, String> {
         .chat(llm.model.clone());
     let rules = ctx.session.house_rules().await.map_err(|e| e.to_string())?;
     let memories = tools::memories_for(&ctx.session, &ask).await;
+    let manner = Manner {
+        browser: ctx.browses(),
+        unattended: ctx.grants.is_some(),
+        applies: ctx.grants.as_ref().is_some_and(|grants| grants.changes),
+    };
+    let turns = if manner.browser || manner.unattended {
+        LONG_TURNS
+    } else {
+        MAX_TURNS
+    };
     let preamble = tools::preamble(
         ctx.session.workspace().name(),
         &ctx.scope,
-        &chrono::Local::now().format("%Y-%m-%d").to_string(),
+        &chrono::Local::now()
+            .format("%Y-%m-%d %H:%M (%A)")
+            .to_string(),
         rules.as_deref(),
         &memories,
+        manner,
     );
     let definitions = tools::build(&ctx).await?;
     let agent = AgentBuilder::new(model)
@@ -84,7 +151,7 @@ async fn answer(job: Job) -> Result<String, String> {
     );
     let response = agent
         .prompt(request)
-        .max_turns(MAX_TURNS)
+        .max_turns(turns)
         .add_hook(Steps(ctx))
         .await
         .map_err(|e| plain(&e.to_string()))?;
@@ -96,8 +163,17 @@ async fn answer(job: Job) -> Result<String, String> {
 /// the raw answer around it.
 fn plain(error: &str) -> String {
     let lower = error.to_lowercase();
-    if lower.contains("maxturns") || lower.contains("max turns") {
-        return format!("The agent did not finish in {MAX_TURNS} steps.");
+    if lower.contains("maxturns") || lower.contains("max turn") {
+        // The error names the limit the run had.
+        let steps: String = lower
+            .rsplit(|c: char| !c.is_ascii_digit())
+            .find(|part| !part.is_empty())
+            .unwrap_or_default()
+            .to_owned();
+        return match steps.as_str() {
+            "" => "The agent did not finish in the steps it has.".to_owned(),
+            steps => format!("The agent did not finish in {steps} steps."),
+        };
     }
     // The model's server answered with a JSON error: its message is the useful part. A gateway
     // in front of the model wraps the model's own JSON in its message, so look inside again.
@@ -224,12 +300,47 @@ async fn perform(job: &Apply, name: String, args: Value) -> Result<(), String> {
     let Value::Object(map) = args else {
         return Err("the change is not a set of arguments".to_owned());
     };
+    if name == SAVE_SHOT {
+        return save_shot(job, &map).await;
+    }
     let mut invocation = mcp::invocation_of(&name, &map)?;
     invocation.workspace = Some(job.session.id());
     mcp::run(&job.state, &job.who, invocation)
         .await
         .map(|_| ())
         .map_err(|e| e.message().to_owned())
+}
+
+/// Saves a picture the run's browser took as a file of the workspace, under the name asked
+/// for, or the next free one when a file of that name is there.
+async fn save_shot(job: &Apply, args: &serde_json::Map<String, Value>) -> Result<(), String> {
+    let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default();
+    let (file, path) = (text("file"), text("path"));
+    let kept = job
+        .runs
+        .get(&job.run)
+        .is_some_and(|stored| stored.run.shots.iter().any(|shot| shot.file == file));
+    if !kept {
+        return Err("the picture is no longer kept with this run".to_owned());
+    }
+    if job.who.caller.in_workspace(&job.session.id()) < Some(crate::instance::Access::Write) {
+        return Err("you may only read this workspace".to_owned());
+    }
+    let from = job.runs.shots_dir(&job.run).join(file);
+    // The file is moved into place, so a copy goes: the run keeps its own.
+    let copy = from.with_extension("saving");
+    tokio::fs::copy(&from, &copy)
+        .await
+        .map_err(|e| format!("the picture could not be read: {e}"))?;
+    let (folder, name) = match path.rsplit_once('/') {
+        Some((folder, name)) => (folder, name),
+        None => ("", path),
+    };
+    let saved = job.session.import_file(&copy, Some(folder), name).await;
+    if saved.is_err() {
+        let _ = tokio::fs::remove_file(&copy).await;
+    }
+    saved.map(drop).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@
 
 mod agent;
 mod assets;
+mod browser;
 pub mod cli;
 mod http;
 mod instance;
@@ -21,4 +22,5 @@ mod state;
 mod storage;
 pub mod update;
 mod uploads;
+mod vault;
 mod window;

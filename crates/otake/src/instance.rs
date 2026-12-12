@@ -392,6 +392,9 @@ pub struct InstanceFile {
     pub storage: StorageSection,
     /// Whether this server updates itself (`update.rs`).
     pub update: UpdateSection,
+    /// The browser the agents use (`browser/`).
+    #[serde(skip_serializing_if = "crate::browser::BrowserSection::is_default")]
+    pub browser: crate::browser::BrowserSection,
     /// The settings of installed plugins, by plugin (`plugins/`).
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub plugins: std::collections::BTreeMap<String, crate::plugins::PluginSection>,

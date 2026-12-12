@@ -57,6 +57,10 @@ impl ApiError {
         &self.message
     }
 
+    pub fn status(&self) -> StatusCode {
+        self.status
+    }
+
     fn unauthorized() -> ApiError {
         ApiError::unauthorized_with("a valid access token is required")
     }
@@ -1591,6 +1595,8 @@ pub fn router(state: Arc<AppState>) -> Router {
     // Keeps plugins up to date and their linked folders in step, for as long as this state
     // lives.
     crate::plugins::start(&state);
+    // Starts the runs the schedules of the workspaces ask for.
+    crate::agent::start(&state);
     let workspace = Router::new()
         .route("/close", post(workspace_close))
         .route("/settings", get(settings_get).put(settings_put))
@@ -1644,6 +1650,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::members::workspace_routes())
         .merge(crate::storage::workspace_routes())
         .merge(crate::plugins::workspace_routes())
+        .merge(crate::vault::workspace_routes())
         .merge(crate::uploads::workspace_routes());
 
     let protected = Router::new()
@@ -1683,6 +1690,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(crate::members::routes())
         .merge(crate::storage::routes())
         .merge(crate::plugins::routes())
+        .merge(crate::browser::routes())
         .route(
             "/mcp",
             post(crate::mcp::http)

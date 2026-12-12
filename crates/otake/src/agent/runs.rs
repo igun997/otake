@@ -19,6 +19,10 @@ pub const STEPS_MAX: usize = 60;
 /// Items one plan may hold.
 pub const PLAN_MAX: usize = 50;
 const FILE: &str = "runs.json";
+/// The folder beside it with the pictures of each run, by run.
+const SHOTS: &str = "shots";
+/// Pictures kept per run: past this the oldest goes.
+pub const SHOTS_MAX: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -52,6 +56,91 @@ pub struct PlanItem {
     pub error: Option<String>,
 }
 
+/// What a run may do without a person: agreed to when its schedule was made.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Grants {
+    /// Apply the changes to the workspace it proposes.
+    pub changes: bool,
+    /// Open web pages and act on them, where the workspace allows the browser.
+    pub browser: bool,
+    /// The secrets of the vault it may type without asking, by name.
+    pub secrets: Vec<String>,
+    /// The plugins whose changing tools it may run, by id.
+    pub plugins: Vec<String>,
+}
+
+impl Grants {
+    /// Whether everything in `self` is also in `most`: nothing is granted that the one who
+    /// grants does not hold.
+    pub fn within(&self, most: &Grants) -> bool {
+        (!self.changes || most.changes)
+            && (!self.browser || most.browser)
+            && self.secrets.iter().all(|name| most.secrets.contains(name))
+            && self.plugins.iter().all(|id| most.plugins.contains(id))
+    }
+}
+
+/// Something a run waits for a person to say.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    /// `secret`: may a secret of the vault be typed into a page.
+    pub kind: String,
+    /// One line that asks it.
+    pub text: String,
+    /// Unix milliseconds.
+    pub since: i64,
+}
+
+/// The schedule a run was started by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    pub schedule: String,
+    pub title: String,
+}
+
+/// A picture of a page the run's browser showed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shot {
+    /// The file it is kept as, under the run's own folder.
+    pub file: String,
+    pub title: String,
+    pub url: String,
+    /// The agent took it on purpose (`browser_screenshot`): it is not dropped for the ones
+    /// Otake takes by itself as the run goes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked: bool,
+}
+
+impl Stored {
+    /// Keeps a picture with the run. Past what a run keeps, the oldest that Otake took by
+    /// itself goes, or the oldest of all when the agent asked for every one. The files of
+    /// the ones dropped are returned, to be removed.
+    pub fn keep_shot(&mut self, shot: Shot) -> Vec<String> {
+        self.run.shots.push(shot);
+        let mut dropped = Vec::new();
+        while self.run.shots.len() > SHOTS_MAX {
+            let oldest = self
+                .run
+                .shots
+                .iter()
+                .position(|shot| !shot.asked)
+                .unwrap_or(0);
+            // A picture a change of the plan is to save stays until the run goes.
+            let needed = |file: &str| self.calls.iter().any(|call| call.args["file"] == file);
+            if needed(&self.run.shots[oldest].file) {
+                break;
+            }
+            dropped.push(self.run.shots.remove(oldest).file);
+        }
+        dropped
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
 /// What the API shows of a run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Run {
@@ -83,6 +172,44 @@ pub struct Run {
     /// Files the person attached: they were put in the workspace before the run began.
     #[serde(default)]
     pub attached: Vec<String>,
+    /// The schedule that started it; `None` for a run a person asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+    /// What it may do without a person. `None` for a run a person asked for and watches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grants: Option<Grants>,
+    /// What it waits for a person to say, while it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<Question>,
+    /// The pages its browser showed, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shots: Vec<Shot>,
+    /// A person looked at what it left to do and wants nothing more of it. A run kept from
+    /// before this was written is taken as looked at.
+    #[serde(default = "yes")]
+    pub dismissed: bool,
+}
+
+impl Run {
+    /// Why this run needs a person now, when it does.
+    pub fn needs(&self) -> Option<&'static str> {
+        if self.waiting.is_some() {
+            return Some("It waits for your answer");
+        }
+        if self.dismissed || self.applying {
+            return None;
+        }
+        match self.state {
+            RunState::Running => None,
+            RunState::Done => self
+                .plan
+                .iter()
+                .any(|item| item.state == ItemState::Proposed)
+                .then_some("Its changes wait to be applied"),
+            // A run nobody watched: somebody should hear that it failed.
+            RunState::Failed => self.origin.is_some().then_some("It failed"),
+        }
+    }
 }
 
 /// A change as the model proposed it: the tool and the arguments it was given.
@@ -123,6 +250,7 @@ impl Runs {
         for stored in runs.iter_mut().filter(|s| s.run.state == RunState::Running) {
             stored.run.state = RunState::Failed;
             stored.run.applying = false;
+            stored.run.waiting = None;
             stored.run.error = Some("the server restarted".into());
             changed = true;
         }
@@ -174,8 +302,10 @@ impl Runs {
                 "a run of this workspace is still going: wait for it to finish",
             ));
         }
+        let before = Self::ids(&runs);
         runs.push(stored);
         prune(&mut runs);
+        self.drop_shots(&before, &runs);
         self.save(&runs);
         Ok(())
     }
@@ -204,7 +334,7 @@ impl Runs {
                 "the run is not done: its plan can be applied once it is",
             ));
         }
-        if stored.applied {
+        if stored.applied || stored.run.applying {
             return Err(ApiError::conflict(
                 "the plan of this run was applied before",
             ));
@@ -214,14 +344,49 @@ impl Runs {
         }
         stored.applied = true;
         stored.run.applying = true;
+        // What the run already did by itself stays done; of the rest, what was not chosen
+        // is skipped.
         for (index, item) in stored.run.plan.iter_mut().enumerate() {
-            if !items.contains(&index) {
+            if item.state == ItemState::Proposed && !items.contains(&index) {
                 item.state = ItemState::Skipped;
             }
         }
         let run = stored.run.clone();
         self.save(&runs);
         Ok(run)
+    }
+
+    /// Start applying, without a person, the items a scheduled run was granted. The rest
+    /// stays proposed, for a person to apply or leave.
+    pub fn begin_granted(&self, id: &str, items: &[usize]) -> Option<Run> {
+        let mut runs = self.lock();
+        let stored = runs.iter_mut().find(|s| s.run.id == id)?;
+        if stored.run.state != RunState::Done || stored.applied || items.is_empty() {
+            return None;
+        }
+        stored.run.applying = true;
+        let run = stored.run.clone();
+        self.save(&runs);
+        Some(run)
+    }
+
+    /// Where the pictures of a run are kept.
+    pub fn shots_dir(&self, id: &str) -> PathBuf {
+        self.path.with_file_name(SHOTS).join(id)
+    }
+
+    /// The ids of the runs that are kept.
+    fn ids(runs: &[Stored]) -> Vec<String> {
+        runs.iter().map(|stored| stored.run.id.clone()).collect()
+    }
+
+    /// Removes the pictures of the runs that were in `before` and are kept no more.
+    fn drop_shots(&self, before: &[String], runs: &[Stored]) {
+        for id in before {
+            if !runs.iter().any(|stored| &stored.run.id == id) {
+                let _ = std::fs::remove_dir_all(self.shots_dir(id));
+            }
+        }
     }
 
     /// Delete a run that is not going and whose plan is not being applied.
@@ -237,6 +402,7 @@ impl Runs {
             ));
         }
         runs.remove(index);
+        let _ = std::fs::remove_dir_all(self.shots_dir(id));
         self.save(&runs);
         Ok(())
     }
@@ -298,10 +464,61 @@ mod tests {
                 error: None,
                 pinned: false,
                 attached: Vec::new(),
+                origin: None,
+                grants: None,
+                waiting: None,
+                shots: Vec::new(),
+                dismissed: false,
             },
             calls: Vec::new(),
             applied: false,
         }
+    }
+
+    /// A run needs a person while it waits for an answer, while changes it proposed are
+    /// not applied, and when a scheduled one failed, until somebody says it is looked at.
+    #[test]
+    fn a_run_says_when_it_needs_a_person() {
+        let mut run = stored("a", 1, RunState::Done).run;
+        assert_eq!(run.needs(), None);
+        run.plan.push(PlanItem {
+            verb: "Move".into(),
+            what: "a.md".into(),
+            to: Some("b.md".into()),
+            why: "tidy".into(),
+            state: ItemState::Proposed,
+            error: None,
+        });
+        assert_eq!(run.needs(), Some("Its changes wait to be applied"));
+        run.plan[0].state = ItemState::Done;
+        assert_eq!(run.needs(), None);
+        run.plan[0].state = ItemState::Proposed;
+        run.dismissed = true;
+        assert_eq!(run.needs(), None);
+
+        let mut failed = stored("b", 2, RunState::Failed).run;
+        assert_eq!(failed.needs(), None, "a person saw their own run fail");
+        failed.origin = Some(Origin {
+            schedule: "s".into(),
+            title: "Every morning".into(),
+        });
+        assert_eq!(failed.needs(), Some("It failed"));
+
+        let mut asking = stored("c", 3, RunState::Running).run;
+        asking.waiting = Some(Question {
+            kind: "secret".into(),
+            text: "May it?".into(),
+            since: 3,
+        });
+        assert_eq!(asking.needs(), Some("It waits for your answer"));
+
+        // A run kept from before runs could be dismissed asks for nothing now.
+        let old: Run = serde_json::from_value(serde_json::json!({
+            "id": "old", "ask": "x", "scope": "", "by": null, "started": 1, "state": "done",
+            "plan": [{"verb": "Move", "what": "a", "why": "b", "state": "proposed"}],
+        }))
+        .expect("an old run");
+        assert!(old.dismissed && old.needs().is_none());
     }
 
     #[test]

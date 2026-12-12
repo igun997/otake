@@ -440,6 +440,16 @@ pub struct RulesSettings {
     pub file: String,
 }
 
+/// What the workspace's agent may do beyond reading and proposing.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentSettings {
+    /// Whether the agent may open web pages and act on them.
+    pub browser: bool,
+    /// The sites it may open: host names, or `*.example.com`. Empty: any public site.
+    pub sites: Vec<String>,
+}
+
 /// The link of this workspace to the same workspace on another Otake.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -500,6 +510,7 @@ pub struct Settings {
     pub llm: LlmSettings,
     pub minutes: MinutesSettings,
     pub rules: RulesSettings,
+    pub agent: AgentSettings,
     pub daily: DailySettings,
     pub attachments: AttachmentSettings,
     /// Changed through the link routes, not through the settings document.
@@ -731,6 +742,7 @@ impl Settings {
         self.minutes.folder = crate::paths::normalize(self.minutes.folder.trim())?;
         self.minutes.example = crate::paths::normalize(self.minutes.example.trim())?;
         self.rules.file = crate::paths::normalize(self.rules.file.trim())?;
+        self.agent.sites = crate::sites::clean_all(&self.agent.sites)?;
         let format = self.daily.format.trim();
         let bad_format = format.is_empty()
             || format.contains('/')

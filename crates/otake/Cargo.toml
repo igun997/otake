@@ -25,6 +25,9 @@ otake-core.workspace = true
 otake-plugin.workspace = true
 otake-uteke.workspace = true
 reqwest.workspace = true
+# The vault: seals what it keeps.
+ring = "0.17"
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
 # The agent: rig's model client and its agent loop (rig-agent is the loop; rig-core the model layer).
 rig-core = { version = "0.47", default-features = false, features = ["reqwest", "rustls"] }
 rig-agent = { version = "0.47", default-features = false }

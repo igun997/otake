@@ -711,3 +711,514 @@ async fn the_rules_and_the_attached_files_reach_the_model_which_decodes_what_it_
     let second = seen[1].to_string();
     assert!(second.contains("PO harus disetujui"), "{second}");
 }
+
+/// An admin token for the harness's server, beside its device token.
+fn admin_of(harness: &Harness) -> String {
+    harness
+        .state
+        .instance()
+        .add_token("admin", crate::instance::Role::Admin, None)
+        .expect("an admin token")
+        .1
+}
+
+/// The agent makes a schedule in a run, the schedule starts runs by itself, and what such a
+/// run proposes is applied when its schedule was granted that, and waits for a person when
+/// it was not. Every run and every coming time is a task with where it stands.
+#[tokio::test]
+async fn a_schedule_runs_by_itself_and_applies_only_what_it_was_granted() {
+    let harness = Harness::new(vec![
+        // The run a person asked for: it makes the schedule.
+        calls("schedules", json!({})),
+        calls(
+            "schedule_set",
+            json!({
+                "title": "Morning report",
+                "ask": "Write what changed since yesterday to Reports/Today.md.",
+                "when": {"kind": "daily", "time": "07:00"},
+                "may": {"changes": true},
+            }),
+        ),
+        says("A schedule runs every day at 07:00."),
+        // Its first run by itself: both changes are granted and applied.
+        calls(
+            "write_note",
+            json!({"path": "Reports/Today.md", "content": "# Today\n\nNothing changed.\n", "why": "The report the schedule asks for"}),
+        ),
+        calls("show", json!({"title": "Morning report", "blocks": [{"type": "text", "text": "Written."}]})),
+        says("Done."),
+        // A schedule that was granted nothing: its change waits.
+        calls(
+            "write_note",
+            json!({"path": "Reports/Other.md", "content": "# Other\n", "why": "Asked for by the schedule"}),
+        ),
+        says("One change waits."),
+    ])
+    .await;
+
+    let (status, started) = harness
+        .send(
+            Method::POST,
+            "/agent/runs",
+            Some(json!({"ask": "Every morning at 7, write a report of what changed"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    let asked = harness.settled(started["id"].as_str().unwrap()).await;
+    assert_eq!(asked["state"], "done", "{asked}");
+    assert!(
+        asked["steps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Setting the schedule \"Morning report\"")),
+        "{asked}"
+    );
+
+    let (status, listed) = harness.send(Method::GET, "/agent/schedules", None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let schedule = listed["schedules"][0].clone();
+    assert_eq!(schedule["title"], "Morning report");
+    assert_eq!(schedule["text"], "Every day at 07:00");
+    assert_eq!(schedule["by_agent"], true);
+    assert_eq!(schedule["grants"]["changes"], true);
+    assert_eq!(schedule["grants"]["browser"], false);
+    let id = schedule["id"].as_str().unwrap().to_owned();
+    let next = schedule["next"].as_i64().expect("a next time");
+    // A writer may grant changes, and nothing that is an admin's to hand out.
+    assert_eq!(listed["may_grant"]["changes"], true);
+    assert_eq!(listed["may_grant"]["browser"], false);
+
+    // Nothing is due before its time; at its time it runs, as the person who asked.
+    super::run_due(&harness.state, next - 1000).await;
+    let (_, before) = harness.send(Method::GET, "/agent/tasks", None).await;
+    let statuses = |tasks: &Value| -> Vec<String> {
+        tasks["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|task| {
+                format!(
+                    "{}:{}",
+                    task["kind"].as_str().unwrap(),
+                    task["status"].as_str().unwrap()
+                )
+            })
+            .collect()
+    };
+    assert_eq!(statuses(&before), ["run:done", "schedule:scheduled"]);
+
+    super::run_due(&harness.state, next).await;
+    let (_, tasks) = harness.send(Method::GET, "/agent/tasks", None).await;
+    let run = tasks["tasks"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(tasks["tasks"][0]["schedule"]["title"], "Morning report");
+    let done = harness.settled(&run).await;
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["origin"]["schedule"], id.as_str());
+    let applied = harness.applied(&run).await;
+    assert_eq!(applied["plan"][0]["state"], "done", "{applied}");
+    assert!(harness.file("Reports/Today.md").is_file());
+    let (_, after) = harness.send(Method::GET, "/agent/tasks", None).await;
+    assert_eq!(
+        statuses(&after),
+        ["run:done", "run:done", "schedule:scheduled"]
+    );
+    let (_, home) = harness.send(Method::GET, "/briefing", None).await;
+    assert_eq!(home["tasks"], json!([]));
+
+    // A person makes a schedule that may only read. A writer cannot give it the browser.
+    let once = json!({"kind": "every", "minutes": 60});
+    let (status, refused) = harness
+        .send(
+            Method::POST,
+            "/agent/schedules",
+            Some(json!({"ask": "Look at the site", "when": once, "grants": {"browser": true}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    let (status, reader) = harness
+        .send(
+            Method::POST,
+            "/agent/schedules",
+            Some(json!({"title": "Hourly look", "ask": "Write Reports/Other.md", "when": once})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{reader}");
+    assert_eq!(reader["by_agent"], false);
+    let reader_id = reader["id"].as_str().unwrap().to_owned();
+
+    // Run now, besides its times: what it proposes waits for a person, here and on Home.
+    let (status, started) = harness
+        .send(
+            Method::POST,
+            &format!("/agent/schedules/{reader_id}/run"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    let waiting = started["id"].as_str().unwrap().to_owned();
+    let left = harness.settled(&waiting).await;
+    assert_eq!(left["plan"][0]["state"], "proposed", "{left}");
+    assert!(!harness.file("Reports/Other.md").exists());
+    let (_, tasks) = harness.send(Method::GET, "/agent/tasks", None).await;
+    assert_eq!(tasks["tasks"][0]["status"], "needs_action", "{tasks}");
+    assert_eq!(tasks["tasks"][0]["needs"], "Its changes wait to be applied");
+    let (_, home) = harness.send(Method::GET, "/briefing", None).await;
+    assert_eq!(home["tasks"][0]["id"], waiting.as_str(), "{home}");
+
+    // The person applies it, and nothing waits any more.
+    let (status, _) = harness
+        .send(
+            Method::POST,
+            &format!("/agent/runs/{waiting}/apply"),
+            Some(json!({"items": [0]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    harness.applied(&waiting).await;
+    assert!(harness.file("Reports/Other.md").is_file());
+    let (_, home) = harness.send(Method::GET, "/briefing", None).await;
+    assert_eq!(home["tasks"], json!([]));
+
+    // Switched off it has no next time; removed it is gone.
+    let (status, off) = harness
+        .send(
+            Method::PUT,
+            &format!("/agent/schedules/{id}"),
+            Some(json!({"enabled": false})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{off}");
+    assert_eq!(off["next"], Value::Null);
+    let (status, _) = harness
+        .send(
+            Method::DELETE,
+            &format!("/agent/schedules/{reader_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, listed) = harness.send(Method::GET, "/agent/schedules", None).await;
+    assert_eq!(listed["schedules"].as_array().unwrap().len(), 1);
+}
+
+/// A run that left changes nobody wants is dismissed, and a scheduled run that failed
+/// asks for a person until it is.
+#[tokio::test]
+async fn what_needs_a_person_is_listed_until_it_is_dismissed() {
+    let harness = Harness::new(vec![
+        calls(
+            "delete",
+            json!({"path": "Old.md", "why": "It looks unused"}),
+        ),
+        says("One change is proposed."),
+        Reply::Refuse("The model is not there.".into()),
+    ])
+    .await;
+    let session = harness.state.session(&harness.id).await.unwrap();
+    session.create_note("Old.md", "# Old\n").await.unwrap();
+
+    let (_, started) = harness
+        .send(Method::POST, "/agent/runs", Some(json!({"ask": "Tidy"})))
+        .await;
+    let run = started["id"].as_str().unwrap().to_owned();
+    harness.settled(&run).await;
+    let (_, home) = harness.send(Method::GET, "/briefing", None).await;
+    assert_eq!(
+        home["tasks"][0]["needs"], "Its changes wait to be applied",
+        "{home}"
+    );
+    let (status, dismissed) = harness
+        .send(Method::POST, &format!("/agent/runs/{run}/dismiss"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{dismissed}");
+    let (_, home) = harness.send(Method::GET, "/briefing", None).await;
+    assert_eq!(home["tasks"], json!([]));
+    assert!(harness.file("Old.md").is_file());
+
+    let (_, schedule) = harness
+        .send(
+            Method::POST,
+            "/agent/schedules",
+            Some(json!({"ask": "Report", "when": {"kind": "every", "minutes": 30}})),
+        )
+        .await;
+    let (_, started) = harness
+        .send(
+            Method::POST,
+            &format!("/agent/schedules/{}/run", schedule["id"].as_str().unwrap()),
+            None,
+        )
+        .await;
+    let failed = harness.settled(started["id"].as_str().unwrap()).await;
+    assert_eq!(failed["state"], "failed", "{failed}");
+    let (_, tasks) = harness.send(Method::GET, "/agent/tasks", None).await;
+    assert_eq!(tasks["tasks"][0]["status"], "needs_action", "{tasks}");
+    assert_eq!(tasks["tasks"][0]["needs"], "It failed");
+    // A run that is not waiting takes no answer.
+    let admin = admin_of(&harness);
+    let (status, _) = send(
+        &harness.app,
+        Method::POST,
+        &harness.uri(&format!("/agent/runs/{run}/answer")),
+        &admin,
+        Some(json!({"allow": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+/// The vault is an admin's: its values are written and never answered, and the agent is
+/// told what it holds without them.
+#[tokio::test]
+async fn the_vault_keeps_its_values_from_every_answer_and_from_the_model() {
+    let (harness, script) =
+        Harness::scripted(vec![calls("secrets", json!({})), says("Seen.")]).await;
+    let admin = admin_of(&harness);
+    let as_admin = |method: Method, rest: &str, body: Option<Value>| {
+        let (app, uri, admin) = (harness.app.clone(), harness.uri(rest), admin.clone());
+        async move { send(&app, method, &uri, &admin, body).await }
+    };
+
+    let secret = json!({
+        "name": "Epicor",
+        "note": "The service account",
+        "sites": ["https://epicor.example.com/login"],
+        "fields": {"username": "budi", "password": "rahasia-123"},
+    });
+    let (status, _) = harness
+        .send(Method::POST, "/vault", Some(secret.clone()))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a device token is no admin");
+    let (status, _) = harness.send(Method::GET, "/vault", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, made) = as_admin(Method::POST, "/vault", Some(secret)).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(made["sites"], json!(["epicor.example.com"]));
+    assert_eq!(made["fields"], json!(["password", "username"]));
+    assert_eq!(made["agents"], "ask");
+    let id = made["id"].as_str().unwrap().to_owned();
+    let (status, changed) = as_admin(
+        Method::PUT,
+        &format!("/vault/{id}"),
+        Some(json!({"agents": "free", "fields": {"password": "baru-456"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    assert_eq!(changed["agents"], "free");
+    let (_, listed) = as_admin(Method::GET, "/vault", None).await;
+    for answer in [&made, &changed, &listed] {
+        let text = answer.to_string();
+        assert!(
+            !text.contains("rahasia") && !text.contains("baru-456") && !text.contains("budi"),
+            "{text}"
+        );
+    }
+
+    // A secret marked for free use is one a writer may grant a schedule; the agent sees
+    // its name and what it is for, never what it holds.
+    let (_, schedules) = harness.send(Method::GET, "/agent/schedules", None).await;
+    assert_eq!(schedules["may_grant"]["secrets"], json!(["Epicor"]));
+    let session = harness.state.session(&harness.id).await.unwrap();
+    let mut settings = session.settings_view();
+    settings["agent"] = json!({"browser": true, "sites": ["Epicor.example.com", "*.example.org"]});
+    session.update_settings(settings).await.unwrap();
+    assert_eq!(
+        session.settings().agent.sites,
+        ["epicor.example.com", "*.example.org"]
+    );
+    let (_, started) = harness
+        .send(
+            Method::POST,
+            "/agent/runs",
+            Some(json!({"ask": "What can you sign in to?"})),
+        )
+        .await;
+    let done = harness.settled(started["id"].as_str().unwrap()).await;
+    assert_eq!(done["state"], "done", "{done}");
+    let seen = script.seen.lock().unwrap().clone();
+    let told = seen[1].to_string();
+    assert!(
+        told.contains("Epicor") && told.contains("epicor.example.com"),
+        "{told}"
+    );
+    assert!(told.contains("may be used without asking"), "{told}");
+    for request in &seen {
+        let text = request.to_string();
+        assert!(
+            !text.contains("baru-456") && !text.contains("budi"),
+            "{text}"
+        );
+    }
+    // The browser's tools are offered where the workspace switched the browser on.
+    assert!(seen[0].to_string().contains("browser_open"));
+
+    let (status, _) = as_admin(Method::DELETE, &format!("/vault/{id}"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, listed) = as_admin(Method::GET, "/vault", None).await;
+    assert_eq!(listed, json!([]));
+}
+
+/// The agent signs in to a site with a secret of the vault that needs a yes, reads what is
+/// behind the sign-in and saves a picture of it: with a real browser, where the environment
+/// names one (`OTAKE_TEST_BROWSER`). The model never sees what the vault holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_agent_signs_in_with_the_vault_after_a_yes_and_saves_a_picture() {
+    let Some(browser) = crate::browser::page::live::browser() else {
+        return;
+    };
+    let site = crate::browser::page::live::site().await;
+    // The controls of the sign-in page, in the order the page has them.
+    let (harness, script) = Harness::scripted(vec![
+        calls("browser_open", json!({"url": site})),
+        calls("browser_type", json!({"control": 1, "secret": "Portal"})),
+        calls(
+            "browser_type",
+            json!({"control": 2, "secret": "portal", "submit": true}),
+        ),
+        calls(
+            "browser_screenshot",
+            json!({"save_as": "Reports/report.png", "whole": true, "why": "The report asked for"}),
+        ),
+        calls(
+            "show",
+            json!({"title": "Report", "blocks": [{"type": "text", "text": "120 bolts."}]}),
+        ),
+        says("Done."),
+    ])
+    .await;
+    let admin = admin_of(&harness);
+    {
+        let mut instance = harness.state.instance();
+        instance.file_mut().browser = browser;
+    }
+    let session = harness.state.session(&harness.id).await.unwrap();
+    let mut settings = session.settings_view();
+    settings["agent"] = json!({"browser": true, "sites": ["127.0.0.1"]});
+    session.update_settings(settings).await.unwrap();
+    let (status, secret) = send(
+        &harness.app,
+        Method::POST,
+        &harness.uri("/vault"),
+        &admin,
+        Some(json!({
+            "name": "Portal",
+            "sites": ["127.0.0.1"],
+            "fields": {"username": "budi", "password": "rahasia-123"},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{secret}");
+
+    let (_, started) = harness
+        .send(
+            Method::POST,
+            "/agent/runs",
+            Some(json!({"ask": "Sign in to the portal and save the report"})),
+        )
+        .await;
+    let run = started["id"].as_str().unwrap().to_owned();
+
+    // The run stops at the secret and asks. Until someone says yes, it is a task that
+    // needs a person, here and on Home.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let (_, now) = harness
+            .send(Method::GET, &format!("/agent/runs/{run}"), None)
+            .await;
+        if now["waiting"].is_object() {
+            assert!(
+                now["waiting"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("`Portal`"),
+                "{now}"
+            );
+            break;
+        }
+        assert_eq!(now["state"], "running", "{now}");
+        assert!(Instant::now() < deadline, "the run never asked: {now}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (_, home) = harness.send(Method::GET, "/briefing", None).await;
+    assert_eq!(
+        home["tasks"][0]["needs"], "It waits for your answer",
+        "{home}"
+    );
+    // The yes is an admin's.
+    let answer = format!("/agent/runs/{run}/answer");
+    let (status, _) = harness
+        .send(Method::POST, &answer, Some(json!({"allow": true})))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send(
+        &harness.app,
+        Method::POST,
+        &harness.uri(&answer),
+        &admin,
+        Some(json!({"allow": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let done = harness.settled(&run).await;
+    assert_eq!(done["state"], "done", "{done}");
+    assert!(done.get("waiting").is_none(), "{done}");
+    let steps = done["steps"].to_string();
+    assert!(steps.contains("Typing `Portal` from the vault"), "{steps}");
+    assert!(
+        steps.contains("Taking a picture of the page for Reports/report.png"),
+        "{steps}"
+    );
+    let shots = done["shots"].as_array().unwrap();
+    assert!(shots.len() >= 3, "{done}");
+    assert_eq!(shots.last().unwrap()["title"], "Monthly report");
+    assert_eq!(shots.last().unwrap()["asked"], true);
+
+    // What the model was told: the pages, never a value of the vault.
+    let seen = script.seen.lock().unwrap().clone();
+    let told: String = seen.iter().map(Value::to_string).collect();
+    assert!(
+        told.contains("# Monthly report") && told.contains("Bolts | 120"),
+        "{told}"
+    );
+    assert!(told.contains("User name = (filled)"), "{told}");
+    assert!(
+        !told.contains("rahasia-123") && !told.contains("budi"),
+        "{told}"
+    );
+
+    // The picture is served to whoever sees the run, and saved when the plan is applied.
+    let file = shots.last().unwrap()["file"].as_str().unwrap();
+    let request = Request::builder()
+        .uri(harness.uri(&format!("/agent/runs/{run}/shots/{file}")))
+        .header(header::AUTHORIZATION, format!("Bearer {}", harness.token))
+        .body(Body::empty())
+        .unwrap();
+    let picture = harness.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(picture.status(), StatusCode::OK);
+    assert_eq!(picture.headers()["content-type"], "image/png");
+    let (status, _) = harness
+        .send(
+            Method::GET,
+            &format!("/agent/runs/{run}/shots/..%2Fruns.json"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    assert_eq!(done["plan"][0]["verb"], "Save", "{done}");
+    assert!(!harness.file("Reports/report.png").exists());
+    let (status, _) = harness
+        .send(
+            Method::POST,
+            &format!("/agent/runs/{run}/apply"),
+            Some(json!({"items": [0]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let applied = harness.applied(&run).await;
+    assert_eq!(applied["plan"][0]["state"], "done", "{applied}");
+    let saved = std::fs::read(harness.file("Reports/report.png")).expect("the picture");
+    assert!(saved.starts_with(b"\x89PNG"));
+}

@@ -100,6 +100,16 @@ impl Caller {
         }
     }
 
+    /// Whoever a schedule runs for, with what they might do when they made it. A schedule
+    /// belongs to one workspace, and its runs reach no other.
+    pub(crate) fn acting(access: Access, actor: Actor) -> Caller {
+        Caller {
+            access,
+            scope: Scope::All,
+            actor,
+        }
+    }
+
     pub(crate) fn token(access: Access, id: &str, name: &str) -> Caller {
         Caller {
             access,
@@ -221,6 +231,8 @@ pub struct AppState {
     pub agents: crate::agent::Agents,
     /// What is installed, and the instances running for workspaces (`plugins/`).
     pub plugins: crate::plugins::Plugins,
+    /// The secrets the agent of each workspace may use (`vault.rs`).
+    pub vault: crate::vault::Vault,
     host: Host,
 }
 
@@ -321,6 +333,12 @@ impl AppState {
                 .map_or_else(|| PathBuf::from("plugins"), |dir| dir.join("plugins")),
         );
         plugins.set_marketplaces(&file.marketplaces);
+        let vault = crate::vault::Vault::new(
+            instance
+                .path()
+                .parent()
+                .map_or_else(|| PathBuf::from("vault"), |dir| dir.join("vault")),
+        );
         let instance = Arc::new(Mutex::new(instance));
         let servers = {
             let instance = instance.clone();
@@ -348,6 +366,7 @@ impl AppState {
             uploads: crate::uploads::Uploads::default(),
             storage: crate::storage::Runtime::default(),
             agents: crate::agent::Agents::default(),
+            vault,
             plugins,
             host: Host {
                 factory: Arc::new(Adapters),
