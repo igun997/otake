@@ -2,10 +2,12 @@
 
 A plugin adds something Otake does not do by itself: it keeps a folder in step with a store
 outside (Google Drive, say), gives the workspace's agent tools, reads a kind of file Otake has
-no reader for, or shows a view of its own. A plugin is a public repository on GitHub. Otake
-installs it from the repository's releases and keeps it up to date from there.
+no reader for, or shows a view of its own. A plugin is a repository on GitHub. Otake installs
+it from the repository's releases and keeps it up to date from there. A marketplace is a list
+of plugins to choose from.
 
 - [Using plugins](#using-plugins)
+- [Marketplaces](#marketplaces)
 - [What a plugin can and cannot do](#what-a-plugin-can-and-cannot-do)
 - [Writing a plugin](#writing-a-plugin)
 - [The manifest](#the-manifest)
@@ -15,29 +17,68 @@ installs it from the repository's releases and keeps it up to date from there.
 
 ## Using plugins
 
-**Install.** An admin opens **Settings, Installed plugins**. The reviewed plugins are listed
-there; any other is installed by the `owner/name` of its public repository. Before anything is
-installed Otake shows what the plugin asks for: the hosts it may reach, whether it gets folders
-of a workspace, and the sign-in it needs. On the command line the same is
-`otake plugin install owner/name`.
+**Install.** An admin opens **Settings, Plugin marketplace**. **Browse** shows the plugins of
+the marketplaces with their icons; a plugin opens in full with its screenshots and what it
+does. **Install** first shows what the plugin is allowed to do: the addresses it may reach,
+whether it gets folders of a workspace, and the sign-in it needs. Nothing is installed before
+you agree. A plugin that no marketplace lists is installed by the `owner/name` of its public
+repository, under **Install a plugin that is not listed**. On the command line the same is
+`otake plugin search` and `otake plugin install <id>`, or `otake plugin install owner/name`.
 
 **Switch it on in a workspace.** A plugin does nothing in a workspace until it is switched on
 there, under **Settings, Plugins**. A plugin with a sign-in gets a **Sign in** button; a
 plugin that syncs gets **Link a folder**.
 
-**Updates.** Once a day Otake looks for a newer release that runs on this Otake. A reviewed
-plugin updates by itself; another one shows the update and waits. An update that asks for more
-than you agreed to always waits for a yes. The version that ran before stays on disk:
-**Go back** runs it again, and the version you left is not installed again by itself.
+**Updates.** Once a day Otake looks for a newer release that runs on this Otake. A plugin from
+Otake's own marketplace updates by itself; one from a marketplace you added, or from no
+marketplace, shows the update and waits, unless you switch **Update by itself** on for it. An
+update that asks for more than you agreed to always waits for a yes. The version that ran
+before stays on disk: **Go back** runs it again, and the version you left is not installed
+again by itself.
 
 | Command | |
 |---|---|
 | `otake plugin list` | what is installed |
-| `otake plugin install owner/name` | install, after showing what it asks for (`--yes` to agree at once) |
+| `otake plugin search [words]` | what the marketplaces list, or what of it matches |
+| `otake plugin install <id>` | install a listed plugin, after showing what it asks for (`--yes` to agree at once) |
+| `otake plugin install owner/name` | the same for a repository, listed or not |
+| `otake plugin marketplace list` | the marketplaces of this Otake |
+| `otake plugin marketplace add owner/name [--token <token>]` | add one; the token is for a private one (or `OTAKE_MARKETPLACE_TOKEN`) |
+| `otake plugin marketplace remove <id>` | take one away; what was installed from it stays |
 | `otake plugin update <id>` | install the newer release, if there is one |
 | `otake plugin back <id>` | run the version before again |
 | `otake plugin remove <id>` | remove it |
 | `otake plugin test <dir>` | for authors: see [Testing a plugin](#testing-a-plugin) |
+
+## Marketplaces
+
+A marketplace is a repository on GitHub that lists plugins: their names, icons, screenshots
+and texts. Every Otake reads Otake's own,
+[igun997/otake-marketplace](https://github.com/igun997/otake-marketplace). A plugin gets on
+it by a pull request and is looked at before it is listed.
+
+An admin adds others under **Settings, Plugin marketplace, Marketplaces**, by the
+`owner/name` of the repository:
+
+- A **public** marketplace needs nothing else.
+- A **private** marketplace needs a GitHub token that can read it. The plugins it lists may
+  live in private repositories too: their releases are read with the same token, so the token
+  has to read those as well. A fine-grained token with read access to the contents of those
+  repositories is enough.
+
+The token is kept in `instance.toml` on the server, which only its owner can read. No answer
+of the API carries it and it is not shown again. It is sent to `api.github.com` only, and only
+for the marketplace itself and the repositories that marketplace lists. Icons and screenshots
+reach the browser through the Otake server, and only as the pictures their bytes say they are.
+
+What a marketplace says is not trusted beyond showing it. Every install checks the release
+itself, whatever lists it: the files match their checksums, the manifest names the repository
+and the tag, and you agree to what it asks. Removing a marketplace leaves what was installed
+from it installed; a plugin from a private repository then finds no updates until its
+marketplace is back.
+
+To make a marketplace of your own, public or private, start from the
+[template](https://github.com/igun997/otake-marketplace#a-marketplace-of-your-own).
 
 ## What a plugin can and cannot do
 
@@ -346,12 +387,16 @@ does, to install from.
 
 ## Publishing
 
-1. The repository is public and has the topic `otake-plugin`.
+1. The repository is on GitHub and has the topic `otake-plugin`. It is public, unless the
+   plugin is only for a private marketplace.
 2. A release tagged `v<version>` carries `plugin.toml`, `plugin.wasm` (or one program per
    platform for a native plugin: `plugin-x86_64-linux`, `plugin-aarch64-macos`,
    `plugin-x86_64-windows.exe`) and `SHA256SUMS` over them. The action above does this.
-3. Anyone can install it by `owner/name`. To be on the reviewed list, open a pull request that
-   adds it to [`plugins/index.json`](../plugins/index.json).
+3. Anyone can install a public one by `owner/name`. To have it listed for every Otake, with
+   its icon and screenshots, open a pull request at
+   [igun997/otake-marketplace](https://github.com/igun997/otake-marketplace#list-your-plugin):
+   a folder with a `listing.json`, an icon and screenshots. The list takes the version from
+   your newest release by itself, so a new release needs no new pull request.
 
 A release that needs a newer Otake is not offered to an older one: its users keep the last
 release that runs for them and are offered the new one after they update Otake.

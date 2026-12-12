@@ -847,7 +847,8 @@ type Installed = {
     current: string;                 // the version that runs
     previous: string | null;         // the one before, kept as the way back
     approved: Approval;
-    listed: boolean;                 // on the list of reviewed plugins
+    listed: boolean;                 // from Otake's own marketplace: reviewed
+    marketplace: string | null;      // the id of the marketplace it was installed from
     automatic: boolean;              // updates by itself
     installed: number; updated: number; checked: number | null;   // unix ms
     available: null | { version: string; asks_more: boolean; approval: Approval; notes: string | null };
@@ -856,17 +857,40 @@ type Installed = {
   };
   settings: { key: string; label: string; hint: string | null; secret: boolean; set: boolean; value: string | null }[];
 };
-type Offer = { manifest: Manifest; approval: Approval; listed: boolean; notes: string | null };
-type Listed = { id: string; name: string; repository: string; description: string };
+type Offer = { manifest: Manifest; approval: Approval; listed: boolean; marketplace: string | null; notes: string | null };
+type Listed = {                      // a plugin as a marketplace lists it
+  id: string; name: string; repository: string;
+  description: string;               // one line
+  about: string;                     // a few paragraphs of plain text
+  author: string; categories: string[];
+  version: string | null;            // the newest release when the list was built
+  otake: string | null;              // the Otake versions that release runs on
+  icon: string | null;               // paths in the marketplace's repository:
+  screenshots: string[];             //   read them through the picture route
+  homepage: string | null;
+};
+type Marketplace = {
+  id: string;                        // "official" for Otake's own
+  name: string; description: string;
+  repository: string;                // "owner/name"
+  official: boolean;
+  private: boolean;                  // read with a token; the token is never answered
+  error: string | null;              // why its list could not be read now; `plugins` is then what was read before
+  plugins: Listed[];
+};
 ```
 
 All of these need an admin:
 
 | Route | Body | Answer |
 |---|---|---|
-| `GET /api/plugins` | | `{"otake": string, "installed": Installed[], "listed": Listed[]}`. `listed` is the list of reviewed plugins (`plugins/index.json` of the Otake repository) |
-| `GET /api/plugins/offer?repository=` | | `Offer`: the newest release of `owner/name` that runs on this Otake, read and checked but not installed. 404 when there is no such public repository, 400 `invalid` with the reason when no release can be installed |
-| `POST /api/plugins` | `{"repository": string, "approval": Approval}` | 201 `Installed`. `approval` is what the offer showed: 409 when the release asks for anything else, or when the plugin is installed already |
+| `GET /api/plugins?fresh=` | | `{"otake": string, "installed": Installed[], "marketplaces": Marketplace[], "listed": Listed[]}`. Otake's own marketplace comes first. A marketplace is read once an hour; `fresh=true` reads them all now. `listed` is what Otake's own lists, for apps from before there were marketplaces |
+| `GET /api/plugins/offer?repository=&marketplace=` | | `Offer`: the newest release of `owner/name` that runs on this Otake, read and checked but not installed. `marketplace` is the id of the one it was chosen from; without it the first marketplace that lists the repository is used. 404 when the repository cannot be read, 400 `invalid` with the reason when no release can be installed |
+| `POST /api/plugins` | `{"repository": string, "approval": Approval, "marketplace"?: string}` | 201 `Installed`. `approval` and `marketplace` are what the offer showed: 409 when the release asks for anything else, or when the plugin is installed already |
+| `POST /api/marketplaces` | `{"repository": string, "token"?: string}` | 201 `Marketplace`. The list is read first, with the token given: 404 when it cannot be read (a private one without a token), 400 when GitHub does not accept the token or the list is not one, 409 when it is a marketplace of this Otake already. The token is stored in `instance.toml` and never answered |
+| `PUT /api/marketplaces/{id}` | `{"token": string \| null}` | `Marketplace`, read with the new token. The token that worked stays when the new one does not |
+| `DELETE /api/marketplaces/{id}` | | 204. What was installed from it stays installed. 400 for Otake's own |
+| `GET /api/marketplaces/{id}/picture?path=` | | The bytes of an icon or a screenshot the marketplace lists, as `image/png`, `image/jpeg` or `image/webp`. 404 for a path its list does not name, 400 when the bytes are no such picture |
 | `PUT /api/plugins/{id}` | `{"automatic"?: bool, "settings"?: {key: string \| null}}` | `Installed`. A setting given as null or `""` is cleared; one that is not named stays. A secret is written and never answered: `set` says whether there is one |
 | `POST /api/plugins/{id}/check` | | `Installed`, after looking for a newer release |
 | `POST /api/plugins/{id}/update` | `{"approval"?: Approval}` | `Installed`. Installs `record.available`. 409 when it asks for more than was approved and `approval` is not exactly what it asks. A release that fails its checks leaves the running version alone and its reason in `record.note` |

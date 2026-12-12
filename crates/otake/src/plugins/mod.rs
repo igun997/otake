@@ -1340,6 +1340,13 @@ pub async fn command(config: &std::path::Path, command: Command) -> Result<(), S
     }
 }
 
+fn count(plugins: usize) -> String {
+    match plugins {
+        1 => "1 plugin".to_owned(),
+        n => format!("{n} plugins"),
+    }
+}
+
 /// Runs `otake plugin marketplace ...`. What it changes is written to the configuration; a
 /// running server takes it up when it next starts.
 async fn marketplace_command(
@@ -1357,11 +1364,11 @@ async fn marketplace_command(
                     (false, false) => "public",
                 };
                 println!(
-                    "{} ({}, {}, {kind}): {} plugins",
+                    "{} ({}, {}, {kind}): {}",
                     catalog.name,
                     catalog.id,
                     catalog.repository,
-                    catalog.plugins.len()
+                    count(catalog.plugins.len())
                 );
                 if let Some(error) = catalog.error {
                     println!("  It could not be read now: {error}");
@@ -1400,9 +1407,9 @@ async fn marketplace_command(
                 });
             instance.save().map_err(text)?;
             println!(
-                "Added {} with {} plugins. A running server shows it after a restart.",
+                "Added {} with {}. A running server shows it after a restart.",
                 catalog.name,
-                catalog.plugins.len()
+                count(catalog.plugins.len())
             );
             Ok(())
         }

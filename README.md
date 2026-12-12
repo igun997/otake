@@ -389,14 +389,21 @@ model you configured. The routes are in [docs/api.md](docs/api.md#agent).
 ### Plugins
 
 ```bash
-otake plugin install igun997/google-drive-otake   # or Settings, Installed plugins
+otake plugin search                  # or Settings, Plugin marketplace
+otake plugin install google-drive
 otake plugin list
 ```
 
-A plugin is a public repository on GitHub whose releases Otake installs and keeps up to date.
-Before installing, Otake shows what the plugin asks for: the hosts it may reach, whether it
-gets folders of a workspace, and the sign-in it needs. An update that asks for more waits for
-a yes, and the version before stays on disk as the way back.
+Plugins are chosen from a marketplace: the
+[Otake marketplace](https://github.com/igun997/otake-marketplace) lists the reviewed ones with
+their icons and screenshots, and anyone can list a plugin there with a pull request. A company
+adds a marketplace of its own, also a private one whose plugins live in private repositories,
+with a GitHub token that the server keeps.
+
+A plugin is a repository on GitHub whose releases Otake installs and keeps up to date.
+Before installing, Otake shows what the plugin is allowed to do: the addresses it may reach,
+whether it gets folders of a workspace, and the sign-in it needs. An update that asks for more
+waits for a yes, and the version before stays on disk as the way back.
 
 - It is installed once per Otake by an admin, then switched on per workspace (Settings,
   Plugins), where it is signed in and its folders are linked.

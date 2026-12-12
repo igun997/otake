@@ -1,10 +1,27 @@
 {
+  "name": "Otake marketplace",
+  "description": "Plugins for Otake that were reviewed before they were listed.",
   "plugins": [
     {
       "id": "google-drive",
       "name": "Google Drive",
       "repository": "igun997/google-drive-otake",
-      "description": "Keeps a Drive folder and a workspace folder in step, both ways."
+      "description": "Keeps a Google Drive folder and a workspace folder in step, both ways.",
+      "about": "Link a folder of your Google Drive to a folder of a workspace. A file added, changed, renamed, moved or deleted on one side is added, changed, renamed, moved or deleted on the other. What is deleted goes to the trash, in Drive and in Otake.\n\nGoogle Docs, Sheets and Slides arrive as Word, Excel and PowerPoint files. Everything that arrives is read and indexed by Otake like any other file, so you can search it and ask about it.\n\nA file changed on both sides keeps both versions. The agent of the workspace can search the Drive and sync the linked folders when you ask it to.\n\nYou sign in with your own Google account. The plugin runs in Otake's sandbox and reaches Google Drive and the folders you link, and nothing else. Setting it up needs a Google OAuth client of your own, which takes about five minutes; the plugin's page explains how.",
+      "author": "Otake",
+      "categories": [
+        "storage",
+        "sync"
+      ],
+      "version": "0.2.1",
+      "otake": ">=0.8.0",
+      "icon": "plugins/google-drive/icon.png",
+      "screenshots": [
+        "plugins/google-drive/screenshots/1-link-a-folder.png",
+        "plugins/google-drive/screenshots/2-its-settings.png",
+        "plugins/google-drive/screenshots/3-what-it-may-do.png"
+      ],
+      "homepage": "https://github.com/igun997/google-drive-otake#readme"
     }
   ]
 }

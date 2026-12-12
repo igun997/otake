@@ -557,7 +557,7 @@ impl Store {
                 "GitHub shows no {path} in {repository} to this token: the repository may be missing, or the token may not read it"
             )),
             (Error::NotFound(_), None) => Error::not_found(format!(
-                "there is no {path} in a public repository {repository}"
+                "there is no {path} in a public repository {repository}: a private marketplace needs an access token"
             )),
             (other, _) => other,
         })
