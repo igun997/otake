@@ -17,6 +17,11 @@ notes, what the agent remembers) to a pluggable knowledge engine. The default en
   recordings. It answers with figures, bars and tables drawn in the app, names the files it
   read, and changes files only through a plan you tick and apply; what it removes goes to the
   trash. What it learns about a workspace it keeps in that workspace's knowledge engine.
+- **Automation**: the agent has a browser of its own and a vault. It signs in to the sites you
+  name with passwords it never sees, reads what is there, fills in forms and takes pictures
+  of pages. A schedule runs a request by itself, every Monday at eight or once next Friday,
+  and does without asking only what you ticked for it. Tasks shows everything the agent did,
+  does and is going to do as a board or a list, and home says what waits for you.
 - **Notes**: Markdown, `[[wikilinks]]`, embeds, backlinks, tags, outline, graph, daily notes,
   quick switcher, command palette, Mermaid diagrams.
 - **Several workspaces at once**: each folder is a workspace with its own engine; switch
@@ -63,7 +68,7 @@ curl -fsSL https://raw.githubusercontent.com/igun997/otake/main/install.sh | sh
 The script downloads the AppImage of the latest release, checks it against the release's
 `SHA256SUMS`, and installs it as `~/.local/bin/otake`, with a menu entry. Start it with `otake`.
 The app stops when its window is closed. `OTAKE_BIN_DIR` picks another folder, and
-`OTAKE_VERSION=v0.12.0` another release.
+`OTAKE_VERSION=v0.13.0` another release.
 
 **Server and command line**, the same app headless and in the browser:
 
@@ -386,6 +391,45 @@ chat model that can call tools (Settings, Chat model, or the `OTAKE_LLM_*` varia
 The loop is [rig](https://rig.rs), an open source Rust SDK, speaking Chat Completions to the
 model you configured. The routes are in [docs/api.md](docs/api.md#agent).
 
+#### The browser and the vault
+
+Switch the browser on per workspace (Settings, Agent) and name the sites the agent may open.
+The browser is Obscura, a small browser without a window that Otake downloads once (Settings,
+Browser), or a Chrome you have installed. Each request gets a fresh one and starts signed
+out. You see what it did as steps and as pictures of the pages.
+
+- It reaches the internet only. Addresses of your own network (an intranet, `localhost`)
+  stay closed unless the admin opens them under Settings, Browser.
+- Passwords and keys go in the vault (Settings, Vault). You write one in and name the sites
+  it is for; from then on nobody reads it back. Otake types it into the page itself, only on
+  those sites, and the chat model sees "(filled)".
+- A secret asks first by default: the request stops with "May the agent sign in to
+  app.example.com with Sales portal?" and an admin allows it or not. Mark one "use it without
+  asking" for sign-ins the agent needs often.
+- Ask for a picture ("take a picture of the dashboard and keep it in Reports") and it is
+  taken of the whole page and saved as a file through the plan.
+
+What it does not do: download files from a site, read frames of another site inside a page,
+or pass a code sent to a phone or a puzzle that proves you are a person. It says so and stops.
+
+#### Schedules and tasks
+
+Schedules (in the sidebar) are requests the agent runs by itself: once, every day, on days of
+the week, on a day of the month, or every few hours. Make one with the form, or ask in plain
+words: "Every Monday at 8, read the sales dashboard and write the report." The page shows
+them as a calendar of the month, with what runs and what ran on each day, and as a list.
+
+Nobody is there when a schedule runs, so each one carries what it may do without asking:
+change files, use the browser, sign in with named secrets, let named plugins make their
+changes. Anything else it proposes waits for you. Nobody can tick more than they may do
+themselves, and that holds for a schedule the agent makes too: it gets at most what the person
+who asked could give it.
+
+Tasks (in the sidebar) is every request and every coming time with where it stands: needs
+action, running, scheduled, done, failed, as a board or as one list. What needs action (a
+question to answer, changes to review, a schedule that failed) can be dealt with right there,
+and is on home too.
+
 ### Plugins
 
 ```bash
@@ -452,6 +496,8 @@ engine, without uteke.
 |---|---|
 | ![Home](docs/screenshots/23-home.png) Home: the day's figures and a view the agent built, pinned | ![A plan](docs/screenshots/24-agent-plan.png) The agent proposes; nothing changes before Apply |
 | ![The agent at work](docs/screenshots/28-agent-working.png) The conversation over the page; a ring of colour circles the prompt while the agent works | ![The agent's page](docs/screenshots/29-agent-page.png) The agent's page: an answer drawn as figures, bars and a table |
+| ![The agent's browser](docs/screenshots/33-agent-browser.png) The agent signed in to a site with the vault, read it and took a picture of the page | ![Vault](docs/screenshots/34-vault.png) The vault: sign-ins the agent uses and nobody reads back |
+| ![Tasks](docs/screenshots/31-tasks.png) Tasks: what the agent does, did and is going to do, by status | ![Schedules](docs/screenshots/32-schedules.png) Schedules: requests the agent runs by itself, as a calendar |
 | ![A job](docs/screenshots/25-job.png) A recording being worked on, stage by stage | ![Phone](docs/screenshots/26-phone.png) On a phone: home, the agent, files, a folder's page |
 | ![Workspace picker](docs/screenshots/01-workspace-picker.png) First start: create, open or clone a workspace | ![First-run setup](docs/screenshots/02-setup-requirements.png) First-run setup: what is installed, what is missing |
 | ![Editor](docs/screenshots/04-editor-autocomplete.png) Editing with `[[` completion | ![Diagrams](docs/screenshots/05-diagrams.png) Tables and Mermaid diagrams |
@@ -469,7 +515,7 @@ The native app shows the same screens:
 | ![Native app, settings](docs/screenshots/18-desktop-settings.png) Settings | ![Native app, dark](docs/screenshots/19-desktop-dark.png) Dark appearance: the agent at work |
 | ![Native app, members](docs/screenshots/20-desktop-members.png) Members of a server's workspace, managed from the native app | ![Native app, email](docs/screenshots/21-desktop-email.png) The server's mail settings |
 | ![Native app, storage](docs/screenshots/22-desktop-storage.png) The server's storage: local or an S3 bucket such as Cloudflare R2 | ![Native app, home](docs/screenshots/27-desktop-home.png) Home in the native app, with a pinned view and the dock |
-| ![Native app, agent](docs/screenshots/30-desktop-agent.png) The conversation over the window in the native app | |
+| ![Native app, agent](docs/screenshots/30-desktop-agent.png) The conversation over the window in the native app | ![Native app, schedules](docs/screenshots/35-desktop-schedules.png) Schedules in the native app |
 
 ## Build
 
