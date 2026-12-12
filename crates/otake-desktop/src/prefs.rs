@@ -17,6 +17,8 @@ pub struct SavedTab {
     pub graph: bool,
     pub home: bool,
     pub agent: bool,
+    pub tasks: bool,
+    pub schedules: bool,
     pub folder: bool,
 }
 

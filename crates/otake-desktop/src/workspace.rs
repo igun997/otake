@@ -23,6 +23,9 @@ pub const GRAPH_KEY: &str = "\u{0}graph";
 pub const HOME_KEY: &str = "\u{0}home";
 /// The key of the agent's page. No file and no folder has this path.
 pub const AGENT_KEY: &str = "\u{0}agent";
+/// The keys of the pages of tasks and of schedules.
+pub const TASKS_KEY: &str = "\u{0}tasks";
+pub const SCHEDULES_KEY: &str = "\u{0}schedules";
 /// The prefix of a folder page's key, before the folder's path.
 pub const FOLDER_KEY: &str = "\u{0}folder:";
 /// The prefix of a plugin page's key, before the plugin's id and the view's id.
@@ -46,6 +49,10 @@ pub enum Target {
     Home,
     /// The agent's own page: the conversation in the page column.
     Agent,
+    /// What the agent does, did and is going to do, by status.
+    Tasks,
+    /// The requests the agent runs by itself, as a calendar and as a list.
+    Schedules,
     /// A folder's page. `key` is what tells the tab apart, see [`Target::folder`].
     Folder {
         path: String,
@@ -86,6 +93,8 @@ impl Target {
             Target::Graph => GRAPH_KEY,
             Target::Home => HOME_KEY,
             Target::Agent => AGENT_KEY,
+            Target::Tasks => TASKS_KEY,
+            Target::Schedules => SCHEDULES_KEY,
             Target::Folder { key, .. } => key,
             Target::Plugin { key, .. } => key,
         }
@@ -98,6 +107,8 @@ impl Target {
             Target::Graph
             | Target::Home
             | Target::Agent
+            | Target::Tasks
+            | Target::Schedules
             | Target::Folder { .. }
             | Target::Plugin { .. } => None,
         }
@@ -119,6 +130,8 @@ impl Target {
             Target::Graph => "Graph view".into(),
             Target::Home => "Home".into(),
             Target::Agent => "Agent".into(),
+            Target::Tasks => "Tasks".into(),
+            Target::Schedules => "Schedules".into(),
             Target::Folder { path, .. } => paths::basename(path).to_owned().into(),
             Target::Plugin { title, .. } => title.clone(),
         }
@@ -492,6 +505,14 @@ impl Workspace {
         self.open(Target::Agent, cx);
     }
 
+    pub fn open_tasks(&mut self, cx: &mut Context<Self>) {
+        self.open(Target::Tasks, cx);
+    }
+
+    pub fn open_schedules(&mut self, cx: &mut Context<Self>) {
+        self.open(Target::Schedules, cx);
+    }
+
     /// Opens a folder's page in a tab, or goes to its tab.
     pub fn open_folder(&mut self, path: &str, cx: &mut Context<Self>) {
         self.open(Target::folder(path), cx);
@@ -564,17 +585,19 @@ impl Workspace {
                     *path = paths::remap(path, from, to);
                     *key = format!("{FOLDER_KEY}{path}");
                 }
-                Target::Graph | Target::Home | Target::Agent | Target::Plugin { .. } => {}
+                Target::Graph
+                | Target::Home
+                | Target::Agent
+                | Target::Tasks
+                | Target::Schedules
+                | Target::Plugin { .. } => {}
             }
         }
         if let Some(active) = &mut self.active {
             if let Some(folder) = active.strip_prefix(FOLDER_KEY) {
                 *active = format!("{FOLDER_KEY}{}", paths::remap(folder, from, to));
-            } else if active != GRAPH_KEY
-                && active != HOME_KEY
-                && active != AGENT_KEY
-                && !active.starts_with(PLUGIN_KEY)
-            {
+            } else if !active.starts_with('\u{0}') {
+                // Every key that is not a file's path starts so.
                 *active = paths::remap(active, from, to);
             }
         }
@@ -651,6 +674,10 @@ impl Workspace {
                     Target::Home
                 } else if tab.agent {
                     Target::Agent
+                } else if tab.tasks {
+                    Target::Tasks
+                } else if tab.schedules {
+                    Target::Schedules
                 } else if tab.folder {
                     match self.kind_of(&tab.path) {
                         Some(Kind::Folder) => Target::folder(&tab.path),
@@ -683,7 +710,12 @@ impl Workspace {
                     self.entry(path).is_none() && !self.docs.dirty(path, cx)
                 }
                 Target::Folder { path, .. } => self.kind_of(path) != Some(Kind::Folder),
-                Target::Graph | Target::Home | Target::Agent | Target::Plugin { .. } => false,
+                Target::Graph
+                | Target::Home
+                | Target::Agent
+                | Target::Tasks
+                | Target::Schedules
+                | Target::Plugin { .. } => false,
             })
             .map(|tab| tab.key().to_owned())
             .collect();
@@ -707,6 +739,8 @@ impl Workspace {
                 graph: matches!(tab, Target::Graph),
                 home: matches!(tab, Target::Home),
                 agent: matches!(tab, Target::Agent),
+                tasks: matches!(tab, Target::Tasks),
+                schedules: matches!(tab, Target::Schedules),
                 folder: tab.folder_path().is_some(),
             })
             .collect();

@@ -19,7 +19,9 @@ use crate::assets::IconName;
 use crate::paths::{self, TreeRow};
 use crate::theme::{self, ActivePalette as _, Palette};
 use crate::ui::{self, Menu, Opens};
-use crate::workspace::{Target, Workspace, AGENT_KEY, GRAPH_KEY, HOME_KEY};
+use crate::workspace::{
+    Target, Workspace, AGENT_KEY, GRAPH_KEY, HOME_KEY, SCHEDULES_KEY, TASKS_KEY,
+};
 
 use super::file_menu;
 use super::Frame;
@@ -959,11 +961,40 @@ pub(super) fn render(
     let workspace = workspace_entity.read(cx);
     let open = workspace.active_key().unwrap_or_default().to_owned();
     let on = |key: &str| open == key;
-    let (home, agent_page, graph) = (
+    let (home, agent_page, graph, tasks, schedules) = (
+        workspace_entity.clone(),
+        workspace_entity.clone(),
         workspace_entity.clone(),
         workspace_entity.clone(),
         workspace_entity.clone(),
     );
+    // How many tasks need a person: said at the end of the row.
+    let needing = frame.agent.read(cx).needing();
+    let mut tasks_row = nav(
+        "nav-tasks",
+        IconName::ListChecks,
+        "Tasks",
+        on(TASKS_KEY),
+        &palette,
+        move |_, cx| tasks.update(cx, |workspace, cx| workspace.open_tasks(cx)),
+    );
+    if needing > 0 {
+        tasks_row = tasks_row.child(
+            div()
+                .min_w(px(18.))
+                .h(px(18.))
+                .px(px(5.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme::RADIUS_PILL)
+                .bg(palette.warn_soft)
+                .text_size(px(11.))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(palette.text)
+                .child(SharedString::from(needing.to_string())),
+        );
+    }
 
     div()
         .id("sidebar")
@@ -1000,6 +1031,15 @@ pub(super) fn render(
                     on(AGENT_KEY),
                     &palette,
                     move |_, cx| agent_page.update(cx, |workspace, cx| workspace.open_agent(cx)),
+                ))
+                .child(tasks_row)
+                .child(nav(
+                    "nav-schedules",
+                    IconName::CalendarClock,
+                    "Schedules",
+                    on(SCHEDULES_KEY),
+                    &palette,
+                    move |_, cx| schedules.update(cx, |workspace, cx| workspace.open_schedules(cx)),
                 ))
                 .child(nav(
                     "nav-search",

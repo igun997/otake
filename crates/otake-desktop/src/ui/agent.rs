@@ -413,7 +413,10 @@ pub fn plan(
     palette: &Palette,
 ) -> Div {
     let applied = run.plan.iter().all(|item| item.state != "proposed");
-    let tick_at = |index: usize| ticks.get(index).copied().unwrap_or(true);
+    // A scheduled run may have applied some by itself: only what is still proposed is to apply.
+    let tick_at = |index: usize| {
+        run.plan[index].state == "proposed" && ticks.get(index).copied().unwrap_or(true)
+    };
     let ticked = (0..run.plan.len()).filter(|&index| tick_at(index)).count();
     let mut rows = div().flex().flex_col();
     for (index, item) in run.plan.iter().enumerate() {

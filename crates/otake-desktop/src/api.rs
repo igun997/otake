@@ -654,6 +654,183 @@ pub struct Run {
     /// Files that came with the request, in the workspace.
     #[serde(default)]
     pub attached: Vec<String>,
+    /// The schedule that started it, when one did.
+    #[serde(default)]
+    pub origin: Option<Origin>,
+    /// What it stopped to ask a person.
+    #[serde(default)]
+    pub waiting: Option<Question>,
+    /// The pictures its browser took, oldest first.
+    #[serde(default)]
+    pub shots: Vec<Shot>,
+    /// Nothing more is wanted of what it left to do.
+    #[serde(default)]
+    pub dismissed: bool,
+}
+
+/// The schedule behind a run.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Origin {
+    pub schedule: String,
+    pub title: String,
+}
+
+/// What a run waits for a person to answer.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Question {
+    pub text: String,
+}
+
+/// A picture of a page a run's browser showed.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Shot {
+    pub file: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub url: String,
+    /// The agent took it on purpose.
+    #[serde(default)]
+    pub asked: bool,
+}
+
+/// What a schedule's runs may do with no person there.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+pub struct Grants {
+    #[serde(default)]
+    pub changes: bool,
+    #[serde(default)]
+    pub browser: bool,
+    /// Secrets of the vault, by name.
+    #[serde(default)]
+    pub secrets: Vec<String>,
+    /// Plugins, by id.
+    #[serde(default)]
+    pub plugins: Vec<String>,
+}
+
+/// A request the agent runs by itself. `when` is the JSON the API speaks (`kind` and its fields).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Schedule {
+    pub id: String,
+    pub title: String,
+    pub ask: String,
+    #[serde(default)]
+    pub scope: String,
+    pub when: Value,
+    /// `when` in words.
+    pub text: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub grants: Grants,
+    pub by: Option<Actor>,
+    #[serde(default)]
+    pub by_agent: bool,
+    /// Unix milliseconds, or none when it runs no more.
+    pub next: Option<i64>,
+    pub last: Option<i64>,
+    /// Why it did not run when it was due.
+    pub note: Option<String>,
+}
+
+/// One time a schedule runs.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Occurrence {
+    pub schedule: String,
+    pub at: i64,
+}
+
+/// What `GET /agent/schedules` answers.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SchedulePage {
+    pub schedules: Vec<Schedule>,
+    pub occurrences: Vec<Occurrence>,
+    /// The most the caller may let a schedule do.
+    pub may_grant: Grants,
+    /// Whether this workspace's agent has the browser.
+    pub browser: bool,
+}
+
+/// A run of the agent, or the next time of a schedule, with where it stands.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Task {
+    /// A run's id, or `schedule:<id>` for a time to come.
+    pub id: String,
+    /// `run` or `schedule`.
+    pub kind: String,
+    /// `scheduled`, `running`, `needs_action`, `done` or `failed`.
+    pub status: String,
+    pub title: String,
+    pub ask: String,
+    /// Unix milliseconds: when it started, or when it is due.
+    pub at: i64,
+    pub by: Option<Actor>,
+    /// Why it needs a person now.
+    pub needs: Option<String>,
+    pub question: Option<Question>,
+    pub error: Option<String>,
+    pub schedule: Option<Origin>,
+    /// A schedule's times, in words.
+    #[serde(default)]
+    pub when: Option<String>,
+    /// Changes of its plan nobody applied.
+    #[serde(default)]
+    pub changes: usize,
+}
+
+impl Task {
+    pub fn is_schedule(&self) -> bool {
+        self.kind == "schedule"
+    }
+
+    /// What the card is headed with.
+    pub fn name(&self) -> &str {
+        if self.title.is_empty() {
+            &self.ask
+        } else {
+            &self.title
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+struct TaskList {
+    tasks: Vec<Task>,
+}
+
+/// A secret of the vault: everything but its values.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Secret {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub note: String,
+    pub sites: Vec<String>,
+    /// `ask`: a person says yes each time; `free`: the agent uses it by itself.
+    pub agents: String,
+    /// The fields that hold a value: `username`, `password`, `value`.
+    pub fields: Vec<String>,
+    pub used: Option<i64>,
+}
+
+/// What the browser of the agents was found to be.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct BrowserFound {
+    pub engine: String,
+    pub path: Option<String>,
+    pub version: Option<String>,
+    #[serde(default)]
+    pub installable: bool,
+}
+
+/// What `GET /api/browser` answers: which browser the agents drive.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct BrowserInfo {
+    /// `obscura` or `chrome`.
+    pub engine: String,
+    pub path: String,
+    pub private_network: bool,
+    pub found: BrowserFound,
 }
 
 /// What `GET /agent` answers: the latest runs and whether the agent can answer at all.
@@ -691,6 +868,9 @@ pub struct Briefing {
     /// False when `since` is the latest changes rather than the last 24 hours.
     pub recent: bool,
     pub views: Vec<Run>,
+    /// The runs of the agent that need a person now.
+    #[serde(default)]
+    pub tasks: Vec<Task>,
 }
 
 /// What `GET /folder` answers: a folder's page.
@@ -2195,6 +2375,100 @@ impl Api {
             Self::of(ws, &format!("/agent/runs/{run}")),
             Vec::new(),
             Body::None,
+        )
+    }
+
+    /// Answers what a run stopped to ask: yes or no.
+    pub fn answer_run(&self, ws: &str, run: &str, allow: bool) -> Call<()> {
+        self.post(
+            Self::of(ws, &format!("/agent/runs/{run}/answer")),
+            json!({"allow": allow}),
+        )
+    }
+
+    /// Nothing more is wanted of what the run left to do.
+    pub fn dismiss_run(&self, ws: &str, run: &str) -> Call<Run> {
+        self.post(
+            Self::of(ws, &format!("/agent/runs/{run}/dismiss")),
+            json!({}),
+        )
+    }
+
+    /// A picture a run's browser took, as PNG.
+    pub fn run_shot(&self, ws: &str, run: &str, file: &str) -> Call<Vec<u8>> {
+        Box::pin(self.send(
+            Method::GET,
+            Self::of(ws, &format!("/agent/runs/{run}/shots/{file}")),
+            Vec::new(),
+            Body::None,
+        ))
+    }
+
+    /// Every run and every coming time of a schedule, with where each stands.
+    pub fn tasks(&self, ws: &str) -> Call<Vec<Task>> {
+        let call: Call<TaskList> = self.get(Self::of(ws, "/agent/tasks"));
+        Box::pin(async move { Ok(call.await?.tasks) })
+    }
+
+    /// The schedules, and the times they run between `from` and `to` (unix milliseconds).
+    pub fn schedules(&self, ws: &str, from: i64, to: i64) -> Call<SchedulePage> {
+        self.get_with(
+            Self::of(ws, "/agent/schedules"),
+            vec![("from", from.to_string()), ("to", to.to_string())],
+        )
+    }
+
+    /// Makes a schedule (`id` none) or changes one. `draft` names what is set.
+    pub fn save_schedule(&self, ws: &str, id: Option<&str>, draft: Value) -> Call<Schedule> {
+        match id {
+            Some(id) => self.put(Self::of(ws, &format!("/agent/schedules/{id}")), draft),
+            None => self.post(Self::of(ws, "/agent/schedules"), draft),
+        }
+    }
+
+    pub fn delete_schedule(&self, ws: &str, id: &str) -> Call<()> {
+        self.remove(Self::of(ws, &format!("/agent/schedules/{id}")))
+    }
+
+    /// Runs a schedule now, as it would run at its time.
+    pub fn run_schedule(&self, ws: &str, id: &str) -> Call<Run> {
+        self.post(
+            Self::of(ws, &format!("/agent/schedules/{id}/run")),
+            json!({}),
+        )
+    }
+
+    // ----- the vault and the agents' browser ------------------------------------
+
+    pub fn vault(&self, ws: &str) -> Call<Vec<Secret>> {
+        self.get(Self::of(ws, "/vault"))
+    }
+
+    /// Adds a secret (`id` none) or changes one. A field left out keeps its value.
+    pub fn save_secret(&self, ws: &str, id: Option<&str>, draft: Value) -> Call<Secret> {
+        match id {
+            Some(id) => self.put(Self::of(ws, &format!("/vault/{id}")), draft),
+            None => self.post(Self::of(ws, "/vault"), draft),
+        }
+    }
+
+    pub fn delete_secret(&self, ws: &str, id: &str) -> Call<()> {
+        self.remove(Self::of(ws, &format!("/vault/{id}")))
+    }
+
+    pub fn browser(&self) -> Call<BrowserInfo> {
+        self.get("/api/browser".into())
+    }
+
+    pub fn save_browser(
+        &self,
+        engine: &str,
+        path: &str,
+        private_network: bool,
+    ) -> Call<BrowserInfo> {
+        self.put(
+            "/api/browser".into(),
+            json!({"engine": engine, "path": path, "private_network": private_network}),
         )
     }
 

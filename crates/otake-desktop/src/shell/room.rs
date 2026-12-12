@@ -5,16 +5,18 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, svg, AnyElement, App, Context, Div, Entity, EventEmitter, Focusable as _, FontWeight,
-    PathPromptOptions, ScrollHandle, SharedString, Subscription, Window,
+    div, img, px, svg, AnyElement, App, AsyncApp, Context, Div, Entity, EventEmitter,
+    Focusable as _, FontWeight, Image, ObjectFit, PathPromptOptions, ScrollHandle, SharedString,
+    Subscription, WeakEntity, Window,
 };
 
 use crate::agent::{Agent, AgentChanged};
-use crate::api::Run;
+use crate::api::{Run, Shot};
 use crate::assets;
 use crate::assets::IconName;
 use crate::dialogs;
@@ -64,7 +66,21 @@ pub struct Room {
     /// How far the thread has got when it was last drawn: its runs, steps and answers, so that
     /// it follows what arrives.
     shown: usize,
+    /// The pictures the runs' browsers took, by run and file: `None` while one is on its way
+    /// or when it is no picture.
+    shots: HashMap<(String, String), Option<Arc<Image>>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The pictures of a run the thread shows: the ones the agent took on purpose, or else the
+/// last pages it saw.
+fn shown_shots(run: &Run) -> Vec<&Shot> {
+    let asked: Vec<&Shot> = run.shots.iter().filter(|shot| shot.asked).collect();
+    if !asked.is_empty() {
+        return asked;
+    }
+    let from = run.shots.len().saturating_sub(3);
+    run.shots[from..].iter().collect()
 }
 
 impl EventEmitter<RoomEvent> for Room {}
@@ -97,6 +113,7 @@ impl Room {
             let initial = !this.opened;
             this.opened = true;
             this.note_arrivals(initial, cx);
+            this.load_shots(cx);
             cx.notify();
         });
         let agent_loaded = agent.read(cx).state.is_some();
@@ -113,10 +130,93 @@ impl Room {
             scroll: ScrollHandle::new(),
             pin_bottom: true,
             shown: 0,
+            shots: HashMap::new(),
             _subscriptions: vec![submitted, following],
         };
         room.note_arrivals(true, cx);
+        room.load_shots(cx);
         room
+    }
+
+    /// Fetches the pictures of the runs that are done and not fetched yet.
+    fn load_shots(&mut self, cx: &mut Context<Self>) {
+        let wanted: Vec<(String, String)> = self
+            .agent
+            .read(cx)
+            .runs()
+            .iter()
+            .filter(|run| run.state == "done")
+            .flat_map(|run| {
+                shown_shots(run)
+                    .into_iter()
+                    .map(|shot| (run.id.clone(), shot.file.clone()))
+            })
+            .filter(|key| !self.shots.contains_key(key))
+            .collect();
+        for key in wanted {
+            let call = {
+                let workspace = self.workspace.read(cx);
+                workspace.api().run_shot(workspace.id(), &key.0, &key.1)
+            };
+            self.shots.insert(key.clone(), None);
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let image = call.await.ok().and_then(crate::plugins::picture);
+                this.update(cx, |this, cx| {
+                    this.shots.insert(key, image);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    /// The pictures of a run, side by side, each with the page it shows under it.
+    fn shot_strip(&self, run: &Run, palette: &Palette) -> Option<Div> {
+        let mut strip = div().flex().flex_wrap().gap(px(8.));
+        let mut any = false;
+        for shot in shown_shots(run) {
+            let key = (run.id.clone(), shot.file.clone());
+            let Some(Some(image)) = self.shots.get(&key) else {
+                continue;
+            };
+            any = true;
+            let name = if shot.title.is_empty() {
+                &shot.url
+            } else {
+                &shot.title
+            };
+            strip = strip.child(
+                div()
+                    .w(px(220.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(138.))
+                            .rounded(theme::RADIUS)
+                            .border_1()
+                            .border_color(palette.border)
+                            .bg(palette.bg_callout)
+                            .overflow_hidden()
+                            .child(
+                                img(image.clone())
+                                    .size_full()
+                                    .object_fit(ObjectFit::Contain),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(theme::TEXT_CAPTION)
+                            .text_color(palette.text_muted)
+                            .child(SharedString::from(name.clone())),
+                    ),
+            );
+        }
+        any.then_some(strip)
     }
 
     /// Shows the conversation as the sheet shows it when it opens: at its newest run, with the
@@ -612,6 +712,26 @@ impl Room {
         for run in &runs {
             let ticks = self.ticks.get(&run.id).cloned().unwrap_or_default();
             let mut part = div().flex().flex_col().gap(px(12.));
+            if let Some(origin) = &run.origin {
+                part = part.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(6.))
+                        .text_size(theme::TEXT_CAPTION)
+                        .text_color(palette.text_muted)
+                        .child(ui::icon(
+                            IconName::CalendarClock,
+                            px(14.),
+                            palette.text_muted,
+                        ))
+                        .child(SharedString::from(format!(
+                            "Started by the schedule {}",
+                            origin.title
+                        ))),
+                );
+            }
             part = part.child(parts::ask_bubble(
                 &run.ask,
                 &run.scope,
@@ -647,6 +767,43 @@ impl Room {
                         .text_color(palette.text_muted)
                         .child(ui::spinner(px(12.), palette.accent))
                         .child("Starting"),
+                );
+            }
+            if let Some(question) = &run.waiting {
+                // What the run stopped to ask, and the two answers.
+                let mut answers = div().flex().gap(px(8.));
+                for (label, allow) in [("Allow", true), ("Do not allow", false)] {
+                    let (agent, id) = (self.agent.clone(), run.id.clone());
+                    let mut button =
+                        ui::Button::new(SharedString::from(format!("answer:{allow}:{id}")))
+                            .label(label)
+                            .small()
+                            .on_click(move |_, cx| {
+                                agent.update(cx, |agent, cx| {
+                                    agent.answer_question(&id, allow, cx);
+                                });
+                            });
+                    if allow {
+                        button = button.primary();
+                    }
+                    answers = answers.child(button);
+                }
+                part = part.child(
+                    div()
+                        .w_full()
+                        .p(px(12.))
+                        .rounded(theme::RADIUS)
+                        .bg(palette.warn_soft)
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(theme::TEXT_UI)
+                                .text_color(palette.text)
+                                .child(SharedString::from(question.text.clone())),
+                        )
+                        .child(answers),
                 );
             }
             if run.state == "failed" {
@@ -696,6 +853,10 @@ impl Room {
                         ),
                 );
             } else if run.state != "running" {
+                // The pages it saw come before what it made of them.
+                if let Some(strip) = self.shot_strip(run, &palette) {
+                    part = part.child(strip);
+                }
                 part = part.child(parts::card(
                     run,
                     &ticks,
@@ -704,6 +865,22 @@ impl Room {
                     &self.arrivals,
                     cx,
                 ));
+                // What the plan still proposes can be left as it is: it then asks no more.
+                let open = !run.applying && run.plan.iter().any(|item| item.state == "proposed");
+                if open && !run.dismissed {
+                    let (agent, id) = (self.agent.clone(), run.id.clone());
+                    part = part.child(
+                        div().flex().child(
+                            ui::Button::new(SharedString::from(format!("leave:{id}")))
+                                .label("Leave the changes")
+                                .ghost()
+                                .small()
+                                .on_click(move |_, cx| {
+                                    agent.update(cx, |agent, cx| agent.dismiss(&id, cx));
+                                }),
+                        ),
+                    );
+                }
             }
             column = column.child(part);
         }

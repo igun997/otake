@@ -11,7 +11,9 @@ pub use note::toggle_mode;
 mod other;
 pub mod picker;
 pub mod reader;
+mod schedules;
 pub mod setup;
+mod tasks;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyView, App, Entity, Window};
@@ -37,6 +39,12 @@ pub fn build(
             .into(),
         Target::Agent => cx
             .new(|cx| room::Room::new(agent.clone(), workspace, room::Place::Page, window, cx))
+            .into(),
+        Target::Tasks => cx
+            .new(|cx| tasks::TasksView::new(workspace, agent.clone(), cx))
+            .into(),
+        Target::Schedules => cx
+            .new(|cx| schedules::SchedulesView::new(workspace, agent.clone(), window, cx))
             .into(),
         Target::Folder { path, .. } => cx
             .new(|cx| folder::FolderView::new(path.clone(), workspace, agent.clone(), cx))

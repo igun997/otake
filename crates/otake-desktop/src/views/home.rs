@@ -468,6 +468,9 @@ impl Render for HomeView {
             column = column.child(div().id(("plugin-card", index)).child(card.clone()));
         }
 
+        if !briefing.tasks.is_empty() {
+            column = column.child(self.needs(&briefing, &palette));
+        }
         if !briefing.waiting.is_empty() {
             column = column.child(self.waiting(&briefing, &palette, cx));
         }
@@ -568,6 +571,67 @@ impl HomeView {
             row = row.child(tile);
         }
         row
+    }
+
+    /// The card of what the agent needs a person for: a row per run, and the way to the tasks.
+    fn needs(&self, briefing: &Briefing, palette: &Palette) -> Div {
+        let mut rows = div().flex().flex_col();
+        for (index, task) in briefing.tasks.iter().enumerate() {
+            let what = task
+                .question
+                .as_ref()
+                .map(|question| question.text.clone())
+                .or_else(|| task.error.clone())
+                .or_else(|| task.needs.clone())
+                .unwrap_or_default();
+            let line = match &task.schedule {
+                Some(schedule) => format!("{} · {what}", schedule.title),
+                None => what,
+            };
+            let workspace = self.workspace.clone();
+            rows = rows.child(
+                div()
+                    .w_full()
+                    .py(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .border_b_1()
+                    .border_color(palette.border_table)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(theme::TEXT_UI)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.text)
+                                    .child(SharedString::from(task.name().to_owned())),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(theme::TEXT_CAPTION)
+                                    .text_color(palette.text_muted)
+                                    .child(SharedString::from(line)),
+                            ),
+                    )
+                    .child(
+                        Button::new(("needs-open", index))
+                            .label("Open")
+                            .ghost()
+                            .on_click(move |_, cx| {
+                                workspace.update(cx, |workspace, cx| workspace.open_tasks(cx));
+                            }),
+                    ),
+            );
+        }
+        card(palette)
+            .child(heading("The agent needs you", palette))
+            .child(div().mt(px(8.)).child(rows))
     }
 
     /// "Waiting for you": the files with a spellings check or a transcript to make. Review opens

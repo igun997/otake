@@ -8,7 +8,9 @@ pub mod sync;
 pub mod tokens;
 
 mod about;
+mod agent;
 mod appearance;
+mod browser;
 mod chat;
 mod draft;
 mod engine;
@@ -23,6 +25,7 @@ mod server;
 mod speech;
 mod storage;
 mod terms;
+mod vault;
 mod workspace_plugins;
 
 use std::collections::HashMap;
@@ -55,12 +58,15 @@ enum Section {
     Media,
     Speech,
     Chat,
+    Agent,
+    Vault,
     Files,
     Sync,
     WorkspacePlugins,
     Members,
     Mail,
     Storage,
+    Browser,
     Requirements,
     Tokens,
     Mcp,
@@ -78,6 +84,8 @@ const GROUPS: [(&str, &[Section]); 3] = [
             Section::Media,
             Section::Speech,
             Section::Chat,
+            Section::Agent,
+            Section::Vault,
             Section::Files,
             Section::Sync,
             Section::WorkspacePlugins,
@@ -91,6 +99,7 @@ const GROUPS: [(&str, &[Section]); 3] = [
     (
         "This Otake",
         &[
+            Section::Browser,
             Section::Requirements,
             Section::Tokens,
             Section::Mcp,
@@ -109,6 +118,9 @@ impl Section {
             Section::Media => "sec-media",
             Section::Speech => "sec-speech",
             Section::Chat => "sec-chat",
+            Section::Agent => "sec-agent",
+            Section::Vault => "sec-vault",
+            Section::Browser => "sec-browser",
             Section::Files => "sec-files",
             Section::WorkspacePlugins => "sec-workspace-plugins",
             Section::Sync => "sec-sync",
@@ -131,6 +143,9 @@ impl Section {
             Section::Media => "Media",
             Section::Speech => "Speech to text",
             Section::Chat => "Chat model",
+            Section::Agent => "Agent",
+            Section::Vault => "Vault",
+            Section::Browser => "Browser",
             Section::Files => "Files",
             Section::WorkspacePlugins => "Plugins",
             Section::Sync => "Sync",
@@ -216,6 +231,7 @@ struct Loaded {
     media: Entity<media::MediaForm>,
     speech: Entity<speech::SpeechForm>,
     chat: Entity<chat::ChatForm>,
+    agent: Entity<agent::AgentForm>,
     files: Entity<files::FilesForm>,
     _draft: Vec<Subscription>,
 }
@@ -316,6 +332,7 @@ impl SettingsDialog {
         let chat = cx.new(|cx| {
             chat::ChatForm::new(draft.clone(), workspace, workspace_id, editable, window, cx)
         });
+        let agent = cx.new(|cx| agent::AgentForm::new(draft.clone(), editable, window, cx));
         let files = cx.new(|cx| files::FilesForm::new(draft.clone(), editable, window, cx));
         if let Some(handle) = self.nav_focus.get(&self.active) {
             window.focus(handle, cx);
@@ -328,6 +345,7 @@ impl SettingsDialog {
             media,
             speech,
             chat,
+            agent,
             files,
             _draft: observing,
         });
@@ -408,6 +426,14 @@ impl SettingsDialog {
             Section::Tokens => cx
                 .new(|cx| tokens::TokensSection::new(workspace, window, cx))
                 .into(),
+            Section::Vault => cx
+                .new(|cx| vault::VaultSection::new(workspace, window, cx))
+                .into(),
+            Section::Browser => {
+                let requirements = self.requirements.clone();
+                cx.new(|cx| browser::BrowserSection::new(workspace, requirements, window, cx))
+                    .into()
+            }
             _ => return,
         };
         self.views.insert(section, view);
@@ -488,6 +514,7 @@ impl SettingsDialog {
             Section::Media => loaded.media.clone().into_any_element(),
             Section::Speech => loaded.speech.clone().into_any_element(),
             Section::Chat => loaded.chat.clone().into_any_element(),
+            Section::Agent => loaded.agent.clone().into_any_element(),
             Section::Files => loaded.files.clone().into_any_element(),
             Section::Requirements => {
                 requirements::list(&self.requirements, admin, cx).into_any_element()
@@ -500,6 +527,8 @@ impl SettingsDialog {
             | Section::Plugins
             | Section::Servers
             | Section::Tokens
+            | Section::Vault
+            | Section::Browser
             | Section::Members
             | Section::Mail
             | Section::Storage => match self.views.get(&section) {

@@ -5,7 +5,7 @@
 
 use gpui_kit::{AsyncApp, Context, Entity, EventEmitter, SharedString, Subscription, WeakEntity};
 
-use crate::api::{AgentState, Run};
+use crate::api::{AgentState, Run, Task};
 use crate::workspace::{Changed, Workspace};
 
 /// What the agent's model changed. Views that show the runs look again.
@@ -20,6 +20,9 @@ pub struct Agent {
     pub state: Option<AgentState>,
     /// Why the runs could not be read, when they could not.
     pub error: Option<SharedString>,
+    /// Every run and every coming time of a schedule, with where each stands. `None` until
+    /// the first answer comes in.
+    pub tasks: Option<Vec<Task>>,
     /// The scope a request goes to: "" for the whole workspace, else a folder path.
     pub scope: String,
     /// Files picked for the next request, by their path in the workspace.
@@ -45,6 +48,7 @@ impl Agent {
             workspace,
             state: None,
             error: None,
+            tasks: None,
             scope: String::new(),
             attached: Vec::new(),
             sending: 0,
@@ -87,8 +91,67 @@ impl Agent {
         }
     }
 
-    /// Reads the runs again.
+    /// How many tasks need a person now.
+    pub fn needing(&self) -> usize {
+        self.tasks.as_ref().map_or(0, |tasks| {
+            tasks
+                .iter()
+                .filter(|task| task.status == "needs_action")
+                .count()
+        })
+    }
+
+    /// Reads the tasks again.
+    fn load_tasks(&mut self, cx: &mut Context<Self>) {
+        let call = {
+            let workspace = self.workspace.read(cx);
+            workspace.api().tasks(workspace.id())
+        };
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let answer = call.await;
+            this.update(cx, |this, cx| {
+                // A failed read keeps the tasks known: the runs' own error says what is wrong.
+                if let Ok(tasks) = answer {
+                    this.tasks = Some(tasks);
+                    cx.emit(AgentChanged::Runs);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Answers what the run `id` stopped to ask. The run goes on, or ends, by itself.
+    pub fn answer_question(&mut self, id: &str, allow: bool, cx: &mut Context<Self>) {
+        let call = {
+            let workspace = self.workspace.read(cx);
+            workspace.api().answer_run(workspace.id(), id, allow)
+        };
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let answer = call.await;
+            this.update(cx, |this, cx| match answer {
+                Ok(()) => this.load(cx),
+                Err(error) => this.report(error.message, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Nothing more is wanted of what the run `id` left to do.
+    pub fn dismiss(&mut self, id: &str, cx: &mut Context<Self>) {
+        let call = {
+            let workspace = self.workspace.read(cx);
+            workspace.api().dismiss_run(workspace.id(), id)
+        };
+        self.answer(call, cx, replace);
+        self.load_tasks(cx);
+    }
+
+    /// Reads the runs and the tasks again.
     pub fn load(&mut self, cx: &mut Context<Self>) {
+        self.load_tasks(cx);
         let call = {
             let workspace = self.workspace.read(cx);
             workspace.api().agent(workspace.id())
