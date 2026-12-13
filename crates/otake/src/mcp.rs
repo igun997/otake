@@ -45,6 +45,11 @@ const MAX_RESULT_CHARS: usize = 60_000;
 const MAX_EDITS: usize = 50;
 /// Room kept inside that limit for a notice that the result was cut.
 const NOTICE_ROOM: usize = 400;
+/// Shortest part of a text `read` can be asked for, in characters.
+const PART_MIN: usize = 1000;
+/// A part ends on a line end when one is this near its limit, so that a row of a table is
+/// never split between two parts.
+const LINE_REACH: usize = 400;
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -1032,8 +1037,32 @@ fn tools() -> Vec<ToolDef> {
         ToolDef {
             name: "read",
             title: "Read",
-            description: "Read a note's Markdown, or the transcript, description or extracted text of an attachment (image, audio, video, PDF, Word or PowerPoint file). A note's answer also lists its tags, outgoing links and backlinks.",
-            input: schema(true, vec![("path", text(PATH))], &["path"]),
+            description: "Read a note's Markdown, or the transcript, description or extracted text of an attachment (image, audio, video, PDF, Word, PowerPoint or Excel file). A note's answer also lists its tags, outgoing links and backlinks. A long text comes in parts: an answer that is not the whole text says which characters it holds and the `from` that continues it.",
+            input: schema(
+                true,
+                vec![
+                    ("path", text(PATH)),
+                    (
+                        "from",
+                        whole(
+                            "Where the text starts, counted in characters from 0. An answer that was cut says the number to go on from.",
+                            0,
+                            u64::from(u32::MAX),
+                            0,
+                        ),
+                    ),
+                    (
+                        "max",
+                        whole(
+                            "Most characters of the text in one answer.",
+                            PART_MIN as u64,
+                            MAX_RESULT_CHARS as u64,
+                            MAX_RESULT_CHARS as u64,
+                        ),
+                    ),
+                ],
+                &["path"],
+            ),
             hints: READ_ONLY,
         },
         ToolDef {
@@ -1504,6 +1533,8 @@ enum Action {
     },
     Read {
         path: String,
+        from: usize,
+        max: usize,
     },
     History {
         path: String,
@@ -1592,9 +1623,7 @@ enum Action {
 impl Action {
     fn hint(&self) -> &'static str {
         match self {
-            Action::Read { .. } => {
-                "Search for the passage you need: each hit names its heading and a snippet."
-            }
+            Action::Read { .. } => "Ask for a smaller `max` and read on with `from`.",
             Action::List { .. } => "List a subfolder to see the rest.",
             Action::Search { .. } | Action::Similar { .. } => "Ask for a lower limit.",
             Action::Tags { .. } => "Ask for the notes of one tag.",
@@ -1632,6 +1661,8 @@ fn parse_call(name: &str, args: &Map<String, Value>) -> Result<Invocation, Strin
         }),
         "read" => in_workspace(Action::Read {
             path: required_text(args, "path")?,
+            from: number_arg(args, "from", 0, 0..=u32::MAX as usize)?,
+            max: number_arg(args, "max", MAX_RESULT_CHARS, PART_MIN..=MAX_RESULT_CHARS)?,
         }),
         "history" => in_workspace(Action::History {
             path: required_text(args, "path")?,
@@ -2010,7 +2041,7 @@ async fn session_tool(
             settings_output("Settings now", session.update_settings(next).await?)
         }
         Action::Search { query, mode, limit } => search(session, &query, mode, limit).await?,
-        Action::Read { path } => read(session, &checked(&path)?)?,
+        Action::Read { path, from, max } => read(session, &checked(&path)?, from, max)?,
         Action::History { path, limit } => history(session, &checked(&path)?, limit)?,
         Action::List { folder } => list(session, &folder_arg(&folder)?)?,
         Action::WriteNote {
@@ -2214,12 +2245,43 @@ async fn search(
     Ok(Output::with(text, to_json(&answer)))
 }
 
-fn read(session: &Session, path: &str) -> Result<Output, ApiError> {
+fn read(session: &Session, path: &str, from: usize, max: usize) -> Result<Output, ApiError> {
     if Kind::of(path) == Kind::Note {
         let doc = session.read_note(path)?;
-        Ok(note_output(&doc))
+        Ok(note_output(&doc, from, max))
     } else {
-        attachment(&session.meta(path)?)
+        attachment(&session.meta(path)?, from, max)
+    }
+}
+
+/// A part of a text: at most `max` characters from character `from`, and the notice that
+/// says which characters these are and where the text goes on. The whole text has no notice.
+pub(crate) fn excerpt(text: &str, from: usize, max: usize) -> String {
+    let total = text.chars().count();
+    if from >= total && from > 0 {
+        return format!("[Nothing from character {from}: the text has {total} characters.]");
+    }
+    let start = text
+        .char_indices()
+        .nth(from)
+        .map_or(text.len(), |(at, _)| at);
+    let (mut kept, cut) = prefix(&text[start..], max);
+    if cut {
+        if let Some(line_end) = kept.rfind('\n') {
+            if kept[line_end..].chars().count() <= LINE_REACH && line_end > 0 {
+                kept = &kept[..=line_end];
+            }
+        }
+    }
+    let end = from + kept.chars().count();
+    match (from, end < total) {
+        (0, false) => kept.to_owned(),
+        (_, true) => format!(
+            "{kept}\n\n[Part: characters {from} to {end} of {total}. Read again with `from` {end} for what follows, or search for the passage you need.]"
+        ),
+        (_, false) => {
+            format!("{kept}\n\n[Part: characters {from} to {end} of {total}, the end of the text.]")
+        }
     }
 }
 
@@ -2258,7 +2320,7 @@ fn history(session: &Session, path: &str, limit: usize) -> Result<Output, ApiErr
     ))
 }
 
-fn note_output(doc: &NoteDoc) -> Output {
+fn note_output(doc: &NoteDoc, from: usize, max: usize) -> Output {
     let header = format!(
         "Path: {}\nKind: note\nTitle: {}\nTags: {}\n\n",
         doc.path,
@@ -2268,20 +2330,13 @@ fn note_output(doc: &NoteDoc) -> Output {
     let trailer = trailer(&doc.meta);
     // The note is cut, never the links and backlinks after it.
     let room = MAX_RESULT_CHARS
-        .saturating_sub(header.chars().count() + trailer.chars().count() + NOTICE_ROOM);
-    let (body, cut) = prefix(&doc.content, room);
-    let notice = if cut {
-        format!(
-            "\n\n[Cut: the note has {} characters; the first {room} are shown. Search for the passage you need: each hit names its heading and a snippet.]",
-            doc.content.chars().count(),
-        )
-    } else {
-        String::new()
-    };
-    Output::text(format!("{header}{body}{notice}{trailer}"))
+        .saturating_sub(header.chars().count() + trailer.chars().count() + NOTICE_ROOM)
+        .min(max);
+    let body = excerpt(&doc.content, from, room);
+    Output::text(format!("{header}{body}{trailer}"))
 }
 
-fn attachment(meta: &FileMeta) -> Result<Output, ApiError> {
+fn attachment(meta: &FileMeta, from: usize, max: usize) -> Result<Output, ApiError> {
     if meta.kind == Kind::Folder {
         return Err(Error::invalid(format!(
             "{} is a folder: use list to see what it holds",
@@ -2290,6 +2345,7 @@ fn attachment(meta: &FileMeta) -> Result<Output, ApiError> {
         .into());
     }
     let mut header = format!("Path: {}\nKind: {}\n", meta.path, kind_name(meta.kind));
+    let trailer = trailer(meta);
     let body = match &meta.media {
         None => format!("{} has no text Otake can read.", meta.path),
         Some(media) => match (&media.text, &media.error) {
@@ -2297,7 +2353,10 @@ fn attachment(meta: &FileMeta) -> Result<Output, ApiError> {
                 if let Some(model) = &media.model {
                     header.push_str(&format!("Text from: {model}\n"));
                 }
-                text.clone()
+                let room = MAX_RESULT_CHARS
+                    .saturating_sub(header.chars().count() + trailer.chars().count() + NOTICE_ROOM)
+                    .min(max);
+                excerpt(text, from, room)
             }
             (None, Some(error)) => format!(
                 "{} has not been processed (media status: {}): {error}",
@@ -2309,7 +2368,7 @@ fn attachment(meta: &FileMeta) -> Result<Output, ApiError> {
             ),
         },
     };
-    Ok(Output::text(format!("{header}\n{body}{}", trailer(meta))))
+    Ok(Output::text(format!("{header}\n{body}{trailer}")))
 }
 
 /// Links out (notes only) and backlinks, each a section of the answer.
@@ -3380,5 +3439,53 @@ mod tests {
     fn cuts_never_split_a_character() {
         assert_eq!(prefix("ééé", 2), ("éé", true));
         assert_eq!(prefix("ab", 5), ("ab", false));
+    }
+
+    #[test]
+    fn a_long_text_is_read_in_parts_that_join_back_into_it() {
+        let text: String = (1..=400)
+            .map(|n| format!("| {n} | baris ke-{n} dengan é |\n"))
+            .collect();
+        let total = text.chars().count();
+        assert_eq!(
+            excerpt(&text, 0, total),
+            text,
+            "the whole text has no notice"
+        );
+
+        let (mut from, mut joined, mut parts) = (0, String::new(), 0);
+        loop {
+            let part = excerpt(&text, from, 1000);
+            let (body, notice) = part
+                .rsplit_once("\n\n[Part: characters ")
+                .expect("a part says which characters it holds");
+            assert!(body.ends_with('\n'), "a part ends on a line end: {body:?}");
+            joined.push_str(body);
+            parts += 1;
+            let end: usize = notice
+                .split(" to ")
+                .nth(1)
+                .and_then(|rest| rest.split(' ').next())
+                .and_then(|end| end.parse().ok())
+                .expect("where the part ends");
+            assert!(
+                notice.starts_with(&format!("{from} to {end} of {total}")),
+                "{notice}"
+            );
+            if notice.contains("the end of the text") {
+                break;
+            }
+            assert!(notice.contains(&format!("`from` {end} ")), "{notice}");
+            from = end;
+        }
+        assert_eq!(joined, text);
+        assert!(parts > 5, "{parts} parts");
+        assert_eq!(
+            excerpt(&text, total + 5, 1000),
+            format!(
+                "[Nothing from character {}: the text has {total} characters.]",
+                total + 5
+            )
+        );
     }
 }

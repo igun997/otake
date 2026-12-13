@@ -712,6 +712,65 @@ async fn the_rules_and_the_attached_files_reach_the_model_which_decodes_what_it_
     assert!(second.contains("PO harus disetujui"), "{second}");
 }
 
+/// A file longer than one answer is read to its end: each part says where the next starts.
+#[tokio::test]
+async fn a_long_file_is_read_in_parts_to_its_end() {
+    let (harness, script) = Harness::scripted(vec![
+        calls("read", json!({"path": "Long.md"})),
+        calls("read", json!({"path": "Long.md", "from": 24000})),
+        calls("decode", json!({"path": "Inbox/long.txt", "from": 24000})),
+        says("Read to the end."),
+    ])
+    .await;
+    let session = harness.state.session(&harness.id).await.unwrap();
+    let mut text: String = (1..=600)
+        .map(|n| format!("Baris {n}: barang diterima sesuai PO dan dicatat.\n"))
+        .collect();
+    text.push_str("Butir terakhir: PM-C-23.\n");
+    let length = text.chars().count();
+    assert!(length > 24_000 && length < 36_000, "{length}");
+    session.create_note("Long.md", &text).await.unwrap();
+    std::fs::create_dir_all(harness.file("Inbox")).unwrap();
+    std::fs::write(harness.file("Inbox/long.txt"), &text).unwrap();
+    session
+        .rescan(vec!["Inbox/long.txt".to_owned()])
+        .await
+        .unwrap();
+
+    let (status, started) = harness
+        .send(
+            Method::POST,
+            "/agent/runs",
+            Some(json!({"ask": "Read the long files to their end"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    let done = harness.settled(started["id"].as_str().unwrap()).await;
+    assert_eq!(done["state"], "done", "{done}");
+
+    let seen = script.seen.lock().unwrap().clone();
+    // The first part: the start of the note, and where to go on.
+    let first = seen[1].to_string();
+    assert!(first.contains("Baris 1: barang diterima"), "{first}");
+    assert!(first.contains("[Part: characters 0 to "), "{first}");
+    assert!(first.contains("Read again with `from` "), "{first}");
+    assert!(!first.contains("Butir terakhir"), "{first}");
+    // The last part of the note, then of the file `decode` reads.
+    for (request, what) in [(&seen[2], "read"), (&seen[3], "decode")] {
+        let last = request["messages"]
+            .as_array()
+            .and_then(|messages| messages.last())
+            .map(Value::to_string)
+            .unwrap_or_default();
+        assert!(last.contains("Butir terakhir: PM-C-23."), "{what}: {last}");
+        assert!(
+            last.contains("[Part: characters 24000 to "),
+            "{what}: {last}"
+        );
+        assert!(last.contains(", the end of the text.]"), "{what}: {last}");
+    }
+}
+
 /// An admin token for the harness's server, beside its device token.
 fn admin_of(harness: &Harness) -> String {
     harness

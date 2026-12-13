@@ -27,6 +27,9 @@ pub(crate) const PLUGIN_CALL: &str = "plugin:";
 
 /// Longest result of a reading tool given to the model, in characters.
 const RESULT_MAX: usize = 6000;
+/// Most characters of one file's text that `read` and `decode` give the model at a time. A
+/// longer text is read on in parts, each saying where the next one starts.
+const READ_PART: usize = 12_000;
 const TITLE_MAX: usize = 160;
 const FACT_MAX: usize = 500;
 const WHY_MAX: usize = 300;
@@ -232,6 +235,17 @@ impl Ctx {
                 self.check_scope(&path)?;
             }
         }
+        let room = if name == "read" {
+            // The text comes in parts of this run's size; the header, the notice of the part
+            // and the links after it come on top.
+            let asked = map.get("max").and_then(Value::as_u64);
+            if asked.is_none_or(|max| max > READ_PART as u64) {
+                map.insert("max".into(), json!(READ_PART));
+            }
+            READ_PART + RESULT_MAX
+        } else {
+            RESULT_MAX
+        };
         let mut invocation = mcp::invocation_of(name, &map).map_err(invalid)?;
         // Whatever workspace the model names, this run's is the one it reads.
         invocation.workspace = Some(self.session.id());
@@ -240,7 +254,7 @@ impl Ctx {
             .map_err(|e| failed(e.message()))?;
         Ok(ToolOutput::text(format!(
             "{}\n\n{}",
-            cut(&output.text, RESULT_MAX),
+            cut(&output.text, room),
             self.reminder()
         )))
     }
@@ -418,9 +432,14 @@ impl Ctx {
                 "done" => {
                     let text = media.text.clone().unwrap_or_default();
                     let model = media.model.as_deref().unwrap_or("Otake's reader");
+                    let from = map.get("from").and_then(Value::as_u64).unwrap_or(0);
                     return Ok(ToolOutput::text(format!(
                         "Text of {path}, read by {model}:\n\n{}\n\n{}",
-                        cut(&text, RESULT_MAX),
+                        mcp::excerpt(
+                            &text,
+                            usize::try_from(from).unwrap_or(usize::MAX),
+                            READ_PART
+                        ),
                         self.reminder()
                     )));
                 }
@@ -584,7 +603,11 @@ fn tool(
 /// Every tool the agent's model is given, for one run.
 pub(crate) async fn build(ctx: &Ctx) -> Result<Vec<DynamicTool>, String> {
     let mut tools = Vec::new();
-    for (name, description, schema) in definitions(&READ_TOOLS) {
+    for (name, description, mut schema) in definitions(&READ_TOOLS) {
+        if name == "read" {
+            schema["properties"]["max"]["maximum"] = json!(READ_PART);
+            schema["properties"]["max"]["default"] = json!(READ_PART);
+        }
         tools.push(tool(name, description, schema, ctx)?);
     }
     for (name, description, schema) in definitions(&PROPOSING) {
@@ -619,13 +642,18 @@ pub(crate) async fn build(ctx: &Ctx) -> Result<Vec<DynamicTool>, String> {
         "Read a file with Otake's own readers and get its text: a Word, PowerPoint or Excel file, a picture \
 (described), or a recording (transcribed, with its speakers). It waits a little for the text to be made; a long \
 recording takes longer and is then said to be on its way. Use it for a file that `read` says is not processed, \
-and for the files a person attached to the request."
+and for the files a person attached to the request. A long text comes in parts: an answer that is not the whole \
+text says which characters it holds and the `from` that continues it."
             .into(),
         json!({
             "type": "object",
             "additionalProperties": false,
             "required": ["path"],
-            "properties": {"path": {"type": "string", "minLength": 1}},
+            "properties": {
+                "path": {"type": "string", "minLength": 1},
+                "from": {"type": "integer", "minimum": 0, "default": 0,
+                         "description": "Where the text starts, counted in characters from 0."},
+            },
         }),
         ctx,
     )?);

@@ -696,7 +696,7 @@ A request can bring files: put them in the workspace first (the upload routes), 
 
 When the settings name a rules file (`rules.file`), its text is part of what the agent is told: it files, names and makes documents by it.
 
-The agent's tools: `search`, `read`, `list`, `tags`, `similar`, `history` and `recall` read at once; `decode` reads a file with Otake's own readers (the text of a Word, PowerPoint or Excel file, the description of a picture, the transcript of a recording), making that text now when it is not there and waiting up to 150 seconds for it; `show` gives the answer; `remember` keeps a fact; `write_note`, `append_note`, `edit_note`, `move`, `delete`, `process_media`, `create_minutes` and `daily_note` only add a line to the plan. `schedules`, `schedule_set` and `schedule_remove` read, make, change and remove [schedules](#schedules) at once, without a plan. With the browser switched on, the `browser_*` tools and `secrets` are added, see [The agent's browser](#the-agents-browser).
+The agent's tools: `search`, `read`, `list`, `tags`, `similar`, `history` and `recall` read at once; `decode` reads a file with Otake's own readers (the text of a Word, PowerPoint or Excel file, the description of a picture, the transcript of a recording), making that text now when it is not there and waiting up to 150 seconds for it; `read` and `decode` give a long text in parts of 12,000 characters, each saying where the next one starts (`from`); `show` gives the answer; `remember` keeps a fact; `write_note`, `append_note`, `edit_note`, `move`, `delete`, `process_media`, `create_minutes` and `daily_note` only add a line to the plan. `schedules`, `schedule_set` and `schedule_remove` read, make, change and remove [schedules](#schedules) at once, without a plan. With the browser switched on, the `browser_*` tools and `secrets` are added, see [The agent's browser](#the-agents-browser).
 
 | Route | Body | Answer |
 |---|---|---|
@@ -1131,7 +1131,7 @@ name; it may be left out while exactly one workspace is registered):
 |---|---|---|
 | `list_workspaces` | | names, ids, and whether each is open |
 | `search` | `query`, `mode`?, `limit`? | hits with path, title, snippet |
-| `read` | `path` | a note's Markdown, or the transcript/description/text of an attachment, plus tags, links and backlinks |
+| `read` | `path`, `from`?, `max`? | a note's Markdown, or the transcript/description/text of an attachment, plus tags, links and backlinks. A text longer than `max` characters (60,000 unless given) comes in parts: the answer says which characters it holds and the `from` that continues it |
 | `list` | `folder`? | entries below a folder |
 | `history` | `path`, `limit`? | who changed a file and when, newest first |
 | `write_note` | `path`, `content`, `overwrite`? | creates a note; replaces one only with `overwrite` |
