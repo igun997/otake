@@ -712,6 +712,33 @@ async fn the_rules_and_the_attached_files_reach_the_model_which_decodes_what_it_
     assert!(second.contains("PO harus disetujui"), "{second}");
 }
 
+/// Looking something up in the system behind a plugin is a step each, so a run that has a
+/// plugin's tools gets the longer limit and finishes where thirty steps would stop it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_with_a_plugins_tools_may_take_more_than_thirty_steps() {
+    let mut script: Vec<Reply> = (0..34).map(|_| calls("sample_count", json!({}))).collect();
+    script.push(says("Looked it all up."));
+    let harness = Harness::new(script).await;
+    crate::plugins::testing::with_sample(&harness.state, &harness.id, &[""], |manifest| manifest)
+        .await;
+    let (status, started) = harness
+        .send(
+            Method::POST,
+            "/agent/runs",
+            Some(json!({"ask": "Check every record with the sample"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    let done = harness.settled(started["id"].as_str().unwrap()).await;
+    assert_eq!(done["state"], "done", "{done}");
+    assert!(
+        done["steps"]
+            .as_array()
+            .is_some_and(|steps| steps.len() >= 34),
+        "{done}"
+    );
+}
+
 /// A file longer than one answer is read to its end: each part says where the next starts.
 #[tokio::test]
 async fn a_long_file_is_read_in_parts_to_its_end() {

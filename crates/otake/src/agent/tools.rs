@@ -53,7 +53,8 @@ pub(super) type Outcome = Result<ToolOutput, ToolExecutionError>;
 
 /// Most model calls one run may make, counting the first and those after tool results.
 pub(crate) const MAX_TURNS: usize = 30;
-/// A run that works a web page, or that nobody watches, takes more steps: a click is one.
+/// A run that works a web page or a system behind a plugin, or that nobody watches, takes
+/// more steps: a click or a lookup is one.
 pub(crate) const LONG_TURNS: usize = 60;
 
 /// What a run's tools work with: the executor, the workspace, who asked, and the run itself.
@@ -600,8 +601,8 @@ fn tool(
     ))
 }
 
-/// Every tool the agent's model is given, for one run.
-pub(crate) async fn build(ctx: &Ctx) -> Result<Vec<DynamicTool>, String> {
+/// Every tool the agent's model is given, for one run, and whether a plugin's are among them.
+pub(crate) async fn build(ctx: &Ctx) -> Result<(Vec<DynamicTool>, bool), String> {
     let mut tools = Vec::new();
     for (name, description, mut schema) in definitions(&READ_TOOLS) {
         if name == "read" {
@@ -701,7 +702,9 @@ of the remembered facts it belongs with (the ids that recall gives)."
     for (name, description, schema) in planner::definitions() {
         tools.push(tool(name, description.to_owned(), schema, ctx)?);
     }
-    for offered in plugins::tools::offered(&ctx.state, &ctx.session).await {
+    let offered = plugins::tools::offered(&ctx.state, &ctx.session).await;
+    let plugins = !offered.is_empty();
+    for offered in offered {
         let description = format!("{}: {}", offered.plugin, offered.tool.description);
         // A model is given an object schema, whatever the plugin wrote.
         let mut schema = offered.tool.schema;
@@ -717,7 +720,7 @@ of the remembered facts it belongs with (the ids that recall gives)."
             tools.push(tool(&offered.name, description, schema, ctx)?);
         }
     }
-    Ok(tools)
+    Ok((tools, plugins))
 }
 
 /// What a run is, beyond its workspace: said in the prompt.

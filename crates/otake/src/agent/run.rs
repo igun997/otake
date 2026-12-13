@@ -108,7 +108,8 @@ fn finish(stored: &mut Stored, outcome: Result<String, String>) {
 }
 
 /// The rig agent loop: the workspace's chat model, the tools, the preamble,
-/// at most [`MAX_TURNS`] model calls. Returns the model's final text.
+/// at most [`MAX_TURNS`] model calls, or [`LONG_TURNS`] for a run that takes many small
+/// steps. Returns the model's final text.
 async fn answer(job: Job) -> Result<String, String> {
     let Job { ctx, ask } = job;
     let llm = ctx.session.chat_model();
@@ -124,7 +125,8 @@ async fn answer(job: Job) -> Result<String, String> {
         unattended: ctx.grants.is_some(),
         applies: ctx.grants.as_ref().is_some_and(|grants| grants.changes),
     };
-    let turns = if manner.browser || manner.unattended {
+    let (definitions, plugins) = tools::build(&ctx).await?;
+    let turns = if manner.browser || manner.unattended || plugins {
         LONG_TURNS
     } else {
         MAX_TURNS
@@ -139,7 +141,6 @@ async fn answer(job: Job) -> Result<String, String> {
         &memories,
         manner,
     );
-    let definitions = tools::build(&ctx).await?;
     let agent = AgentBuilder::new(model)
         .preamble(preamble)
         .dynamic_tools(definitions)
