@@ -6,6 +6,7 @@
 //! facts of every part are extracted side by side, and the minutes are
 //! written from those extracts.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -406,6 +407,65 @@ fn unwrap_fence(text: &str) -> &str {
     rest.strip_suffix("```").unwrap_or(rest).trim()
 }
 
+/// The level of a heading line: 2 for `## Title`.
+fn heading_level(line: &str) -> Option<usize> {
+    let level = line.bytes().take_while(|byte| *byte == b'#').count();
+    ((1..=6).contains(&level) && line[level..].starts_with(' ')).then_some(level)
+}
+
+/// The minutes with one title and their parts right under it, at `##`.
+///
+/// A writer that is shown a company's own minutes sometimes takes that document's heading
+/// levels over: a second `#` under the title, or parts that begin at `###`. The outline a
+/// reader moves through then shows two documents, or no parts at all. Half of the minutes
+/// written from one company's example came out that way.
+fn leveled(text: &str) -> Cow<'_, str> {
+    let mut titles = 0;
+    let mut shallowest = None;
+    let mut fenced = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        } else if !fenced {
+            match heading_level(line) {
+                Some(1) => titles += 1,
+                Some(level) => shallowest = Some(shallowest.map_or(level, |s: usize| s.min(level))),
+                None => {}
+            }
+        }
+    }
+    let up = shallowest.map_or(0, |level| level - 2);
+    if titles <= 1 && up == 0 {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + titles);
+    let mut titled = false;
+    let mut fenced = false;
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        }
+        let Some(level) = heading_level(line).filter(|_| !fenced) else {
+            out.push_str(line);
+            continue;
+        };
+        let to = match level {
+            1 if titled => 2,
+            1 => {
+                titled = true;
+                1
+            }
+            level => level - up,
+        };
+        out.extend(std::iter::repeat_n('#', to));
+        out.push_str(&line[level..]);
+    }
+    Cow::Owned(out)
+}
+
 /// The screen a line of the minutes marks, when the line is a marker and
 /// nothing else.
 fn marked(line: &str) -> Option<usize> {
@@ -599,7 +659,7 @@ pub async fn write(
     Ok(format!(
         "{}{}\n",
         front_matter(request, &date),
-        unwrap_fence(&body)
+        leveled(unwrap_fence(&body))
     ))
 }
 
@@ -710,6 +770,32 @@ mod tests {
             facts.contains("does not tell the speakers apart"),
             "{facts}"
         );
+    }
+
+    #[test]
+    fn the_minutes_have_one_title_and_their_parts_right_under_it() {
+        // A second title under the first becomes a part.
+        assert_eq!(
+            leveled(
+                "# Notulen\n\n# Informasi rapat\n\n| a | b |\n\n## 1. Peserta\n\n### 1.1 Gudang\n"
+            ),
+            "# Notulen\n\n## Informasi rapat\n\n| a | b |\n\n## 1. Peserta\n\n### 1.1 Gudang\n"
+        );
+        // Parts that begin two levels down come up, and what is under them with them.
+        assert_eq!(
+            leveled("# Notulen\n\n### Peserta\n\n#### Gudang\n\n### Keputusan\n"),
+            "# Notulen\n\n## Peserta\n\n### Gudang\n\n## Keputusan\n"
+        );
+        // A line of a diagram or of code is not a heading, and a tag is not one either.
+        let diagram =
+            "# Notulen\n\n# Alur\n\n```mermaid\n# bukan judul\nflowchart TD\n```\n\n#gudang\n";
+        assert_eq!(
+            leveled(diagram),
+            "# Notulen\n\n## Alur\n\n```mermaid\n# bukan judul\nflowchart TD\n```\n\n#gudang\n"
+        );
+        // Minutes that are in order are not written again.
+        let fine = "# Notulen\n\n## 1. Peserta\n\n### 1.1 Gudang\n\n## 2. Keputusan\n";
+        assert!(matches!(leveled(fine), Cow::Borrowed(text) if text == fine));
     }
 
     #[test]
