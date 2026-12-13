@@ -2388,8 +2388,72 @@ fn note_output(doc: &NoteDoc, from: usize, max: usize) -> Output {
     let room = MAX_RESULT_CHARS
         .saturating_sub(header.chars().count() + trailer.chars().count() + NOTICE_ROOM)
         .min(max);
-    let body = excerpt(&doc.content, from, room);
+    let body = match short_minutes(&doc.content, from, room) {
+        Some(short) => short,
+        None => excerpt(&doc.content, from, room),
+    };
     Output::text(format!("{header}{body}{trailer}"))
+}
+
+/// Long minutes read from their start, at a glance: every part, without what stands under
+/// its third-level headings (the discussion of each topic, the diagrams), and where each of
+/// those starts.
+///
+/// The decisions, the action items and the open points of a meeting stand after the
+/// discussion, in the last third of the text. A reader that takes one part of each of
+/// eight minutes sees none of them, and reports as undecided what a meeting settled. The
+/// short form is what one reading of each has to give. `None` when the text is not minutes,
+/// fits into `room` whole, is not read from its start, or has too much left even so.
+fn short_minutes(content: &str, from: usize, room: usize) -> Option<String> {
+    let total = content.chars().count();
+    if from != 0 || total <= room {
+        return None;
+    }
+    let note = otake_core::markdown::parse(content);
+    if note.properties.get("type").map(String::as_str) != Some("minutes") {
+        return None;
+    }
+    let mut headings = note.headings.iter().peekable();
+    let mut short = String::with_capacity(room);
+    let mut left_out = Vec::new();
+    let (mut at, mut under) = (0, false);
+    for (index, line) in content.split_inclusive('\n').enumerate() {
+        let heading = headings.next_if(|heading| heading.line == index + 1);
+        if let Some(heading) = heading {
+            under = heading.level > 2;
+            if under {
+                left_out.push((at, heading));
+            }
+        }
+        if heading.is_some() || !under {
+            short.push_str(line);
+        }
+        at += line.chars().count();
+    }
+    // Up to three parts: the tables of a long meeting are half of its minutes, and they are
+    // what the reader came for.
+    if left_out.is_empty() || short.chars().count() > room * 3 {
+        return None;
+    }
+    let mut notice = format!(
+        "\n\n[The short form of long minutes: every part, without what stands under its {} \
+third-level headings (the discussion of each topic, the diagrams). The whole text has {total} \
+characters. To read one of them in full, read again with `from` set to the character it starts at:",
+        left_out.len()
+    );
+    for (at, heading) in left_out.iter().take(MOST_HEADINGS) {
+        let (title, _) = prefix(&heading.text, 60);
+        notice.push_str(&format!(" \"{title}\" {at};"));
+    }
+    notice.pop();
+    if left_out.len() > MOST_HEADINGS {
+        notice.push_str(&format!(
+            ", and {} more after it",
+            left_out.len() - MOST_HEADINGS
+        ));
+    }
+    notice.push_str(".]");
+    Some(format!("{}{notice}", short.trim_end()))
 }
 
 fn attachment(meta: &FileMeta, from: usize, max: usize) -> Result<Output, ApiError> {
@@ -3549,6 +3613,43 @@ mod tests {
     fn cuts_never_split_a_character() {
         assert_eq!(prefix("ééé", 2), ("éé", true));
         assert_eq!(prefix("ab", 5), ("ab", false));
+    }
+
+    #[test]
+    fn long_minutes_are_read_in_their_short_form_first() {
+        let talk = "Gudang menjelaskan cara kerja hari ini dengan rinci. ".repeat(30);
+        let minutes = format!(
+            "---\ntype: minutes\ndate: 2026-04-30\n---\n\n# Notulen gudang\n\n## 1. Pembahasan\n\n\
+| No | Topik |\n|---|---|\n| 1 | Penerimaan |\n\n### 1.1 Penerimaan\n\n{talk}\n\n### 1.2 Retur\n\n{talk}\n\n\
+## 2. Keputusan\n\n| D-01 | Penerimaan tidak boleh melebihi PO |\n\n## 3. Poin terbuka\n\n- Toleransi timbangan.\n"
+        );
+        let short = short_minutes(&minutes, 0, 1000).expect("minutes longer than a part");
+        // Every part and the title of every topic are there, with what the meeting decided
+        // and left open; what was said under a topic is not.
+        for kept in [
+            "| 1 | Penerimaan |",
+            "### 1.1 Penerimaan",
+            "### 1.2 Retur",
+            "| D-01 | Penerimaan tidak boleh melebihi PO |",
+            "- Toleransi timbangan.",
+        ] {
+            assert!(short.contains(kept), "{kept} is missing: {short}");
+        }
+        assert!(!short.contains("Gudang menjelaskan"), "{short}");
+        // A topic is read in full from the character the notice gives.
+        let at = minutes[..minutes.find("### 1.2 Retur").unwrap()]
+            .chars()
+            .count();
+        assert!(short.ends_with(&format!("\"1.2 Retur\" {at}.]")), "{short}");
+        assert!(excerpt(&minutes, at, 1000).starts_with("### 1.2 Retur\n\nGudang menjelaskan"));
+        // Read on from a character, minutes come as any text does; so does a note that is
+        // not minutes, and minutes that fit whole.
+        assert_eq!(short_minutes(&minutes, at, 1000), None);
+        assert_eq!(
+            short_minutes(&minutes.replace("type: minutes", "type: note"), 0, 1000),
+            None
+        );
+        assert_eq!(short_minutes(&minutes, 0, minutes.len()), None);
     }
 
     #[test]
