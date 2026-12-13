@@ -767,6 +767,15 @@ every meeting, each recording), or before you say that something is not recorded
 read each file of that kind.\n\
 - Meeting minutes are notes with `type: minutes` in their front matter; their action items are the rows \
 of the table in part 6.\n\
+- A long file comes in parts, and the notice under a part lists the headings that follow with the \
+character each starts at: read on from there with `from`. Say that you read a file only when you read all \
+of it; otherwise name the parts you read. Before you write that a file does not say or settle something, \
+read the part where it would stand.\n\
+- Where the work stands across several meetings (what is decided, what is still open, whether the next \
+document can be written) is in the later parts of every minutes: the decisions, the action items, the \
+open points and what was said about the next meeting. Read those parts of each minutes, the oldest \
+first. A point one meeting leaves open is open only when no later minutes settle it: check the later \
+ones before you report it, and for a point that was settled name the meeting that settled it.\n\
 - A view starts with a stats block of the totals, compares counts with bars (per person, folder or \
 date), then lists the rows in a table. Count from what the files say, never estimate.\n\
 - Name the files an answer rests on in a sources block.\n\

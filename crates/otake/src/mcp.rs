@@ -2259,6 +2259,56 @@ fn read(session: &Session, path: &str, from: usize, max: usize) -> Result<Output
     }
 }
 
+/// Most headings a notice lists.
+const MOST_HEADINGS: usize = 40;
+
+/// What a notice says about the rest of a text: its headings from character `from` on and
+/// the character each starts at, so that a reader goes straight to the part it needs. The
+/// decisions of a meeting stand near the end of its minutes; a reader that is told only
+/// "there is more" tends to stop at the first part. Empty for a text without headings.
+fn headings_from(text: &str, from: usize) -> String {
+    let headings = otake_core::markdown::parse(text).headings;
+    if headings.is_empty() {
+        return String::new();
+    }
+    // Where every heading's line starts, in characters.
+    let mut starts = Vec::with_capacity(headings.len());
+    let mut wanted = headings.iter().peekable();
+    let mut at = 0;
+    for (index, line) in text.split_inclusive('\n').enumerate() {
+        let Some(heading) = wanted.peek() else {
+            break;
+        };
+        if heading.line == index + 1 {
+            starts.push((at, *heading));
+            wanted.next();
+        }
+        at += line.chars().count();
+    }
+    let rest: Vec<_> = starts.into_iter().filter(|(at, _)| *at >= from).collect();
+    // The parts of the document; what stands under them only when it has no parts.
+    let parts: Vec<_> = rest.iter().filter(|(_, h)| h.level <= 2).collect();
+    let listed: Vec<_> = if parts.is_empty() {
+        rest.iter().collect()
+    } else {
+        parts
+    };
+    if listed.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(" Headings in what follows, each with the character it starts at:");
+    for (at, heading) in listed.iter().take(MOST_HEADINGS) {
+        let (title, _) = prefix(&heading.text, 60);
+        out.push_str(&format!(" \"{title}\" {at};"));
+    }
+    out.pop();
+    if listed.len() > MOST_HEADINGS {
+        out.push_str(&format!(", and {} more", listed.len() - MOST_HEADINGS));
+    }
+    out.push('.');
+    out
+}
+
 /// A part of a text: at most `max` characters from character `from`, and the notice that
 /// says which characters these are and where the text goes on. The whole text has no notice.
 pub(crate) fn excerpt(text: &str, from: usize, max: usize) -> String {
@@ -2282,7 +2332,8 @@ pub(crate) fn excerpt(text: &str, from: usize, max: usize) -> String {
     match (from, end < total) {
         (0, false) => kept.to_owned(),
         (_, true) => format!(
-            "{kept}\n\n[Part: characters {from} to {end} of {total}. Read again with `from` {end} for what follows, or search for the passage you need.]"
+            "{kept}\n\n[Part: characters {from} to {end} of {total}. Read again with `from` {end} for what follows, or search for the passage you need.{}]",
+            headings_from(text, end)
         ),
         (_, false) => {
             format!("{kept}\n\n[Part: characters {from} to {end} of {total}, the end of the text.]")
@@ -3498,6 +3549,35 @@ mod tests {
     fn cuts_never_split_a_character() {
         assert_eq!(prefix("ééé", 2), ("éé", true));
         assert_eq!(prefix("ab", 5), ("ab", false));
+    }
+
+    #[test]
+    fn a_part_of_a_long_text_names_the_headings_that_follow() {
+        let filler = "kalimat pengisi é. ".repeat(40);
+        let text = format!(
+            "# Notulen\n\n## 1. Peserta\n\n{filler}\n\n## 2. Pembahasan\n\n### 2.1 Gudang\n\n{filler}\n\n\
+```\n## bukan judul\n```\n\n## 3. Keputusan\n\n{filler}\n"
+        );
+        let at = |title: &str| text[..text.find(title).unwrap()].chars().count();
+        // The parts of the document that follow, not what stands under them, and no line
+        // of a code block.
+        let first = excerpt(&text, 0, 700);
+        assert!(
+            first.ends_with(&format!(
+                " Headings in what follows, each with the character it starts at: \
+\"2. Pembahasan\" {}; \"3. Keputusan\" {}.]",
+                at("## 2. Pembahasan"),
+                at("## 3. Keputusan")
+            )),
+            "{first}"
+        );
+        // The character given is where reading on starts at that heading.
+        let decisions = excerpt(&text, at("## 3. Keputusan"), 700);
+        assert!(decisions.starts_with("## 3. Keputusan\n"), "{decisions}");
+        // A document without parts names what it has.
+        let flat = format!("### Satu\n\n{filler}\n\n### Dua\n\n{filler}\n");
+        let part = excerpt(&flat, 0, 300);
+        assert!(part.contains("starts at: \"Dua\" "), "{part}");
     }
 
     #[test]
