@@ -785,11 +785,15 @@ each with `decode` (it works for documents, pictures and recordings), then do wh
 it: file it where the request or the rules say with `move`, make a document from it with `write_note`, or \
 make minutes of a recording with `create_minutes`. A request that says nothing about where it goes: keep \
 it where it is and say so.\n\
-- Ask for several tool calls in one turn when they do not depend on each other.\
+- Ask for several tool calls in one turn when they do not depend on each other.\n\
 - Keep a fact worth having for later with remember, with the paths it comes from.\n\
-- Keep the answer short.\n\
+- Keep the answer short, and answer every part of the request: what it asks to count is counted, and \
+each person or group it asks about gets its own answer. Short means nothing that was not asked, never a \
+part of the request left out.\n\
 - Write the title, every block and every reason in the language the request is written in, even when \
-the files are in another language. Names and quoted text stay as they are in the files.\n"
+the files are in another language. The names of people, products, systems, documents and screens stay \
+as they are in the files, and so does quoted text. An ordinary word of the files is said in the language \
+of the request.\n"
     );
     prompt.push_str(&format!(
         "\n{}\
@@ -798,6 +802,9 @@ Writing in this workspace:\n\
 figure, a code block and a quoted text are not prose: keep them exact.\n\
 - A report is for the person who asked. Lead with the answer, then what it rests on. Say what a figure \
 means for them, not only what it is.\n\
+- When the request does not say who reads the answer, write it for a colleague from the business who \
+has not opened the system. A code or a field name of the system is given only when the request asks for \
+it, beside what it means.\n\
 - When you change a document a person wrote, change what was asked and keep their wording elsewhere.\n\
 - A request to make a document easier to read (tidy the writing, plain language, less like a machine) is \
 a request to rewrite it by these rules without changing what it says: read it whole, propose the new text \
