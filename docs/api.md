@@ -663,7 +663,10 @@ type PlanItem = {
   why: string;         // one short line
   state: "proposed" | "done" | "skipped" | "failed";
   error?: string;      // when failed
+  more?: boolean;      // there is more to it than its line (the text of a note, what a plugin is sent): see the plan route
 };
+
+type PlanPart = { label: string; text: string };  // one part of a change in full, as it will be written or sent
 
 type Run = {
   id: string;
@@ -703,6 +706,7 @@ The agent's tools: `search`, `read`, `list`, `tags`, `similar`, `history` and `r
 | `GET /api/w/{id}/agent` | | `{"runs": Run[], "busy": bool, "ready": bool, "suggestions": string[]}`: the latest 50 runs, oldest first. `ready` is false without a chat model. `suggestions`: three or four short requests that fit the workspace |
 | `POST /api/w/{id}/agent/runs` | `{"ask": string, "scope"?: string, "attachments"?: string[]}` | 202 with the `Run` in state `running`; the run goes on in the background. 400 for an empty ask, one over 2000 characters or more than 10 attachments, 404 for a `scope` that is not a folder or an attachment that is not a file of the workspace, 409 `conflict` while a run of this workspace is going, 503 `unavailable` without a chat model. Needs write access |
 | `GET /api/w/{id}/agent/runs/{run}` | | `Run`, 404 |
+| `GET /api/w/{id}/agent/runs/{run}/plan/{item}` | | `{parts: PlanPart[]}`: the change at index `item` of the plan in full, for a person to read before applying it. `write_note` gives the note, `append_note` what is added, `edit_note` each replacement ("Replaced" then "With", or "Taken out"), a plugin's tool everything it is sent: the short arguments together, one to a line, then each long one (code, a list) under its own name. Empty for a change its line says whole (a move, a removal). 404 `no such change` past the end of the plan |
 | `POST /api/w/{id}/agent/runs/{run}/apply` | `{"items": number[]}` (indexes of the plan items to do) | 202 with the `Run` (`applying: true`). Items not listed become `skipped`. The listed items run in order as the caller of this request, each becoming `done` or `failed`; one failure does not stop the rest. 409 when the plan was applied before or the run is not `done`; 400 for an index that is not in the plan. Needs write access |
 | `POST /api/w/{id}/agent/runs/{run}/answer` | `{"allow": bool}` | 204: the run goes on with the answer. 409 when it waits for nothing (admin) |
 | `POST /api/w/{id}/agent/runs/{run}/dismiss` | | `Run` with `dismissed: true`: what it left to do (changes not applied, a failure nobody saw) asks for a person no more. Needs write access |

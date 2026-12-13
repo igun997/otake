@@ -1062,7 +1062,7 @@ fn sample_run(value: serde_json::Value) -> crate::api::Run {
 /// done run with every block and a plan, a plan mid-apply with one failed row, and the
 /// states of the room and of a job.
 fn agent_sections(cx: &App) -> Vec<AnyElement> {
-    use crate::ui::agent::{self as parts, Arrivals, Handlers};
+    use crate::ui::agent::{self as parts, Arrivals, Full, Fulls, Handlers};
     use crate::views::home::{self, WaitingAct};
 
     let palette = cx.palette().clone();
@@ -1074,6 +1074,7 @@ fn agent_sections(cx: &App) -> Vec<AnyElement> {
         ask: std::rc::Rc::new(|_, _, _, _| {}),
         remove: std::rc::Rc::new(|_, _, _| {}),
         tick: std::rc::Rc::new(|_, _, _, _, _| {}),
+        full: std::rc::Rc::new(|_, _, _, _| {}),
     };
     let view = sample_run(serde_json::json!({
         "id": "view", "ask": "Open action items", "scope": "", "by": null, "started": 0,
@@ -1111,6 +1112,23 @@ fn agent_sections(cx: &App) -> Vec<AnyElement> {
         ],
         "applying": true, "error": null, "pinned": false
     }));
+    // A plan whose changes can be read in full: one folded, one open.
+    let sending = sample_run(serde_json::json!({
+        "id": "sending", "ask": "Guard the receipts", "scope": "", "by": null, "started": 0,
+        "state": "done", "steps": ["Reading the specification"], "title": "A directive is proposed",
+        "blocks": [{"type": "text", "text": "The directive refuses a receipt over its order."}],
+        "plan": [
+            {"verb": "Append", "what": "Specifications/Receipts.md", "why": "The decisions of this build", "state": "proposed", "more": true},
+            {"verb": "Epicor Kinetic", "what": "Create the data directive ReceiptGuard on RcvDtl (switched off)", "why": "Every way of saving is guarded", "state": "proposed", "more": true}
+        ],
+        "applying": false, "error": null, "pinned": false
+    }));
+    let sent: Vec<crate::api::PlanPart> = serde_json::from_value(serde_json::json!([
+        {"label": "Sent to the plugin", "text": "group: ZDemo_Receipts\nname: ReceiptGuard\ntable: RcvDtl"},
+        {"label": "code", "text": "foreach (var row in ttRcvDtl)\n{\n    if (row.PONum <= 0 || row.VendorQty <= 0) continue;\n    var release = Db.PORel.FirstOrDefault(x => x.Company == row.Company && x.PONum == row.PONum && x.POLine == row.POLine && x.PORelNum == row.PORelNum);\n    if (release != null && row.VendorQty > release.RelQty)\n        throw new Ice.BLException(\"The receipt is over its order.\");\n}"}
+    ]))
+    .expect("sample parts");
+    let open_full: Fulls = [(1, Full::Read(sent))].into_iter().collect();
     let figures = [
         ("Action items".to_owned(), Some(9)),
         ("Spellings to check".to_owned(), Some(7)),
@@ -1148,7 +1166,16 @@ fn agent_sections(cx: &App) -> Vec<AnyElement> {
         cx,
         vec![
             band.into_any_element(),
-            parts::card(&view, &[], false, &handlers, &Arrivals::default(), cx).into_any_element(),
+            parts::card(
+                &view,
+                &[],
+                &Fulls::default(),
+                false,
+                &handlers,
+                &Arrivals::default(),
+                cx,
+            )
+            .into_any_element(),
             home::waiting_card(&waiting, &palette, act).into_any_element(),
             home::card(&palette)
                 .child(home::heading("Since yesterday", &palette))
@@ -1208,11 +1235,30 @@ fn agent_sections(cx: &App) -> Vec<AnyElement> {
                 .into_any_element(),
             parts::steps_fold(&applying, true, &Arrivals::default(), &palette, |_, _| {})
                 .into_any_element(),
-            parts::card(&view, &[true], true, &handlers, &Arrivals::default(), cx)
-                .into_any_element(),
+            parts::card(
+                &view,
+                &[true],
+                &Fulls::default(),
+                true,
+                &handlers,
+                &Arrivals::default(),
+                cx,
+            )
+            .into_any_element(),
             parts::card(
                 &applying,
                 &[true, true, true],
+                &Fulls::default(),
+                true,
+                &handlers,
+                &Arrivals::default(),
+                cx,
+            )
+            .into_any_element(),
+            parts::card(
+                &sending,
+                &[true, true],
+                &open_full,
                 true,
                 &handlers,
                 &Arrivals::default(),

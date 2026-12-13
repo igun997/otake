@@ -496,6 +496,8 @@ export const api = {
   agentRun: (ask: string, scope: string, attachments: string[] = []) =>
     request<Run>(wsUrl('/agent/runs'), { json: { ask, scope, attachments } }),
   agentRunGet: (run: string) => request<Run>(wsUrl(`/agent/runs/${run}`)),
+  agentPlanItem: (run: string, item: number) =>
+    request<{ parts: PlanPart[] }>(wsUrl(`/agent/runs/${run}/plan/${item}`)),
   agentApply: (run: string, items: number[]) => request<Run>(wsUrl(`/agent/runs/${run}/apply`), { json: { items } }),
   agentPin: (run: string, pinned: boolean) =>
     request<Run>(wsUrl(`/agent/runs/${run}/pin`), { method: 'PUT', json: { pinned } }),
@@ -577,7 +579,12 @@ export type PlanItem = {
   why: string;
   state: 'proposed' | 'done' | 'skipped' | 'failed';
   error?: string;
+  /** There is more to it than its line: the text of a note, the code a plugin is sent. */
+  more?: boolean;
 };
+
+/** One part of a change in full: what it is, and its text as it will be written or sent. */
+export type PlanPart = { label: string; text: string };
 
 /** One request to the agent and what came of it. */
 export type Run = {

@@ -70,7 +70,12 @@ impl HomeView {
                 }
             },
         );
-        let handlers = parts::handlers(&workspace, &agent, Rc::new(|_, _, _, _, _| {}));
+        let handlers = parts::handlers(
+            &workspace,
+            &agent,
+            Rc::new(|_, _, _, _, _| {}),
+            Rc::new(|_, _, _, _| {}),
+        );
         let mut view = HomeView {
             workspace,
             handlers,
@@ -461,7 +466,15 @@ impl Render for HomeView {
         }
 
         for (index, run) in briefing.views.iter().enumerate() {
-            let shown = parts::card(run, &[], false, &self.handlers, &Arrivals::default(), cx);
+            let shown = parts::card(
+                run,
+                &[],
+                &Default::default(),
+                false,
+                &self.handlers,
+                &Arrivals::default(),
+                cx,
+            );
             column = column.child(div().id(("view", index)).child(shown));
         }
         for (index, card) in self.cards.iter().enumerate() {

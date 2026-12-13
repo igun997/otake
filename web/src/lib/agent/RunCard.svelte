@@ -7,6 +7,7 @@
   import { session } from '../stores/session.svelte';
   import { toasts } from '../stores/toasts.svelte';
   import Blocks from './Blocks.svelte';
+  import PlanFull from './PlanFull.svelte';
 
   // `view`: the card alone, as home shows a pinned view (no request, no steps, no plan).
   let { run, view = false }: { run: Run; view?: boolean } = $props();
@@ -134,6 +135,7 @@
               {:else if index === working}
                 <span class="mark"><span class="spinner" role="img" aria-label="Working"></span></span>
               {/if}
+              {#if item.more}<PlanFull run={run.id} {index} />{/if}
             </li>
           {/each}
         </ul>
@@ -457,8 +459,9 @@
 
   .plan-item {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-start;
-    gap: 8px;
+    gap: 0 8px;
     padding: 10px 0;
     border-bottom: 1px solid var(--border);
     transition: opacity 200ms ease-out;

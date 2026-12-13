@@ -619,6 +619,21 @@ pub struct PlanItem {
     pub state: String,
     #[serde(default)]
     pub error: Option<String>,
+    /// There is more to it than its line: the text of a note, the code a plugin is sent.
+    #[serde(default)]
+    pub more: bool,
+}
+
+/// One part of a change in full: what it is, and its text as it will be written or sent.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PlanPart {
+    pub label: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+struct PlanFull {
+    parts: Vec<PlanPart>,
 }
 
 /// A run of the agent: one request and what came of it.
@@ -2351,6 +2366,13 @@ impl Api {
             Self::of(ws, "/agent/runs"),
             json!({"ask": ask, "scope": scope, "attachments": attachments}),
         )
+    }
+
+    /// One change of a run's plan in full: what it writes or sends.
+    pub fn plan_item(&self, ws: &str, run: &str, item: usize) -> Call<Vec<PlanPart>> {
+        let call: Call<PlanFull> =
+            self.get(Self::of(ws, &format!("/agent/runs/{run}/plan/{item}")));
+        Box::pin(async move { Ok(call.await?.parts) })
     }
 
     /// Applies the plan items at `items` (their indexes); the others are skipped.

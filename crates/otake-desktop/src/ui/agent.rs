@@ -10,12 +10,12 @@ use std::time::Duration;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     div, hsla, linear_color_stop, linear_gradient, px, relative, Animation, AnimationExt as _,
-    AnyElement, App, Background, Div, ElementId, Entity, FontWeight, Hsla, Pixels, SharedString,
-    Window,
+    AnyElement, App, Background, Div, ElementId, Entity, FontFeatures, FontWeight, Hsla, Pixels,
+    SharedString, Window,
 };
 
 use crate::agent::Agent;
-use crate::api::{Block, PlanItem, Run};
+use crate::api::{Block, PlanItem, PlanPart, Run};
 use crate::assets::IconName;
 use crate::theme::{self, ActivePalette as _, Palette};
 use crate::ui;
@@ -39,6 +39,20 @@ pub type AskFn = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
 pub type RemoveFn = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 /// What a part calls with a run, a plan item's index, whether it is ticked, and the window.
 pub type TickFn = Rc<dyn Fn(&str, usize, bool, &mut Window, &mut App)>;
+/// What a part calls with a run and a plan item's index to open or fold that change in full.
+pub type FullFn = Rc<dyn Fn(&str, usize, &mut Window, &mut App)>;
+
+/// A change of a plan a person opened in full: the text of a note it writes, the code a
+/// plugin is sent. The run carries a line per change; this is read when it is opened.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Full {
+    Reading,
+    Read(Vec<PlanPart>),
+    Failed(SharedString),
+}
+
+/// The changes of one run that are open in full, by their index in the plan.
+pub type Fulls = HashMap<usize, Full>;
 
 /// What the parts do when the person acts on them. A run's plan, its pin and the
 /// file a source names are the agent's own; the window fills these in.
@@ -55,6 +69,8 @@ pub struct Handlers {
     pub remove: RemoveFn,
     /// Ticks or unticks a plan item of a run.
     pub tick: TickFn,
+    /// Opens a plan item of a run in full, or folds it again.
+    pub full: FullFn,
 }
 
 /// Which parts arrived while the person watches, so that they animate. Parts
@@ -408,6 +424,7 @@ fn tick_box(checked: bool, palette: &Palette) -> Div {
 pub fn plan(
     run: &Run,
     ticks: &[bool],
+    fulls: &Fulls,
     handlers: &Handlers,
     animate: bool,
     palette: &Palette,
@@ -429,10 +446,12 @@ pub fn plan(
             index,
             item,
             tick,
+            fulls.get(&index),
             palette,
             run.applying,
             &run_id,
             tick_handler,
+            handlers.full.clone(),
         )
         .when(!proposed, |row| row.opacity(0.92));
         rows = rows.child(arriving(row, row_id, animate));
@@ -495,16 +514,116 @@ pub fn plan(
     column
 }
 
+/// The most of a change shown at once, in pixels: past it the block scrolls.
+const FULL_MAX_H: f32 = 360.;
+
+/// A change in full: "Show in full" that opens and folds, and under it each part with its
+/// name and its text set as code, as it will be written or sent.
+fn plan_full(
+    index: usize,
+    full: Option<&Full>,
+    palette: &Palette,
+    run_id: &str,
+    handler: FullFn,
+) -> Div {
+    let hover = palette.text;
+    let run = run_id.to_owned();
+    let line = div()
+        .id(ElementId::from(SharedString::from(format!(
+            "full:{run_id}:{index}"
+        ))))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_size(theme::TEXT_SMALL)
+        .text_color(palette.text_muted)
+        .cursor_pointer()
+        .hover(move |style| style.text_color(hover))
+        .on_click(move |_, window, cx| handler(&run, index, window, cx))
+        .child(ui::icon(
+            if full.is_some() {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            },
+            px(12.),
+            palette.text_muted,
+        ))
+        .child("Show in full");
+    let mut column = div()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .pt(px(4.))
+        .child(div().flex().child(line));
+    let note = |text: SharedString, color| {
+        div()
+            .text_size(theme::TEXT_SMALL)
+            .text_color(color)
+            .child(text)
+    };
+    match full {
+        None => {}
+        Some(Full::Reading) => column = column.child(note("Reading…".into(), palette.text_muted)),
+        Some(Full::Failed(error)) => column = column.child(note(error.clone(), palette.danger)),
+        Some(Full::Read(parts)) => {
+            for (at, part) in parts.iter().enumerate() {
+                column = column.child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.text_muted)
+                                .child(SharedString::from(part.label.clone())),
+                        )
+                        .child(
+                            div()
+                                .id(ElementId::from(SharedString::from(format!(
+                                    "full:{run_id}:{index}:{at}"
+                                ))))
+                                .min_w_0()
+                                .max_h(px(FULL_MAX_H))
+                                .overflow_y_scroll()
+                                .px(px(12.))
+                                .py(px(10.))
+                                .rounded(theme::RADIUS)
+                                .border_1()
+                                .border_color(palette.border)
+                                .bg(palette.bg_code)
+                                .font_family(theme::FONT_MONO)
+                                // Read sign by sign before it is applied: `!=` stays two.
+                                .font_features(FontFeatures::disable_ligatures())
+                                .text_size(px(12.5))
+                                .line_height(relative(1.5))
+                                .text_color(palette.text)
+                                .child(SharedString::from(part.text.clone())),
+                        ),
+                );
+            }
+        }
+    }
+    column
+}
+
 /// One row of the plan: the checkbox, the verb in 600 and what it acts on, the target and the
 /// reason under it, and the state at the right while the plan applies.
+#[allow(clippy::too_many_arguments)]
 fn plan_row(
     index: usize,
     item: &PlanItem,
     tick: bool,
+    full: Option<&Full>,
     palette: &Palette,
     applying: bool,
     run_id: &str,
     tick_handler: TickFn,
+    full_handler: FullFn,
 ) -> Div {
     let mut text = div()
         .flex_1()
@@ -553,6 +672,9 @@ fn plan_row(
                 .text_color(palette.danger)
                 .child(SharedString::from(error.clone())),
         );
+    }
+    if item.more {
+        text = text.child(plan_full(index, full, palette, run_id, full_handler));
     }
 
     let state: AnyElement = match item.state.as_str() {
@@ -817,6 +939,7 @@ const CARD_BUTTON: f32 = 32.;
 pub fn card(
     run: &Run,
     ticks: &[bool],
+    fulls: &Fulls,
     in_thread: bool,
     handlers: &Handlers,
     arrivals: &Arrivals,
@@ -877,7 +1000,14 @@ pub fn card(
         palette,
     ));
     if !run.plan.is_empty() {
-        column = column.child(plan(run, ticks, handlers, arrivals.run(&run.id), palette));
+        column = column.child(plan(
+            run,
+            ticks,
+            fulls,
+            handlers,
+            arrivals.run(&run.id),
+            palette,
+        ));
     }
     div()
         .w_full()
@@ -978,8 +1108,14 @@ pub fn job(
 }
 
 /// The handlers of the parts, for a view that acts on the workspace and its agent. `tick`
-/// ticks a plan item of a run: the view that keeps the ticks says what they are.
-pub fn handlers(workspace: &Entity<Workspace>, agent: &Entity<Agent>, tick: TickFn) -> Handlers {
+/// ticks a plan item of a run and `full` opens one in full: the view that keeps the ticks and
+/// what is open says what they are.
+pub fn handlers(
+    workspace: &Entity<Workspace>,
+    agent: &Entity<Agent>,
+    tick: TickFn,
+    full: FullFn,
+) -> Handlers {
     let apply = {
         let agent = agent.clone();
         Rc::new(
@@ -1028,5 +1164,6 @@ pub fn handlers(workspace: &Entity<Workspace>, agent: &Entity<Agent>, tick: Tick
         ask,
         remove,
         tick,
+        full,
     }
 }

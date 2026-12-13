@@ -560,6 +560,24 @@ async fn a_plugins_tool_that_changes_something_waits_in_the_plan() {
     assert_eq!(plan[0]["why"], "The person asked for a note.");
     assert!(!harness.file("From a plugin.md").exists());
 
+    // What the plugin would be sent can be read in full before it is applied.
+    assert_eq!(plan[0]["more"], true, "{done}");
+    let (status, full) = harness
+        .send(Method::GET, &format!("/agent/runs/{run}/plan/0"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{full}");
+    assert_eq!(
+        full["parts"],
+        json!([{
+            "label": "Sent to the plugin",
+            "text": "path: From a plugin.md\ntext: written by the sample",
+        }])
+    );
+    let (status, _) = harness
+        .send(Method::GET, &format!("/agent/runs/{run}/plan/1"), None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
     let (status, applying) = harness
         .send(
             Method::POST,

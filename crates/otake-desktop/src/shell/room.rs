@@ -21,7 +21,7 @@ use crate::assets;
 use crate::assets::IconName;
 use crate::dialogs;
 use crate::theme::{self, ActivePalette as _, Palette};
-use crate::ui::agent::{self as parts, Arrivals, Handlers};
+use crate::ui::agent::{self as parts, Arrivals, Full, Fulls, Handlers};
 use crate::ui::{self, SelectOption};
 use crate::workspace::Workspace;
 
@@ -51,6 +51,8 @@ pub struct Room {
     input: Entity<TextareaState>,
     /// The plan ticks of each run: which items the person keeps.
     ticks: HashMap<String, Vec<bool>>,
+    /// The plan items of each run that are open in full.
+    fulls: HashMap<String, Fulls>,
     /// The runs whose folded steps the person opened or closed, and which of the two.
     folds: HashMap<String, bool>,
     /// What arrived while the person watches: the runs and steps that animate.
@@ -123,6 +125,7 @@ impl Room {
             workspace,
             input,
             ticks: HashMap::new(),
+            fulls: HashMap::new(),
             folds: HashMap::new(),
             arrivals: Arrivals::default(),
             seen: HashMap::new(),
@@ -287,6 +290,42 @@ impl Room {
         cx.notify();
     }
 
+    /// Opens one plan item of a run in full, reading it from the server, or folds it again.
+    fn full(&mut self, run: &str, index: usize, cx: &mut Context<Self>) {
+        let open = self.fulls.entry(run.to_owned()).or_default();
+        if open.remove(&index).is_some() {
+            cx.notify();
+            return;
+        }
+        open.insert(index, Full::Reading);
+        cx.notify();
+        let call = {
+            let workspace = self.workspace.read(cx);
+            workspace.api().plan_item(workspace.id(), run, index)
+        };
+        let run = run.to_owned();
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let answer = call.await;
+            this.update(cx, |this, cx| {
+                // Folded again while it was read: nothing is shown.
+                let Some(slot) = this
+                    .fulls
+                    .get_mut(&run)
+                    .and_then(|open| open.get_mut(&index))
+                else {
+                    return;
+                };
+                *slot = match answer {
+                    Ok(parts) => Full::Read(parts),
+                    Err(error) => Full::Failed(error.to_string().into()),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Opens or folds the steps of a run that has ended.
     fn fold(&mut self, run: &str, open: bool, cx: &mut Context<Self>) {
         self.folds.insert(run.to_owned(), open);
@@ -296,14 +335,23 @@ impl Room {
     /// The handlers the parts of the thread call: the room keeps the plan ticks.
     fn handlers(&self, cx: &mut Context<Self>) -> Handlers {
         let room = cx.entity().downgrade();
-        let tick = Rc::new(
-            move |run: &str, index: usize, value: bool, _: &mut Window, cx: &mut App| {
+        let tick = {
+            let room = room.clone();
+            Rc::new(
+                move |run: &str, index: usize, value: bool, _: &mut Window, cx: &mut App| {
+                    let run = run.to_owned();
+                    room.update(cx, |room, cx| room.tick(&run, index, value, cx))
+                        .ok();
+                },
+            )
+        };
+        let full = Rc::new(
+            move |run: &str, index: usize, _: &mut Window, cx: &mut App| {
                 let run = run.to_owned();
-                room.update(cx, |room, cx| room.tick(&run, index, value, cx))
-                    .ok();
+                room.update(cx, |room, cx| room.full(&run, index, cx)).ok();
             },
         );
-        parts::handlers(&self.workspace, &self.agent, tick)
+        parts::handlers(&self.workspace, &self.agent, tick, full)
     }
 
     /// The scope select: the whole workspace, then its top-level folders.
@@ -711,6 +759,7 @@ impl Room {
 
         for run in &runs {
             let ticks = self.ticks.get(&run.id).cloned().unwrap_or_default();
+            let fulls = self.fulls.get(&run.id).cloned().unwrap_or_default();
             let mut part = div().flex().flex_col().gap(px(12.));
             if let Some(origin) = &run.origin {
                 part = part.child(
@@ -860,6 +909,7 @@ impl Room {
                 part = part.child(parts::card(
                     run,
                     &ticks,
+                    &fulls,
                     true,
                     &handlers,
                     &self.arrivals,

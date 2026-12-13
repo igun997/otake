@@ -215,6 +215,7 @@ impl Ctx {
             why,
             state: ItemState::Proposed,
             error: None,
+            more: false,
         };
         self.plan(
             item,
@@ -288,7 +289,8 @@ impl Ctx {
     }
 
     /// Adds a change to the plan, unless the same one is there or the plan is full.
-    pub(super) fn plan(&self, item: PlanItem, call: Call) -> Outcome {
+    pub(super) fn plan(&self, mut item: PlanItem, call: Call) -> Outcome {
+        item.more = !call.parts().is_empty();
         let (mut full, mut twice) = (false, false);
         self.change(|stored| {
             if stored
@@ -373,6 +375,7 @@ impl Ctx {
             why,
             state: ItemState::Proposed,
             error: None,
+            more: false,
         })
     }
 

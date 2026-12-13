@@ -174,6 +174,7 @@ impl Ctx {
             why,
             state: ItemState::Proposed,
             error: None,
+            more: false,
         };
         self.plan(
             item,

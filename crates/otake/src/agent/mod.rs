@@ -102,6 +102,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/agent", get(agent_get))
         .route("/agent/runs", post(run_start))
         .route("/agent/runs/{run}", get(run_get).delete(run_delete))
+        .route("/agent/runs/{run}/plan/{item}", get(plan_item_get))
         .route("/agent/runs/{run}/apply", post(run_apply))
         .route("/agent/runs/{run}/pin", put(run_pin))
         .route("/agent/runs/{run}/answer", post(run_answer))
@@ -328,6 +329,27 @@ async fn run_delete(
     state.agents.runs_of(&session).remove(&run)?;
     session.announce_agent(&run);
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /agent/runs/{run}/plan/{item}`: one change of the plan in full, as it will be written
+/// or sent. The run carries a line per change; this is what a person reads before applying
+/// one that writes a note or sends code to a plugin.
+async fn plan_item_get(
+    State(state): App,
+    Ws(session): Ws,
+    Path((_, run, item)): Path<(String, String, usize)>,
+) -> Api {
+    let stored = state
+        .agents
+        .runs_of(&session)
+        .get(&run)
+        .ok_or_else(|| ApiError::not_found("no such run"))?;
+    let call = stored
+        .calls
+        .get(item)
+        .filter(|_| item < stored.run.plan.len())
+        .ok_or_else(|| ApiError::not_found("no such change"))?;
+    Ok(Json(json!({ "parts": call.parts() })))
 }
 
 #[derive(Deserialize)]
