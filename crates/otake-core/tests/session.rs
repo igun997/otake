@@ -239,6 +239,49 @@ async fn moving_rewrites_links_that_pointed_at_what_moved() {
     session.close().await;
 }
 
+/// Renaming the folder that held the example of the minutes left the setting pointing at
+/// a file that was gone, and every request for minutes failed. Settings that name a path go
+/// with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_that_name_a_path_follow_it_when_it_moves() {
+    let (_dir, session) = open(&[
+        ("Rapat/Contoh/Notulen contoh.md", "# Notulen"),
+        ("Rapat/Hasil/Senin.md", "# Senin"),
+        ("Aturan.md", "# Aturan"),
+        ("Rapat lain/Catatan.md", "# Lain"),
+    ])
+    .await;
+    let mut settings = session.settings_view();
+    settings["minutes"]["example"] = "Rapat/Contoh/Notulen contoh.md".into();
+    settings["minutes"]["folder"] = "Rapat/Hasil".into();
+    settings["rules"]["file"] = "Aturan.md".into();
+    session.update_settings(settings).await.unwrap();
+
+    // A folder whose name only starts the same way is another folder.
+    session.move_entry("Rapat lain", "Arsip").await.unwrap();
+    assert_eq!(session.settings_view()["minutes"]["folder"], "Rapat/Hasil");
+
+    // A folder above both: the file in it and the folder under it follow.
+    session.move_entry("Rapat", "Meeting").await.unwrap();
+    let view = session.settings_view();
+    assert_eq!(
+        view["minutes"]["example"],
+        "Meeting/Contoh/Notulen contoh.md"
+    );
+    assert_eq!(view["minutes"]["folder"], "Meeting/Hasil");
+
+    // The file itself.
+    session
+        .move_entry("Aturan.md", "Meeting/Aturan dokumentasi.md")
+        .await
+        .unwrap();
+    assert_eq!(
+        session.settings_view()["rules"]["file"],
+        "Meeting/Aturan dokumentasi.md"
+    );
+    session.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn upload_gets_a_free_name_in_the_attachments_folder() {
     let (dir, session) = open(&[("attachments/pic.png", "first")]).await;

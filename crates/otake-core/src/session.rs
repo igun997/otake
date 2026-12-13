@@ -787,6 +787,7 @@ impl Session {
             intents.push(self.journal.intend(note, Hint::by(by.clone())));
         }
         self.workspace.rename(&from, &to)?;
+        self.settings_follow(&from, &to);
 
         let mut edited = Vec::new();
         for (note, edits) in rewrites {
@@ -816,6 +817,43 @@ impl Session {
         let count = edited.len();
         self.rescan(edited).await?;
         Ok((self.workspace.stat(&to)?, count))
+    }
+
+    /// Settings that name a file or a folder of the workspace go with it when it moves: the
+    /// example the minutes follow, the rules, and the folders that minutes, attachments and
+    /// daily notes are kept in. Without this, renaming a folder left the minutes pointing at
+    /// an example that was no longer there, and no minutes could be written.
+    fn settings_follow(&self, from: &str, to: &str) {
+        let old = self.settings();
+        let mut new = old.clone();
+        for path in [
+            &mut new.minutes.example,
+            &mut new.minutes.folder,
+            &mut new.rules.file,
+            &mut new.attachments.folder,
+            &mut new.daily.folder,
+        ] {
+            if *path == from {
+                *path = to.to_owned();
+            } else if let Some(rest) = path
+                .strip_prefix(from)
+                .and_then(|rest| rest.strip_prefix('/'))
+            {
+                *path = format!("{to}/{rest}");
+            }
+        }
+        if new == old {
+            return;
+        }
+        if let Err(e) = new.save(&self.workspace.data_dir()) {
+            tracing::warn!("could not carry the settings along with {from}: {e}");
+            return;
+        }
+        *self
+            .settings
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = new;
+        self.emit(Event::Settings);
     }
 
     /// Today's daily note, created when missing.
