@@ -228,6 +228,11 @@ fn pdf_by_pages(bytes: &[u8]) -> Result<String> {
     Ok(text)
 }
 
+/// Which reader of PDFs and documents made a reading; it is kept with the reading. Raise it
+/// when the reader learns to read files it failed on: a failure an earlier reader left is
+/// then tried once more.
+pub const TEXT_READER: &str = "2";
+
 /// The text layer of a PDF. A scanned PDF has none and yields an error.
 pub async fn pdf_text(path: &Path) -> Result<String> {
     let path = path.to_path_buf();

@@ -56,6 +56,96 @@ async fn synced(session: &Session) {
     }
 }
 
+/// A PDF of one page that says `line`, set in Helvetica.
+fn pdf_saying(line: &str) -> Vec<u8> {
+    use lopdf::{dictionary, Document, Stream};
+    let mut document = Document::with_version("1.5");
+    let pages = document.new_object_id();
+    let font = document.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+    });
+    let content = format!("BT /F1 12 Tf 72 720 Td ({line}) Tj ET").into_bytes();
+    let stream = document.add_object(Stream::new(dictionary! {}, content));
+    let page = document.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages, "Contents" => stream,
+    });
+    document.objects.insert(
+        pages,
+        dictionary! {
+            "Type" => "Pages",
+            "Count" => 1,
+            "Kids" => vec![page.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+        }
+        .into(),
+    );
+    let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    document.trailer.set("Root", catalog);
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+/// A reading that failed, as it is kept for the content `bytes`.
+fn failed_reading(bytes: &[u8], reader: &str) -> otake_core::media::Derived {
+    otake_core::media::Derived {
+        hash: otake_core::sha256_hex(bytes),
+        kind: otake_core::kind::Kind::Pdf,
+        text: None,
+        error: Some("left by an earlier run".into()),
+        model: None,
+        config: reader.into(),
+        processed_at: 1,
+        speakers: Vec::new(),
+        names: Default::default(),
+        suggestions: Vec::new(),
+    }
+}
+
+/// A PDF an earlier version could not read stayed without text for good, because a failure
+/// is kept by the file's content. A failure an earlier reader left is now tried once more;
+/// one this reader left is not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pdf_an_earlier_reader_failed_on_is_read_again() {
+    use otake_core::media::{DerivedStore, TEXT_READER};
+
+    let dir = tempfile::tempdir().unwrap();
+    let report = pdf_saying("Laporan mercusuar tahunan");
+    let other = pdf_saying("Catatan pelabuhan lama");
+    std::fs::write(dir.path().join("Laporan.pdf"), &report).unwrap();
+    std::fs::write(dir.path().join("Pelabuhan.pdf"), &other).unwrap();
+    let store = DerivedStore::new(&dir.path().join(".otake"));
+    store.put(&failed_reading(&report, "")).unwrap();
+    store.put(&failed_reading(&other, TEXT_READER)).unwrap();
+
+    let host = Host {
+        factory: Arc::new(Builtin),
+        defaults: Default::default(),
+        servers: Arc::new(|_| None),
+    };
+    let session = Session::open(Workspace::open(dir.path()).unwrap(), host)
+        .await
+        .unwrap();
+    synced(&session).await;
+
+    let read = session.meta("Laporan.pdf").unwrap().media.unwrap();
+    assert_eq!(read.error, None);
+    assert!(
+        read.text
+            .as_deref()
+            .is_some_and(|text| text.contains("mercusuar")),
+        "{:?}",
+        read.text
+    );
+    assert_eq!(found(&session, "mercusuar").await, ["Laporan.pdf"]);
+
+    let kept = session.meta("Pelabuhan.pdf").unwrap().media.unwrap();
+    assert_eq!(kept.error.as_deref(), Some("left by an earlier run"));
+    assert_eq!(kept.text, None);
+    session.close().await;
+}
+
 async fn found(session: &Session, query: &str) -> Vec<String> {
     let answer = session.search(query, SearchMode::Fts, 10).await.unwrap();
     assert!(!answer.degraded);

@@ -491,7 +491,14 @@ impl Session {
         // A linked workspace makes no text itself: its server's is fetched, like a
         // transcript.
         let linked = settings.remote.is_linked();
-        if mark == DerivedMark::Missing && wanted && entry.kind.extracts_text() && !linked {
+        // A failure an earlier reader left is tried once more by this one: it may have
+        // learned to read the file since.
+        let unread = match &mark {
+            DerivedMark::Missing => true,
+            DerivedMark::Failed { config } => config != media::TEXT_READER,
+            DerivedMark::Text { .. } | DerivedMark::Unchecked => false,
+        };
+        if unread && wanted && entry.kind.extracts_text() && !linked {
             mark = self.extract_text(entry, &hashed.hash).await;
         }
         match mark {
@@ -527,11 +534,11 @@ impl Session {
     }
 
     /// Extract the text of a PDF, Word or PowerPoint file into the derived
-    /// store (a failure is stored too, so a scanned PDF is not parsed again on
-    /// every pass).
+    /// store (a failure is stored too, with the reader that met it, so a scanned
+    /// PDF is not parsed again on every pass).
     async fn extract_text(&self, entry: &Entry, hash: &str) -> DerivedMark {
         let kind = entry.kind;
-        self.read_as_job(entry, hash, |abs| async move {
+        self.read_as_job(entry, hash, media::TEXT_READER, |abs| async move {
             if kind == Kind::Document {
                 media::document_text(&abs).await
             } else {
@@ -576,7 +583,7 @@ impl Session {
             .cloned()
             .ok_or_else(|| crate::Error::not_found(format!("not found: {path}")))?;
         let hashed = self.hash_entry(&entry).await?;
-        self.read_as_job(&entry, &hashed.hash, read).await;
+        self.read_as_job(&entry, &hashed.hash, "", read).await;
         // The next pass finds the text and sends it to the index.
         self.sync.kick.notify_one();
         Ok(())
@@ -584,7 +591,13 @@ impl Session {
 
     /// Runs `read` on the file of `entry` as a job with the stage "Reading", and puts what
     /// came of it into the derived store under `hash`.
-    async fn read_as_job<F, Fut>(&self, entry: &Entry, hash: &str, read: F) -> DerivedMark
+    async fn read_as_job<F, Fut>(
+        &self,
+        entry: &Entry,
+        hash: &str,
+        reader: &str,
+        read: F,
+    ) -> DerivedMark
     where
         F: FnOnce(std::path::PathBuf) -> Fut,
         Fut: std::future::Future<Output = Result<String>>,
@@ -609,7 +622,7 @@ impl Session {
             text,
             error,
             model: None,
-            config: String::new(),
+            config: reader.to_owned(),
             processed_at: crate::now_ms(),
             speakers: Vec::new(),
             names: std::collections::BTreeMap::new(),
