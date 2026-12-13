@@ -791,6 +791,20 @@ it where it is and say so.\n\
 - Write the title, every block and every reason in the language the request is written in, even when \
 the files are in another language. Names and quoted text stay as they are in the files.\n"
     );
+    prompt.push_str(&format!(
+        "\n{}\
+Writing in this workspace:\n\
+- These rules hold for the text blocks of `show` and for every note you write, add to or edit. A table, a \
+figure, a code block and a quoted text are not prose: keep them exact.\n\
+- A report is for the person who asked. Lead with the answer, then what it rests on. Say what a figure \
+means for them, not only what it is.\n\
+- When you change a document a person wrote, change what was asked and keep their wording elsewhere.\n\
+- A request to make a document easier to read (tidy the writing, plain language, less like a machine) is \
+a request to rewrite it by these rules without changing what it says: read it whole, propose the new text \
+with edit_note or write_note, and say in the answer what you changed and that the content is the same.\n\
+- Where the workspace's own rules say how its documents are written, they come first.\n",
+        otake_core::writing::RULES
+    ));
     if let Some(rules) = rules {
         prompt.push_str(&format!(
             "\nThe people of this workspace keep their documents by the rules below. They come before \

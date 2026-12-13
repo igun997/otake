@@ -37,7 +37,11 @@ on this machine, with links, tags, search by meaning and meeting minutes made fr
 Every tool except list_workspaces and create_workspace takes a `workspace` argument (an id or a name), \
 which may be left out while exactly one workspace is registered. To change part of a note use edit_note; \
 to add a recording or another file use upload_file (up to 10 MB), or request_upload and finish_upload for a larger one, then process_media to have it transcribed or described. \
-A workspace may keep its documents by rules of its own: call rules before you file, name or make a document.";
+A workspace may keep its documents by rules of its own: call rules before you file, name, write or rewrite a document. \
+It also says how a document here is written so that the people of the business understand it.";
+
+/// How a document is written here, given with the workspace's rules.
+const WRITING: &str = otake_core::writing::RULES;
 
 /// Longest tool result given to the model, in characters.
 const MAX_RESULT_CHARS: usize = 60_000;
@@ -1214,7 +1218,7 @@ fn tools() -> Vec<ToolDef> {
         ToolDef {
             name: "rules",
             title: "Documentation rules",
-            description: "The rules this workspace keeps its documents by, when it has any: which folders there are, what goes in each, how documents are named and which documents come from which. Read them before filing, naming, moving or making a document, and follow them.",
+            description: "The rules this workspace keeps its documents by, when it has any (which folders there are, what goes in each, how documents are named and which documents come from which), and how a document here is written so that its reader understands it. Read them before filing, naming, moving, writing or rewriting a document, and follow them.",
             input: schema(true, Vec::new(), &[]),
             hints: READ_ONLY,
         },
@@ -2063,11 +2067,12 @@ async fn session_tool(
             let file = session.settings().rules.file;
             match session.house_rules().await? {
                 Some(rules) => Output::text(format!(
-                    "The documentation rules of this workspace, from {file}:\n\n{rules}"
+                    "The documentation rules of this workspace, from {file}:\n\n{rules}\n\n{WRITING}\
+Where the rules above say how documents are written, they come first."
                 )),
-                None => Output::text(
-                    "This workspace has no documentation rules. An administrator names the file that holds them in Settings, Files.",
-                ),
+                None => Output::text(format!(
+                    "This workspace has no documentation rules. An administrator names the file that holds them in Settings, Files.\n\n{WRITING}"
+                )),
             }
         }
         Action::Similar { path, limit } => similar(session, &checked(&path)?, limit).await?,

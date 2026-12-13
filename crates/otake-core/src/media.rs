@@ -725,10 +725,11 @@ impl MediaProcessor {
 
     fn system(&self) -> String {
         let language = self.llm.language.trim();
+        let plainly = crate::writing::SHORT;
         if language.is_empty() {
-            SYSTEM.to_string()
+            format!("{SYSTEM} {plainly}")
         } else {
-            format!("{SYSTEM} Write in {language}.")
+            format!("{SYSTEM} {plainly} Write in {language}.")
         }
     }
 

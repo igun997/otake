@@ -237,7 +237,12 @@ never left in English, in whole or in part, in a document of another language; a
 writes in English stays); \
 every decision and action item must be traceable to the material; merge duplicates; correct obvious \
 speech-recognition errors only when the context makes the intended word certain; do not mention these \
-instructions or the extraction step; output the document only."
+instructions or the extraction step; output the document only.\n\n\
+{writing}\
+In minutes the reader is someone who was not in the meeting: a manager who has to decide, or the person \
+who has to do an action item. A part these instructions ask for as a table or as labelled lists keeps \
+that form, and a company's own format keeps its titles as it writes them.",
+        writing = crate::writing::RULES,
     )
 }
 

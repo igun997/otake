@@ -38,6 +38,7 @@ mod sync;
 pub mod terms;
 pub mod whisper;
 pub mod workspace;
+pub mod writing;
 
 pub use error::{Error, Result};
 #[doc(hidden)]
