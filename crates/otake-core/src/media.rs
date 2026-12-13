@@ -134,13 +134,109 @@ fn cap_text(mut text: String) -> String {
     text
 }
 
+/// The text of a PDF that the extractor reads in one go, or `None` when it gives up on it.
+/// It gives up on a whole file by panicking, over one page it cannot read.
+fn pdf_whole(bytes: &[u8]) -> Option<String> {
+    std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(bytes))
+        .ok()?
+        .ok()
+}
+
+/// The drawing instructions of a page without its inline images (`BI ... ID <bytes> EI`),
+/// or `None` when it has none or one does not end. The parser behind the extractor stops at
+/// an inline image, which costs the page its text although the image holds none.
+fn without_inline_images(content: &[u8]) -> Option<Vec<u8>> {
+    let blank = |byte: Option<&u8>| byte.is_none_or(u8::is_ascii_whitespace);
+    // Where `word` stands as an operator of its own at or after `from`.
+    let operator = |word: &[u8], from: usize| {
+        (from..content.len().saturating_sub(word.len() - 1)).find(|&at| {
+            &content[at..at + word.len()] == word
+                && blank(at.checked_sub(1).and_then(|before| content.get(before)))
+                && blank(content.get(at + word.len()))
+        })
+    };
+    let mut kept = Vec::with_capacity(content.len());
+    let mut from = 0;
+    while let Some(start) = operator(b"BI", from) {
+        let data = operator(b"ID", start + 2)?;
+        let end = operator(b"EI", data + 2)?;
+        kept.extend_from_slice(&content[from..start]);
+        from = end + 2;
+    }
+    if from == 0 {
+        return None;
+    }
+    kept.extend_from_slice(&content[from..]);
+    Some(kept)
+}
+
+/// The text of a PDF taken page by page: what is left to do for a file the extractor cannot
+/// read in one go. A page that stops it is read again without its inline images; one that
+/// still cannot be read is named in the text and the others are kept.
+fn pdf_by_pages(bytes: &[u8]) -> Result<String> {
+    let failed =
+        |e: &dyn std::fmt::Display| Error::invalid(format!("PDF text extraction failed: {e}"));
+    let mut document = pdf_extract::Document::load_mem(bytes).map_err(|e| failed(&e))?;
+    if document.is_encrypted() {
+        document.decrypt("").map_err(|e| failed(&e))?;
+    }
+    let pages = document.get_pages();
+    let page_text = |document: &pdf_extract::Document, number: u32| {
+        let mut text = String::new();
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut output = pdf_extract::PlainTextOutput::new(&mut text);
+            pdf_extract::output_doc_page(document, &mut output, number)
+        }));
+        matches!(read, Ok(Ok(()))).then_some(text)
+    };
+    let (mut text, mut read) = (String::new(), 0);
+    for (&number, &id) in &pages {
+        let mut page = page_text(&document, number);
+        if page.is_none() {
+            let cleaned = document
+                .get_page_content(id)
+                .ok()
+                .and_then(|content| without_inline_images(&content));
+            if let Some(cleaned) = cleaned {
+                // One new stream in place of however many the page had.
+                let stream = document.add_object(pdf_extract::Stream::new(
+                    pdf_extract::Dictionary::new(),
+                    cleaned,
+                ));
+                let dictionary = document
+                    .get_object_mut(id)
+                    .and_then(pdf_extract::Object::as_dict_mut);
+                if let Ok(dictionary) = dictionary {
+                    dictionary.set("Contents", stream);
+                    page = page_text(&document, number);
+                }
+            }
+        }
+        match page {
+            Some(page) => {
+                text.push_str(&page);
+                read += 1;
+            }
+            None => text.push_str(&format!("\n\n[Page {number} could not be read.]\n\n")),
+        }
+    }
+    if read == 0 {
+        return Err(Error::invalid(
+            "PDF text extraction failed: the file could not be parsed",
+        ));
+    }
+    Ok(text)
+}
+
 /// The text layer of a PDF. A scanned PDF has none and yields an error.
 pub async fn pdf_text(path: &Path) -> Result<String> {
     let path = path.to_path_buf();
     let task = tokio::task::spawn_blocking(move || -> Result<String> {
         let bytes = std::fs::read(&path)?;
-        pdf_extract::extract_text_from_mem(&bytes)
-            .map_err(|e| Error::invalid(format!("PDF text extraction failed: {e}")))
+        match pdf_whole(&bytes) {
+            Some(text) => Ok(text),
+            None => pdf_by_pages(&bytes),
+        }
     });
     let text = match tokio::time::timeout(EXTRACT_TIMEOUT, task).await {
         Err(_) => return Err(Error::invalid("PDF text extraction timed out")),
@@ -1380,6 +1476,95 @@ mod tests {
         };
         store.put(&derived).unwrap();
         assert_eq!(store.get("abc").unwrap().text.as_deref(), Some("a cat"));
+    }
+
+    /// A PDF with one page per content given, set in Helvetica.
+    fn pdf_of(contents: &[&[u8]]) -> Vec<u8> {
+        use lopdf::{dictionary, Document, Object, Stream};
+        let mut document = Document::with_version("1.5");
+        let pages = document.new_object_id();
+        let font = document.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        });
+        let resources = document.add_object(dictionary! {
+            "Font" => dictionary! { "F1" => font },
+        });
+        let kids: Vec<Object> = contents
+            .iter()
+            .map(|content| {
+                let stream = document.add_object(Stream::new(dictionary! {}, content.to_vec()));
+                document
+                    .add_object(dictionary! {
+                        "Type" => "Page", "Parent" => pages, "Contents" => stream,
+                    })
+                    .into()
+            })
+            .collect();
+        document.objects.insert(
+            pages,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Count" => kids.len() as i64,
+                "Kids" => kids,
+                "Resources" => resources,
+                "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+            }),
+        );
+        let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        document.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+        bytes
+    }
+
+    const WITH_IMAGE: &[u8] = b"BT /F1 12 Tf 72 720 Td (Sebelum gambar) Tj ET\n\
+q 10 0 0 10 0 0 cm\nBI /W 2 /H 2 /CS /G /BPC 8 ID \x28\x28\xff\x00<<\x29 EI\nQ\n\
+BT /F1 12 Tf 72 700 Td (Sesudah gambar) Tj ET";
+
+    #[test]
+    fn inline_images_are_cut_out_of_a_pages_instructions() {
+        let cleaned = without_inline_images(WITH_IMAGE).expect("an inline image");
+        let cleaned = String::from_utf8(cleaned).unwrap();
+        assert!(
+            cleaned.contains("(Sebelum gambar) Tj") && cleaned.contains("(Sesudah gambar) Tj"),
+            "{cleaned}"
+        );
+        assert!(
+            !cleaned.contains("BI") && !cleaned.contains("EI"),
+            "{cleaned}"
+        );
+        // Nothing to cut, and an image that never ends, are left for the caller to judge.
+        assert_eq!(without_inline_images(b"BT (BIEI) Tj ET"), None);
+        assert_eq!(without_inline_images(b"q\nBI /W 2 ID \x00\x01"), None);
+    }
+
+    /// One page with an inline image used to cost the whole file its text. Its text is now
+    /// read, and a page that cannot be read at all is named while the others are kept.
+    #[tokio::test]
+    async fn a_pdf_keeps_its_text_when_a_page_holds_an_inline_image_or_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let first: &[u8] = b"BT /F1 12 Tf 72 720 Td (Halaman pertama) Tj ET";
+        let broken: &[u8] = b"BT /F1 12 Tf 72 720 Td (Hilang) Tj ET\nBI /W 2 /H 2 ID \x00\x01";
+
+        let path = dir.path().join("image.pdf");
+        std::fs::write(&path, pdf_of(&[first, WITH_IMAGE])).unwrap();
+        let text = pdf_text(&path).await.unwrap();
+        for wanted in ["Halaman pertama", "Sebelum gambar", "Sesudah gambar"] {
+            assert!(text.contains(wanted), "{wanted}: {text}");
+        }
+        assert!(!text.contains("could not be read"), "{text}");
+
+        let path = dir.path().join("broken.pdf");
+        std::fs::write(&path, pdf_of(&[first, broken, WITH_IMAGE])).unwrap();
+        let text = pdf_text(&path).await.unwrap();
+        assert!(text.contains("Halaman pertama"), "{text}");
+        assert!(text.contains("[Page 2 could not be read.]"), "{text}");
+        assert!(text.contains("Sesudah gambar"), "{text}");
+
+        let path = dir.path().join("none.pdf");
+        std::fs::write(&path, pdf_of(&[broken])).unwrap();
+        let error = pdf_text(&path).await.unwrap_err();
+        assert!(error.to_string().contains("could not be parsed"), "{error}");
     }
 
     #[tokio::test]
