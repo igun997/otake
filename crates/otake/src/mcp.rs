@@ -2424,6 +2424,38 @@ fn section(title: &str, lines: Vec<String>) -> String {
     }
 }
 
+/// Most folders named to someone who asked for one that is not there.
+const NEAR_FOLDERS: usize = 5;
+
+/// What is said when `asked` is no folder: with the folders it may have meant. A model asked
+/// for "folder 05" lists `05`, and then concluded that the folder was missing while it was
+/// there under its whole name.
+fn no_folder(entries: &[Value], asked: &str) -> String {
+    let wanted = asked.trim_matches('/').to_lowercase();
+    let (parent, start) = match wanted.rsplit_once('/') {
+        Some((parent, start)) => (format!("{parent}/"), start),
+        None => (String::new(), wanted.as_str()),
+    };
+    let near: Vec<&str> = entries
+        .iter()
+        .filter(|entry| entry["kind"] == "folder")
+        .filter_map(|entry| entry["path"].as_str())
+        .filter(|path| {
+            let path = path.to_lowercase();
+            path.strip_prefix(parent.as_str())
+                .is_some_and(|name| !name.contains('/') && name.starts_with(start))
+        })
+        .take(NEAR_FOLDERS)
+        .collect();
+    if start.is_empty() || near.is_empty() {
+        return format!("no folder {asked}");
+    }
+    format!(
+        "no folder {asked}. A folder is asked for by its whole name. These start that way: {}",
+        near.join("; ")
+    )
+}
+
 fn list(session: &Session, folder: &str) -> Result<Output, ApiError> {
     let tree = session.tree();
     let entries: &[Value] = tree["entries"]
@@ -2434,7 +2466,7 @@ fn list(session: &Session, folder: &str) -> Result<Output, ApiError> {
             .iter()
             .any(|entry| entry["path"] == folder && entry["kind"] == "folder")
     {
-        return Err(Error::not_found(format!("no folder {folder}")).into());
+        return Err(Error::not_found(no_folder(entries, folder)).into());
     }
     let prefix = if folder.is_empty() {
         String::new()
@@ -2821,6 +2853,28 @@ mod tests {
 
     fn call(name: &str, arguments: Value) -> Value {
         json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
+    }
+
+    /// Asked for "folder 05", a model listed `05`, was told there is no such folder and
+    /// reported the documents in it as missing. It is now told the folder's whole name.
+    #[test]
+    fn a_folder_asked_for_by_the_start_of_its_name_is_named_in_full() {
+        let entries = [
+            json!({"path": "04. Business Process", "kind": "folder"}),
+            json!({"path": "05. Custom Requirement", "kind": "folder"}),
+            json!({"path": "05. Custom Requirement/03. Functional Specification (FS)", "kind": "folder"}),
+            json!({"path": "05. Notes.md", "kind": "note"}),
+        ];
+        assert_eq!(
+            no_folder(&entries, "05"),
+            "no folder 05. A folder is asked for by its whole name. These start that way: 05. Custom Requirement"
+        );
+        assert_eq!(
+            no_folder(&entries, "05. custom requirement/03"),
+            "no folder 05. custom requirement/03. A folder is asked for by its whole name. These start that way: \
+05. Custom Requirement/03. Functional Specification (FS)"
+        );
+        assert_eq!(no_folder(&entries, "Arsip"), "no folder Arsip");
     }
 
     #[test]
