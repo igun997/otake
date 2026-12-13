@@ -1041,7 +1041,7 @@ fn tools() -> Vec<ToolDef> {
         ToolDef {
             name: "read",
             title: "Read",
-            description: "Read a note's Markdown, or the transcript, description or extracted text of an attachment (image, audio, video, PDF, Word, PowerPoint or Excel file). A note's answer also lists its tags, outgoing links and backlinks. A long text comes in parts: an answer that is not the whole text says which characters it holds and the `from` that continues it.",
+            description: "Read a note's Markdown, or the transcript, description or extracted text of an attachment (image, audio, video, PDF, Word, PowerPoint or Excel file). A note's answer also lists its tags, outgoing links and backlinks. A long text comes in parts: an answer that is not the whole text says which characters it holds, the `from` that continues it, and the headings that follow with where each starts. Minutes longer than `max` come in their short form first: every part with its tables and lists, without the discussion under each topic, which `from` gives.",
             input: schema(
                 true,
                 vec![
