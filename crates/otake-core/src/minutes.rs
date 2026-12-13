@@ -192,9 +192,11 @@ together in exactly one last row that says how many they are. Do not guess names
 example writes its rows. The remarks state the outcome of the topic in two to four sentences and give the \
 `[hh:mm:ss]` timestamp where it starts; the columns for a due date and a responsible person hold only what \
 was said. Right under the table, one `###` subsection per row, titled with its number and topic, holds the \
-substance as short labelled lists: how it is done today; what was agreed for the new system; the options \
+substance under short labels: how it is done today; what was agreed for the new system; the options \
 still open, each with its status; what the system has to do (fields, checks, reports, printouts, approvals); \
-the examples and figures given. Leave out a label that has nothing under it. State what is the case and what \
+the examples and figures given. A label stands on a line of its own, without bold, and ends with a colon. \
+Under it comes a list, one fact, step or condition to an item, each a whole sentence. A label is never \
+written in bold at the head of an item. Leave out a label that has nothing under it. State what is the case and what \
 was agreed, as the example does; do not retell who said what. Name a person only where it matters who it \
 was: a decision, a commitment, an objection.\n\
 5. Where the example has a to-do or action list: every action item of the meeting goes there, one row each.\n\
@@ -244,7 +246,7 @@ In minutes the reader is someone who was not in the meeting and has to act on wh
 That reader needs all of it: these rules change how a sentence reads and never how much the minutes hold. \
 Every topic of the material gets its row and its subsection, every decision, action item, risk and open \
 point its row, every figure, name and timestamp its place. Do not merge topics to be brief. A part these \
-instructions ask for as a table or as labelled lists keeps that form, and a company's own format keeps \
+instructions ask for as a table or as lists under labels keeps that form, and a company's own format keeps \
 its titles as it writes them.",
         writing = crate::writing::RULES,
     )
