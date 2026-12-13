@@ -239,9 +239,12 @@ every decision and action item must be traceable to the material; merge duplicat
 speech-recognition errors only when the context makes the intended word certain; do not mention these \
 instructions or the extraction step; output the document only.\n\n\
 {writing}\
-In minutes the reader is someone who was not in the meeting: a manager who has to decide, or the person \
-who has to do an action item. A part these instructions ask for as a table or as labelled lists keeps \
-that form, and a company's own format keeps its titles as it writes them.",
+In minutes the reader is someone who was not in the meeting and has to act on what was said there. \
+That reader needs all of it: these rules change how a sentence reads and never how much the minutes hold. \
+Every topic of the material gets its row and its subsection, every decision, action item, risk and open \
+point its row, every figure, name and timestamp its place. Do not merge topics to be brief. A part these \
+instructions ask for as a table or as labelled lists keeps that form, and a company's own format keeps \
+its titles as it writes them.",
         writing = crate::writing::RULES,
     )
 }

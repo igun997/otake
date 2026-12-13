@@ -816,7 +816,7 @@ name the rules ask for. Where the rules say nothing about a file, leave it where
 - Do not rename or move a file only to make names look alike when the rules do not ask for it.\n\
 - The rules say which documents come from which (the flow of the project). To make a document that \
 follows from others, read those first, write it with `write_note` in its folder under the name the rules \
-give, and name the files it was made from at its top. Meeting minutes come from `create_minutes`, which \
+give, and name the files it was made from in a plain line at its top. Meeting minutes come from `create_minutes`, which \
 puts them in the minutes folder in the company's own format.\n\
 - Say in the plan's reasons which rule a change follows.\n"
         ));

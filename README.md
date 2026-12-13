@@ -16,7 +16,13 @@ notes, what the agent remembers) to a pluggable knowledge engine. The default en
   hand it a job: build a view of the action items, tidy the folders, transcribe the new
   recordings. It answers with figures, bars and tables drawn in the app, names the files it
   read, and changes files only through a plan you tick and apply; what it removes goes to the
-  trash. What it learns about a workspace it keeps in that workspace's knowledge engine.
+  trash. A change opens to its full text first: the note it writes, the code it sends to a
+  plugin. What it learns about a workspace it keeps in that workspace's knowledge engine.
+- **Written to be understood**: minutes, reports and the notes the agent writes follow one set
+  of rules for plain writing. They are written for a reader who was not there, in that
+  reader's words and not a system's field names, one idea to a sentence, without the worn
+  words and bold labels that mark a text as machine-made. Ask the agent to make a document
+  easier to read and it rewrites it by the same rules without changing what it says.
 - **Automation**: the agent has a browser of its own and a vault. It signs in to the sites you
   name with passwords it never sees, reads what is there, fills in forms and takes pictures
   of pages. A schedule runs a request by itself, every Monday at eight or once next Friday,

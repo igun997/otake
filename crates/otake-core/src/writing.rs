@@ -13,7 +13,10 @@ in whatever language it is written:\n\
 system. A reader from the business does not know the names of fields, tables, programs or codes: say the \
 thing in their own words (\"the part's category\", not `Part.ClassID`), and give a code only where that \
 reader has to type it or find it on a screen. When the request names the reader (a warehouse head, a \
-director, a developer), write what that reader needs and leave out what only others need.\n\
+director, a developer), choose the words and the order for that reader.\n\
+- These rules say how a sentence is written, not how much is said. Keep every fact, figure, name, step, \
+condition and time the text has to hold, in as many rows, items and sections as it takes. Clearer is the \
+aim, not shorter.\n\
 - Give an abbreviation or a term of the trade its meaning in a few words the first time it appears. Keep \
 the names of products, systems, documents and screens exactly as the source writes them. Then use the same \
 word for the same thing every time.\n\
