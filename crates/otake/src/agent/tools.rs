@@ -404,6 +404,10 @@ impl Ctx {
         if name != "daily_note" {
             self.check_scope(&what)?;
         }
+        // Said now, while the model can still correct it: applying is too late.
+        if matches!(name, "write_note" | "append_note" | GATHER) && Kind::of(&what) != Kind::Note {
+            return Err(invalid("`path` must end in .md: notes are Markdown files"));
+        }
         Ok(PlanItem {
             verb: verb.to_owned(),
             what,

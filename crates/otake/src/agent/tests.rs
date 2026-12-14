@@ -539,6 +539,12 @@ async fn a_server_that_does_not_stream_is_asked_the_plain_way_from_then_on() {
 #[tokio::test]
 async fn rows_of_many_minutes_are_gathered_by_otake_and_seen_before_they_are_written() {
     let (harness, script) = Harness::scripted(vec![
+        // A note needs its ending: the model is told at once, not the person at apply.
+        calls(
+            "gather_minutes",
+            json!({"path": "Daftar kebutuhan", "part": "requirements", "folder": "MoM",
+                   "why": "Every requirement of the meetings in one list"}),
+        ),
         calls(
             "gather_minutes",
             json!({"path": "Daftar kebutuhan.md", "part": "requirements", "folder": "MoM",
@@ -600,15 +606,16 @@ async fn rows_of_many_minutes_are_gathered_by_otake_and_seen_before_they_are_wri
         .iter()
         .map(Value::to_string)
         .collect();
+    assert!(seen[1].contains("`path` must end in .md"), "{}", seen[1]);
     assert!(
-        seen[1].contains("2 rows of requirements from 2 minutes under MoM."),
-        "{}",
-        seen[1]
-    );
-    assert!(
-        seen[2].contains("No minutes under MoM have rows of risks."),
+        seen[2].contains("2 rows of requirements from 2 minutes under MoM."),
         "{}",
         seen[2]
+    );
+    assert!(
+        seen[3].contains("No minutes under MoM have rows of risks."),
+        "{}",
+        seen[3]
     );
 
     // A person sees every row before applying, and nothing is written until then.
