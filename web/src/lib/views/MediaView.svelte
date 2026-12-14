@@ -265,16 +265,22 @@
     margin-bottom: 24px;
   }
 
+  /* The player is as large as the room it has, never as large as its video: a tall video
+     (9:16) is seen whole, not cut off below the window. The one track of the grid has a size
+     of its own, so that the video's largest height has something to be a share of. */
   .player {
     flex: 1;
+    min-block-size: 0;
     display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     place-items: center;
     padding: 24px;
   }
 
   .player video {
-    max-width: 100%;
-    max-height: 100%;
+    display: block;
+    max-inline-size: 100%;
+    max-block-size: 100%;
   }
 
   .side {
@@ -308,6 +314,12 @@
 
     .player {
       padding: 16px;
+    }
+
+    /* Here the viewer is as tall as what it holds, up to half the window: the video is told
+       that height itself. */
+    .player video {
+      max-block-size: calc(50dvh - 32px);
     }
 
     .player audio {
