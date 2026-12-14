@@ -2395,6 +2395,11 @@ fn note_output(doc: &NoteDoc, from: usize, max: usize) -> Output {
     Output::text(format!("{header}{body}{trailer}"))
 }
 
+/// How many parts the short form of long minutes may take: the tables of a long meeting
+/// (decisions, action items, risks, requirements) are two thirds of its minutes, and they
+/// are what the reader came for.
+pub(crate) const SHORT_PARTS: usize = 4;
+
 /// Long minutes read from their start, at a glance: every part, without what stands under
 /// its third-level headings (the discussion of each topic, the diagrams), and where each of
 /// those starts.
@@ -2430,9 +2435,7 @@ fn short_minutes(content: &str, from: usize, room: usize) -> Option<String> {
         }
         at += line.chars().count();
     }
-    // Up to three parts: the tables of a long meeting are half of its minutes, and they are
-    // what the reader came for.
-    if left_out.is_empty() || short.chars().count() > room * 3 {
+    if left_out.is_empty() || short.chars().count() > room * SHORT_PARTS {
         return None;
     }
     let mut notice = format!(

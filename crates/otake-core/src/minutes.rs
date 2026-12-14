@@ -146,8 +146,10 @@ A table: No (RQ-01, …); Requirement (what a system, a document or a process is
 field, a check, a report, a printout, an approval, a step done for many records at once, a link to another \
 system); Asked by; Answer in the meeting (that it exists already, that it has to be built or changed, or \
 that it was not settled, with the word the meeting used for it, such as standard or custom); Related topic. \
-One row for each requirement, also for one that came up only while a topic was discussed. This table \
-gathers them for a reader who goes through many minutes; the discussion still says what each is about. If \
+One row for each requirement, also for one that came up only while a topic was discussed. A requirement \
+the meeting decided on keeps its row under Decisions as well, and its answer here names that decision by \
+its number. This table gathers them for a reader who goes through many minutes; the discussion still \
+says what each is about. If \
 nothing was asked for, write one sentence saying so instead.\n\n\
 ## 10. Process diagrams\n\
 For the main procedures or flows the meeting described step by step (and for a schedule with dates, if one was \

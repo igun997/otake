@@ -244,8 +244,8 @@ impl Ctx {
             if asked.is_none_or(|max| max > READ_PART as u64) {
                 map.insert("max".into(), json!(READ_PART));
             }
-            // The short form of long minutes may be three parts long.
-            READ_PART * 3 + RESULT_MAX
+            // The short form of long minutes may be several parts long.
+            READ_PART * mcp::SHORT_PARTS + RESULT_MAX
         } else {
             RESULT_MAX
         };
