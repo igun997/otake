@@ -781,6 +781,7 @@ the part where it would stand.\n\
 - Where the work stands across several meetings (what is decided, what is still open, whether the next \
 document can be written) rests on the decisions, the action items, the open points and the next steps \
 of every minutes. Read each minutes, the oldest first, and count what each decided and left open. A \
+requirement whose answer was not settled is open too, like an open point. A \
 point one meeting leaves open is open only when no later minutes settle it: check the later ones before \
 you report it, and for a point that was settled name the meeting that settled it.\n\
 - A view starts with a stats block of the totals, compares counts with bars (per person, folder or \
