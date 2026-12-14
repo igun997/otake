@@ -688,7 +688,7 @@ type Run = {
   by: Actor | null;                // the history Actor of the person who started it
   started: number;                 // unix ms
   state: "running" | "done" | "failed";
-  steps: string[];                 // what the agent is doing, in order; grows while running (at most 60)
+  steps: string[];                 // what the agent is doing, in order; grows while running (the latest 60)
   title: string;                   // "" until done; without a `show`, the request
   blocks: Block[];                 // the answer; without a `show`, one text block with the model's final words
   plan: PlanItem[];                // [] when the answer changes nothing

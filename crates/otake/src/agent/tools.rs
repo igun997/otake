@@ -171,9 +171,11 @@ impl Ctx {
     /// Add a line to the run's steps.
     pub(crate) fn step(&self, line: String) {
         self.change(|stored| {
-            if stored.run.steps.len() < STEPS_MAX {
-                stored.run.steps.push(line);
+            // A long run shows what it is doing now: past the limit the oldest line goes.
+            if stored.run.steps.len() >= STEPS_MAX {
+                stored.run.steps.remove(0);
             }
+            stored.run.steps.push(line);
         });
     }
 
