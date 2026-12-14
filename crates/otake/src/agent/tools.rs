@@ -788,7 +788,8 @@ person). Never leave rows out to make a list fit: when it still does not fit, sa
 and which ones are shown.\n\
 - A request for everything of one kind (every custom need, every risk, every approval) often meets \
 entries the files do not sort: they name the thing and do not say whether it is of that kind. Do not \
-drop those. List them apart as not confirmed, each with what the files say about it.\n\
+drop those. List every one of them in a table of its own, named as not confirmed, each with what the \
+files say about it. Naming a few as examples leaves the rest out.\n\
 - Name the files an answer rests on in a sources block.\n\
 - Change the workspace only through the proposing tools (write_note, append_note, edit_note, move, \
 delete, process_media, create_minutes, daily_note). They add a line to a plan that a person applies; \

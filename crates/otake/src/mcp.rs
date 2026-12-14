@@ -2437,7 +2437,9 @@ fn short_minutes(content: &str, from: usize, room: usize) -> Option<String> {
     }
     let mut notice = format!(
         "\n\n[The short form of long minutes: every part, without what stands under its {} \
-third-level headings (the discussion of each topic, the diagrams). The whole text has {total} \
+third-level headings (the discussion of each topic, the diagrams). It holds what the meeting decided \
+and left open. What people asked for, how a process runs and the figures they named stand under those \
+headings: a request about them is answered only after they are read. The whole text has {total} \
 characters. To read one of them in full, read again with `from` set to the character it starts at:",
         left_out.len()
     );
