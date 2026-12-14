@@ -37,6 +37,11 @@
     {/if}
   </dd>
 
+  {#if approval.model}
+    <dt>Chat model</dt>
+    <dd>Asks the chat model of a workspace it is switched on in, with that workspace's key</dd>
+  {/if}
+
   {#if approval.scopes.length > 0}
     <dt>Sign-in</dt>
     <dd>An account you sign in with, with access to: {approval.scopes.join(', ')}</dd>

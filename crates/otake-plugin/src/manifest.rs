@@ -32,6 +32,10 @@ pub struct Permissions {
     /// The folders a workspace hands to it, and nothing else of the workspace.
     #[serde(default)]
     pub files: bool,
+    /// The workspace's chat endpoint, asked with the workspace's key, which the plugin never
+    /// holds: for a plugin that makes something with the model the workspace already pays for.
+    #[serde(default)]
+    pub model: bool,
 }
 
 impl Permissions {
@@ -112,6 +116,9 @@ pub struct Approval {
     pub network: Vec<String>,
     pub files: bool,
     pub scopes: Vec<String>,
+    /// It asks the workspace's chat endpoint. Absent in what was agreed to before 0.14.1.
+    #[serde(default)]
+    pub model: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,19 +290,23 @@ impl Manifest {
                 .as_ref()
                 .map(|oauth| oauth.scopes.clone())
                 .unwrap_or_default(),
+            model: self.permissions.model,
         }
     }
 
     /// Whether this version asks for something `approved` did not agree to: another way of
-    /// running, a host it could not reach, the workspace's files, or a wider sign-in.
+    /// running, a host it could not reach, the workspace's files or its model, or a wider
+    /// sign-in.
     pub fn asks_more_than(&self, approved: &Approval) -> bool {
         let before = Permissions {
             network: approved.network.clone(),
             files: approved.files,
+            model: approved.model,
         };
         let wanted = self.approval();
         (wanted.runtime == Kind::Native && approved.runtime != Kind::Native)
             || (wanted.files && !approved.files)
+            || (wanted.model && !approved.model)
             || wanted.network.iter().any(|host| !covered(host, &before))
             || wanted
                 .scopes
@@ -513,6 +524,8 @@ mod tests {
         )
         .asks_more_than(&approved));
         assert!(with("api = 1", "api = 1\nruntime = \"native\"").asks_more_than(&approved));
+        // The chat model of the workspace, which was not agreed to.
+        assert!(with("files = true", "files = true\nmodel = true").asks_more_than(&approved));
         // What had no files before and wants them now.
         let without_files = Approval {
             files: false,

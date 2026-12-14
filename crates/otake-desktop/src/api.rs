@@ -1218,6 +1218,9 @@ pub struct Approval {
     pub network: Vec<String>,
     pub files: bool,
     pub scopes: Vec<String>,
+    /// It asks the workspace's chat endpoint, with the workspace's key.
+    #[serde(default)]
+    pub model: bool,
 }
 
 /// The parts of a plugin's manifest the UI shows.

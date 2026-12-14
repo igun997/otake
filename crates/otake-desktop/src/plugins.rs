@@ -594,6 +594,12 @@ impl Render for AgreementBody {
                 "Files: none.".to_owned()
             },
         ];
+        if approval.model {
+            asks.push(
+                "Chat model: it asks the chat model of a workspace it is switched on in, with that workspace's key."
+                    .to_owned(),
+            );
+        }
         if !approval.scopes.is_empty() {
             asks.push(format!(
                 "Sign-in: an account you sign in with, with access to: {}.",

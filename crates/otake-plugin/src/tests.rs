@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
 use axum::Router;
 use otake_core::{Error, Result};
 use serde_json::{json, Value};
@@ -45,6 +45,8 @@ struct Workspace {
     dir: tempfile::TempDir,
     state: Mutex<BTreeMap<String, Value>>,
     staged: AtomicU64,
+    /// Where the workspace's chat endpoint answers, when a test sets one up.
+    endpoint: Mutex<Option<String>>,
 }
 
 impl Workspace {
@@ -57,6 +59,7 @@ impl Workspace {
             dir,
             state: Mutex::default(),
             staged: AtomicU64::new(0),
+            endpoint: Mutex::default(),
         })
     }
 
@@ -72,6 +75,14 @@ impl Host for Workspace {
     }
     fn folders(&self) -> Vec<String> {
         vec!["inbox".to_owned()]
+    }
+    fn model(&self) -> Option<crate::ModelEndpoint> {
+        let base_url = self.endpoint.lock().unwrap().clone()?;
+        Some(crate::ModelEndpoint {
+            base_url,
+            api_key: "ws-key".to_owned(),
+            model: "ws-model".to_owned(),
+        })
     }
     fn setting(&self, key: &str) -> Option<String> {
         (key == "region").then(|| "eu".to_owned())
@@ -181,6 +192,17 @@ async fn service() -> String {
                 axum::Json(
                     json!({"key": header("x-key"), "authorization": header("authorization")}),
                 )
+            }),
+        )
+        .route(
+            "/v1/images/generations",
+            post(|headers: HeaderMap, axum::Json(asked): axum::Json<Value>| async move {
+                let key = headers
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_owned();
+                axum::Json(json!({"authorization": key, "model": asked["model"], "prompt": asked["prompt"]}))
             }),
         )
         .route("/big", get(|| async { vec![b'a'; 300 * 1024] }))
@@ -1086,6 +1108,58 @@ async fn a_private_marketplace_installs_private_plugins_with_its_token() {
     let lost = store.check("sample").await;
     assert!(matches!(lost, Err(Error::NotFound(_))), "{lost:?}");
     assert!(store.module("sample").is_ok());
+}
+
+/// A plugin whose manifest asks for it reaches the workspace's chat endpoint. The key is the
+/// workspace's and is put in by the host; a request that names no model gets the workspace's.
+#[tokio::test]
+async fn a_plugin_asks_the_workspaces_model_without_holding_its_key() {
+    let workspace = Workspace::new();
+    let base = service().await;
+    *workspace.endpoint.lock().unwrap() = Some(format!("{base}/v1/"));
+    let asking = MANIFEST.replace("files = true", "files = true\n    model = true");
+    let manifest = Manifest::parse(&asking).expect("a manifest that asks for the model");
+    let host = HostCalls::for_tests(&manifest, workspace.clone(), limits()).expect("the host");
+
+    let said = |answer: Value| -> Value {
+        assert_eq!(answer["status"], 200, "{answer}");
+        serde_json::from_str(answer["body"].as_str().expect("a body")).expect("JSON")
+    };
+    let answer = host
+        .handle(
+            "model.request",
+            json!({"path": "/images/generations", "body": {"prompt": "a cat"}}),
+        )
+        .await
+        .expect("an answer");
+    assert_eq!(
+        said(answer),
+        json!({"authorization": "Bearer ws-key", "model": "ws-model", "prompt": "a cat"})
+    );
+    let own = host
+        .handle(
+            "model.request",
+            json!({"path": "/images/generations", "body": {"prompt": "a cat", "model": "painter"}}),
+        )
+        .await
+        .expect("an answer");
+    assert_eq!(said(own)["model"], "painter");
+
+    let elsewhere = host
+        .handle(
+            "model.request",
+            json!({"path": "https://elsewhere.example.org/x", "body": {}}),
+        )
+        .await;
+    assert!(refusal(elsewhere).contains("not a path below"));
+    // A plugin that did not ask is not given it.
+    let plain = calls(&workspace)
+        .handle(
+            "model.request",
+            json!({"path": "/images/generations", "body": {"prompt": "a cat"}}),
+        )
+        .await;
+    assert!(refusal(plain).contains("does not ask for the workspace's model"));
 }
 
 /// A program reads and writes with the tools of the system: it is told where a file it may

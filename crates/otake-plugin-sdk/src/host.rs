@@ -327,6 +327,33 @@ pub mod http {
 }
 
 /// The folders the workspace handed to the plugin.
+/// The workspace's chat endpoint, for a plugin whose manifest asks for it
+/// (`permissions.model = true`). Otake puts in the workspace's key; the plugin never holds it.
+/// From Otake 0.14.1 on: an older Otake answers `not_found`.
+pub mod model {
+    use super::*;
+
+    /// Posts `body` to `path` below the endpoint, such as `/images/generations`. A body that
+    /// names no `model` gets the workspace's own.
+    pub fn request(path: &str, body: &impl Serialize) -> Result<http::Response> {
+        let body = serde_json::to_value(body).map_err(|e| Error::invalid(e.to_string()))?;
+        let mut answer = call("model.request", json!({"path": path, "body": body}))?;
+        let status = answer["status"].as_u64().unwrap_or(0) as u16;
+        let body = match (answer["body"].take(), answer["body_base64"].take()) {
+            (Value::String(text), _) => text.into_bytes(),
+            (_, Value::String(encoded)) => base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|_| Error::internal("the host's answer does not decode"))?,
+            _ => Vec::new(),
+        };
+        Ok(http::Response {
+            status,
+            headers: BTreeMap::new(),
+            body,
+        })
+    }
+}
+
 pub mod files {
     use super::*;
 

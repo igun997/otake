@@ -127,6 +127,15 @@ impl Host for WorkspaceHost {
         self.folders.clone()
     }
 
+    fn model(&self) -> Option<otake_plugin::ModelEndpoint> {
+        let llm = self.session.settings().llm.effective();
+        Some(otake_plugin::ModelEndpoint {
+            base_url: llm.base_url,
+            api_key: llm.api_key,
+            model: llm.model,
+        })
+    }
+
     fn granted(&self, path: &str) -> bool {
         self.folders.iter().any(|folder| {
             folder.is_empty()

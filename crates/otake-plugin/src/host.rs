@@ -57,6 +57,15 @@ pub struct FileInfo {
     pub modified: i64,
 }
 
+/// The chat endpoint of a workspace: an OpenAI-compatible server, its key, and the model the
+/// workspace asks.
+#[derive(Debug, Clone)]
+pub struct ModelEndpoint {
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+}
+
 /// The side of the host that knows the workspace: its files, the plugin's store and settings,
 /// and the sign-in. Everything a plugin reaches goes through one of these, after the checks
 /// in [`HostCalls`].
@@ -67,6 +76,10 @@ pub trait Host: Send + Sync {
     /// The folders the workspace handed to this plugin; "" is the whole workspace.
     fn folders(&self) -> Vec<String> {
         Vec::new()
+    }
+    /// The workspace's chat endpoint, when one is set up.
+    fn model(&self) -> Option<ModelEndpoint> {
+        None
     }
     /// A setting the plugin declared, when it is not a secret.
     fn setting(&self, key: &str) -> Option<String>;
@@ -284,6 +297,7 @@ impl HostCalls {
                 Ok(Value::Null)
             }
             "http.request" => self.http_request(params).await,
+            "model.request" => self.model_request(params).await,
             "http.download" => self.http_download(params).await,
             "http.upload" => self.http_upload(params).await,
             "files.folders" => Ok(json!({"folders": self.host.folders()})),
@@ -521,6 +535,74 @@ impl HostCalls {
             builder = builder.bearer_auth(self.host.access_token().await?);
         }
         Ok(builder)
+    }
+
+    /// One request to the workspace's chat endpoint, with the workspace's key. The plugin
+    /// names a path below the endpoint (`/images/generations`) and a JSON body; a body that
+    /// names no model gets the workspace's.
+    async fn model_request(&self, params: Value) -> Result<Value> {
+        if !self.permissions.model {
+            return Err(Error::invalid(
+                "the plugin's manifest does not ask for the workspace's model (`permissions.model`)",
+            ));
+        }
+        let path: String = field(&params, "path")?;
+        let sound = path.starts_with('/')
+            && !path.contains("..")
+            && !path.contains("//")
+            && path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'.'));
+        if !sound {
+            return Err(Error::invalid(format!(
+                "`{path}` is not a path below the workspace's chat endpoint, such as `/images/generations`"
+            )));
+        }
+        let Some(endpoint) = self
+            .host
+            .model()
+            .filter(|endpoint| !endpoint.base_url.trim().is_empty())
+        else {
+            return Err(Error::unavailable(
+                "this workspace has no chat model set up",
+            ));
+        };
+        let mut body = params.get("body").cloned().unwrap_or_else(|| json!({}));
+        let Some(fields) = body.as_object_mut() else {
+            return Err(Error::invalid("the body of model.request is a JSON object"));
+        };
+        if !fields.contains_key("model") {
+            fields.insert("model".to_owned(), json!(endpoint.model));
+        }
+        let sent = serde_json::to_vec(&body).map_err(|e| Error::invalid(e.to_string()))?;
+        if sent.len() > self.limits.body {
+            return Err(self.too_large("the body of model.request"));
+        }
+        // A client of its own: an answer made by a model may take longer to start than a
+        // plugin's other requests are given, and it follows no redirect to another host.
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(self.limits.request)
+            .build()
+            .map_err(|e| Error::internal(format!("cannot set up the request: {e}")))?;
+        let url = format!("{}{path}", endpoint.base_url.trim().trim_end_matches('/'));
+        let mut request = http
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(sent);
+        if !endpoint.api_key.is_empty() {
+            request = request.bearer_auth(&endpoint.api_key);
+        }
+        let response = request.send().await.map_err(|e| {
+            Error::unavailable(format!("the workspace's chat endpoint did not answer: {e}"))
+        })?;
+        let status = response.status().as_u16();
+        let body = read_capped(response, self.limits.body)
+            .await?
+            .ok_or_else(|| self.too_large("the answer to model.request"))?;
+        let mut answer = encode_body(body, "body", "body_base64");
+        answer["status"] = json!(status);
+        Ok(answer)
     }
 
     async fn http_request(&self, params: Value) -> Result<Value> {

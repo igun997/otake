@@ -1164,6 +1164,9 @@ fn asks(approval: &Approval) -> Vec<String> {
     if approval.files {
         lines.push("reads and writes the folders a workspace hands to it".to_owned());
     }
+    if approval.model {
+        lines.push("asks the chat model of a workspace, with the workspace's key".to_owned());
+    }
     for scope in &approval.scopes {
         lines.push(format!("signs in with {scope}"));
     }

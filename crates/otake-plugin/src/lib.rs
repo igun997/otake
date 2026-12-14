@@ -17,7 +17,7 @@ pub mod testing;
 #[cfg(test)]
 mod tests;
 
-pub use host::{FileInfo, Host, HostCalls, Limits, MEANT_FOR};
+pub use host::{FileInfo, Host, HostCalls, Limits, ModelEndpoint, MEANT_FOR};
 pub use manifest::{Approval, Auth, Kind, Manifest, OAuth, Permissions, Provides, Setting, API};
 pub use sandbox::{Instance, Runtime};
 pub use store::{
