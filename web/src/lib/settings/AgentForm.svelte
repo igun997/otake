@@ -1,6 +1,7 @@
 <script lang="ts">
   // What the agent of this workspace may reach beyond its files: the browser, and the sites
   // it may open there. Saved with the other settings of the workspace.
+  import { agent } from '../stores/agent.svelte';
   import { session } from '../stores/session.svelte';
   import { ui } from '../stores/ui.svelte';
   import type { SettingsDraft } from './draft.svelte';
@@ -17,6 +18,14 @@
       .split(/[\n,]+/)
       .map((site) => site.trim())
       .filter((site) => site !== '');
+  }
+
+  /** The model an agent of a plugin runs with; nothing typed leaves it to the workspace's. */
+  function named(id: string, model: string): void {
+    const models = { ...draft.value.agent.models };
+    if (model.trim() === '') delete models[id];
+    else models[id] = model.trim();
+    draft.value.agent.models = models;
   }
 </script>
 
@@ -60,6 +69,27 @@
       {/if}
     </p>
   {/if}
+
+  {#each agent.agents as guest (guest.id)}
+    <label class="field">
+      <span>Model for {guest.name}</span>
+      <input
+        class="input"
+        type="text"
+        value={draft.value.agent.models[guest.id] ?? ''}
+        oninput={(event) => named(guest.id, event.currentTarget.value)}
+        placeholder={draft.value.llm.model}
+        autocapitalize="none"
+        autocomplete="off"
+        spellcheck="false"
+        aria-describedby="agent-model-hint-{guest.id}"
+      />
+    </label>
+    <p id="agent-model-hint-{guest.id}" class="field-hint">
+      {guest.name} is an agent of the plugin {guest.plugin}. It runs with this model of the workspace's chat
+      endpoint. Empty: the workspace's chat model.
+    </p>
+  {/each}
 </div>
 
 <style>

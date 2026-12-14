@@ -385,6 +385,39 @@ impl Room {
         ui::Select::new("room-scope", label, options).into_any_element()
     }
 
+    /// The agent select, when a plugin brings one: the workspace's own, then the plugins'.
+    fn who(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (current, guests) = {
+            let agent = self.agent.read(cx);
+            (agent.who.clone(), agent.agents().to_vec())
+        };
+        if guests.is_empty() {
+            return None;
+        }
+        let mut agents: Vec<(String, String)> = vec![(String::new(), "Otake".to_owned())];
+        agents.extend(guests.into_iter().map(|guest| (guest.id, guest.name)));
+        let label = agents
+            .iter()
+            .find(|(id, _)| *id == current)
+            .map_or_else(|| "Otake".to_owned(), |(_, name)| name.clone());
+        let options = agents
+            .into_iter()
+            .map(|(id, name)| {
+                let selected = id == current;
+                let agent = self.agent.clone();
+                SelectOption::new(name, selected, move |_, cx| {
+                    let id = id.clone();
+                    agent.update(cx, |agent, cx| {
+                        agent.who = id;
+                        cx.emit(crate::agent::AgentChanged::Runs);
+                        cx.notify();
+                    });
+                })
+            })
+            .collect();
+        Some(ui::Select::new("room-agent", label, options).into_any_element())
+    }
+
     /// The head: the mark, "Agent", and at the end the buttons. The sheet's head has the
     /// buttons to open the page and to close; the page's head has none of them.
     fn head(&self, cx: &mut Context<Self>) -> Div {
@@ -404,7 +437,10 @@ impl Room {
                     .text_size(theme::TEXT_UI)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.text)
-                    .child("Agent"),
+                    .child(SharedString::from(self.agent.read(cx).guest().map_or_else(
+                        || "Agent".to_owned(),
+                        |guest| guest.name.clone(),
+                    ))),
             )
             .child(div().flex_1().min_w_0())
             .child(
@@ -547,6 +583,25 @@ impl Room {
                 .w_full()
                 .min_w_0(),
         );
+        let chip = |icon: IconName, select: AnyElement| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(theme::TEXT_SMALL)
+                .text_color(palette.text_muted)
+                .child(ui::icon(icon, px(14.), palette.text_muted))
+                .child(select)
+        };
+        // An agent of a plugin works with what its plugin was handed, not with one folder.
+        let who = self.who(cx).map(|select| chip(IconName::Puzzle, select));
+        let scope = self
+            .agent
+            .read(cx)
+            .guest()
+            .is_none()
+            .then(|| chip(IconName::Folder, self.scope(cx)));
         // The field keeps 11 px of its own before the text: the row under it lines up with that.
         let tools = div()
             .pl(px(10.))
@@ -555,17 +610,8 @@ impl Room {
             .gap(px(8.))
             .min_w_0()
             .child(attach)
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(theme::TEXT_SMALL)
-                    .text_color(palette.text_muted)
-                    .child(ui::icon(IconName::Folder, px(14.), palette.text_muted))
-                    .child(self.scope(cx)),
-            )
+            .children(who)
+            .children(scope)
             .child(
                 div()
                     .flex_1()
@@ -605,13 +651,7 @@ impl Room {
     /// The suggestions the server offers, as pills in a row that wraps.
     fn suggestions(&self, handlers: &Handlers, cx: &mut Context<Self>) -> Option<Div> {
         let palette = cx.palette().clone();
-        let suggestions: Vec<String> = self
-            .agent
-            .read(cx)
-            .state
-            .as_ref()
-            .map(|state| state.suggestions.clone())
-            .unwrap_or_default();
+        let suggestions: Vec<String> = self.agent.read(cx).picks();
         if suggestions.is_empty() {
             return None;
         }
@@ -660,6 +700,18 @@ impl Room {
         } else {
             name
         };
+        // An agent of a plugin greets with its own name and what it is for.
+        let (title, line) = match self.agent.read(cx).guest() {
+            Some(guest) if guest.description.is_empty() => {
+                (guest.name.clone(), format!("An agent of {}.", guest.plugin))
+            }
+            Some(guest) => (guest.name.clone(), guest.description.clone()),
+            None => (
+                format!("What should we look at in {name}?"),
+                "Ask about the files, or hand over a job. Every change comes as a plan you apply."
+                    .to_owned(),
+            ),
+        };
         let hello = div()
             .w_full()
             .flex()
@@ -674,15 +726,13 @@ impl Room {
                     .text_size(theme::TEXT_TITLE)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.text)
-                    .child(SharedString::from(format!(
-                        "What should we look at in {name}?"
-                    ))),
+                    .child(SharedString::from(title)),
             )
             .child(
                 div()
                     .text_size(theme::TEXT_UI)
                     .text_color(palette.text_muted)
-                    .child("Ask about the files, or hand over a job. Every change comes as a plan you apply."),
+                    .child(SharedString::from(line)),
             );
         let mut column = div()
             .w_full()
@@ -713,7 +763,7 @@ impl Room {
         let palette = cx.palette().clone();
         let handlers = self.handlers(cx);
         let agent = self.agent.read(cx);
-        let runs: Vec<Run> = agent.runs().to_vec();
+        let runs: Vec<Run> = agent.thread();
         let ready = agent.ready();
         let error = agent.error.clone();
 
@@ -987,7 +1037,7 @@ impl Render for Room {
             (
                 agent.ready(),
                 agent.error.is_some(),
-                agent.runs().is_empty(),
+                agent.thread().is_empty(),
             )
         };
         let body = if ready && !error && empty {

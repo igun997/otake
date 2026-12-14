@@ -210,6 +210,11 @@ Everything else is built on calling it:
   `.otake` folder (mode 0600). A request the plugin marks gets the access token.
 - `tools.rs` offers a plugin's tools to the agent and to MCP. A tool that changes something
   becomes a plan item whose call is `plugin:<name>`; `agent/run.rs` runs it on apply.
+- `agents.rs` lists the agents the plugins of a workspace bring (`<plugin>:<agent>`).
+  `agent/run.rs` runs one like any run, with the plugin's instructions and its `agent.brief`
+  under Otake's own, the tools of `agent/tools.rs` that read, `show`, and the plugin's tools
+  the agent names. Those tools are kept from the workspace's agent and from MCP. Files that
+  came with the request are lent to each tool call as `@` handles.
 - `readers.rs` hands files of the extensions a plugin names to it and stores the text with
   `Session::read_with`, by content hash, where the index finds it.
 - `views.rs` checks the views a plugin answers against the limits both clients draw by.

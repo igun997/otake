@@ -33,10 +33,10 @@
     if (agent.scope !== '' && workspace.loaded && !workspace.entry(agent.scope)) agent.scope = '';
   });
 
-  const last = $derived(agent.runs.at(-1));
+  const last = $derived(agent.thread.at(-1));
   // What grows at the foot of the thread stays in sight.
   $effect(() => {
-    void agent.runs.length;
+    void agent.thread.length;
     void last?.steps.length;
     void last?.state;
     void tick().then(() => {
@@ -49,7 +49,7 @@
   });
 
   const usable = $derived(agent.loaded && agent.error === '' && agent.ready);
-  const empty = $derived(usable && agent.runs.length === 0);
+  const empty = $derived(usable && agent.thread.length === 0);
 </script>
 
 <section class="chat chat-{layout}" class:empty aria-label="Agent">
@@ -60,7 +60,7 @@
       </button>
     {/if}
     <span class="mark"><Logo size={18} /></span>
-    <h2>Agent</h2>
+    <h2>{agent.guest?.name ?? 'Agent'}</h2>
     <button
       type="button"
       class="icon-btn"
@@ -93,12 +93,17 @@
       {:else if empty}
         <div class="hello">
           <span class="mark big"><Logo size={30} /></span>
-          <h3>What should we look at in {workspace.name || 'this workspace'}?</h3>
-          <p class="muted">Ask about the files, or hand over a job. Every change comes as a plan you apply.</p>
+          {#if agent.guest}
+            <h3>{agent.guest.name}</h3>
+            <p class="muted">{agent.guest.description || `An agent of ${agent.guest.plugin}.`}</p>
+          {:else}
+            <h3>What should we look at in {workspace.name || 'this workspace'}?</h3>
+            <p class="muted">Ask about the files, or hand over a job. Every change comes as a plan you apply.</p>
+          {/if}
         </div>
       {:else}
         <ol class="runs">
-          {#each agent.runs as run (run.id)}
+          {#each agent.thread as run (run.id)}
             <RunCard {run} />
           {/each}
         </ol>
@@ -112,7 +117,7 @@
         <Composer id="composer-{layout}" large={empty} {autofocus} />
         {#if empty && session.canWrite}
           <ul class="picks">
-            {#each agent.suggestions as suggestion (suggestion)}
+            {#each agent.picks as suggestion (suggestion)}
               <li>
                 <button type="button" class="pick" disabled={agent.busy} onclick={() => agent.run(suggestion)}>
                   {suggestion}

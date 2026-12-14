@@ -180,6 +180,7 @@ The SDK has one module per thing a plugin can be:
 | `tools` | gives the agent and MCP clients tools | `Tools`: `call`, `preview` |
 | `processor` | reads the text of files Otake has no reader for | `Processor`: `text` |
 | `views` | shows something in Otake | `Views`: `render`, `action` |
+| `agents` | brings an agent of its own, which Otake runs | `Agents`: `brief` |
 | `host` | | what a plugin asks of Otake: `http`, `files`, `state`, `setting`, `log`, `now` |
 
 **Connectors** only list the store and move single files. Otake compares both sides with what
@@ -210,7 +211,50 @@ A plugin that syncs folders gets one more tool without writing it: `<plugin id>_
 folders linked through it now and answers how each stands ("Drive and Reports: in step"). The
 agent runs it without a plan, since a sync is what the link was made for.
 
-**Views** are data: a title, blocks (text, figures, bars, a table, files of the workspace),
+**Agents.** A plugin can bring an agent of its own: a name, instructions and the tools it works
+with, declared in `describe`. Otake runs it with the workspace's chat model, so the plugin
+holds no model key and writes no agent loop. A person chooses it in the Agent page, where it
+has a thread of its own beside the workspace's agent.
+
+```rust
+fn describe(&self) -> Describe {
+    Describe {
+        tools: vec![/* render, speak, ... */],
+        agents: vec![Agent {
+            id: "director".into(),
+            name: "Motion video".into(),
+            description: "Makes a short video from a brief.".into(),
+            instructions: "You make videos. Start a project, write the scenes, render.".into(),
+            tools: vec!["project_new".into(), "render".into()],
+            suggestions: vec!["A 15 second teaser of this week's notes".into()],
+        }],
+        ..Describe::default()
+    }
+}
+```
+
+- Its tools are the plugin's own that it names, and from Otake only the ones that read
+  (`search`, `read`, `list`, `decode` and the like) and `show`, which gives the answer. It does
+  not get the tools that change notes.
+- A tool an agent names is that agent's alone: the workspace's agent and MCP clients are not
+  given it. A tool with `changes: true` still joins the plan a person applies.
+- A run does not see the runs before it. What the agent has to know of the plugin's state is
+  what `Agents::brief` answers: Otake asks before every run and puts the text under the
+  instructions.
+- Files that came with the request are lent to every tool call of the run: `tools::attached()`
+  lists them as `{path, file}`, and `file` (`@...`) is read with `host::files` during that call.
+- A run makes at most 120 model calls. An admin can give an agent a chat model of its own in
+  Settings, Agent (`agent.models`), for a model that stays on a long job.
+- The manifest says `agent = true` beside `tools = true`. A version that describes an agent
+  without it is not installed.
+
+A program of its own (`runtime = "native"`) has two more calls, since it works with the tools
+of the machine: `host::files::locate(path)` answers where a handed file is on disk, and
+`host::files::store(path, from)` takes a file the program wrote into the workspace, whatever
+its size.
+
+**Views** are data: a title, blocks (text, figures, bars, a table, files of the workspace, and
+`media`: a video, a picture or a sound of the workspace, played in place),
 fields and actions. Otake draws them in the web app and in the native app. A view names where
 it shows: `settings`, `status`, `home`, `file` or `page`.
 
@@ -240,6 +284,7 @@ connector = false
 tools = true
 processors = []                # file extensions it reads
 views = false
+agent = false                  # true: it brings an agent, which needs tools = true
 
 [[settings]]                   # what the admin of the installation fills in once
 key = "api_key"
@@ -294,7 +339,7 @@ What Otake calls:
 
 | Method | Params | Answer |
 |---|---|---|
-| `describe` | | `{tools, views, processors}` |
+| `describe` | | `{tools, views, processors, agents}`; an agent is `{id, name, description, instructions, tools, suggestions}` |
 | `connector.browse` | `{parent?}` | `{folders: [{id, name, container?}]}` |
 | `connector.find` | `{address}` | `{folder: {id, name, container?}}`: the folder a pasted link or id names. Optional: a plugin without it answers `invalid`. Asked for by Otake 0.9.0 and later |
 | `connector.list` | `{link}` | `{entries: [{id, path, version, sha256?, size, modified, read_only}]}` |
@@ -302,7 +347,8 @@ What Otake calls:
 | `connector.store` | `{link, upload: {path, from, size, id?, base?}}` | `{id, version}`; `conflict` when the store holds another version than `base` |
 | `connector.remove` | `{link, entry}` | |
 | `connector.rename` | `{link, entry, to}` | `{id, version}`: the entry has the path `to` and is still the same file; `conflict` when the store holds another version than the entry's. Optional: a plugin without it answers `not_found`, and Otake sends the file and removes the old one. Asked for by Otake 0.11.0 and later |
-| `tool.call`, `tool.preview` | `{name, args}` | `{text}` |
+| `tool.call`, `tool.preview` | `{name, args, attached?}` | `{text}`. `attached`: the files that came with the request of an agent of the plugin, `[{path, file}]`, where `file` is the `@name` to read it by during this call |
+| `agent.brief` | `{agent}` | `{text}`: what stands in the plugin now, put under the agent's instructions before each run. Asked for by Otake 0.14.0 and later |
 | `process.file` | `{file, name, extension, size}` | `{text}` |
 | `view.render` | `{view, path?}` | `{title, blocks, fields, actions}` |
 | `view.action` | `{view, action, values, path?}` | `{message?, view?}` |
@@ -322,6 +368,8 @@ What a plugin calls:
 | `http.download` | `{request, to}` | `{status, headers, size, sha256}`; nothing is written unless the status is 2xx |
 | `http.upload` | `{request, from, range?}` | `{status, headers, body, sent}` |
 | `files.list`, `files.stat`, `files.read`, `files.write`, `files.remove` | `{folder}` or `{path, text? or base64?, range?}` | a file of up to 8 MiB is read or written whole |
+| `files.locate` | `{path}` | `{file}`: where the file is on the machine. Only for `runtime = "native"` |
+| `files.store` | `{path, from}` | takes the file at the absolute path `from` into the workspace at `path`, whatever its size. Only for `runtime = "native"` |
 
 `to`, `from` and `path` are a path in a folder the plugin was handed, or `@name`: a file Otake
 handed over for this one call.

@@ -298,6 +298,7 @@ type Settings = {
   agent: {
     browser: boolean;                  // the agent may use the browser, default false
     sites: string[];                   // the sites it may open: host names, or "*.example.com"; []: any site on the internet
+    models: Record<string, string>;    // the chat model an agent of a plugin runs with, by the agent's id; without one: llm.model
   };
   rules: { file: string };             // a file with the documentation rules of the workspace, which the agent follows; "": none
   daily: { folder: string; format: string /* strftime, default "%Y-%m-%d" */ };
@@ -656,7 +657,16 @@ type Block =
   | { type: "stats"; items: { label: string; value: string; note?: string }[] }   // 1 to 4 figures
   | { type: "bars"; title: string; rows: { label: string; value: number }[] }     // at most 8 rows
   | { type: "table"; title: string; columns: string[]; rows: string[][] }         // at most 6 columns, 30 rows; each row as many cells as columns
-  | { type: "sources"; items: { title: string; path: string }[] };                // files the answer rests on
+  | { type: "sources"; items: { title: string; path: string }[] }                 // files the answer rests on
+  | { type: "media"; path: string };                                              // a video, a picture or a sound of the workspace, played in place
+
+type PluginAgent = {
+  id: string;            // "<plugin id>:<agent id>"
+  name: string;
+  plugin: string;        // the plugin's name
+  description: string;
+  suggestions: string[];
+};
 
 type PlanItem = {
   verb: string;        // one word shown in bold: "Move", "Rename", "Remove", "Write", "Append", "Edit", "Transcribe", "Describe", "Minutes", "Create"
@@ -674,6 +684,7 @@ type Run = {
   id: string;
   ask: string;                     // what the person wrote
   scope: string;                   // "" for the whole workspace, else a folder path
+  agent?: string;                  // the agent of a plugin that ran it; absent for the workspace's own
   by: Actor | null;                // the history Actor of the person who started it
   started: number;                 // unix ms
   state: "running" | "done" | "failed";
@@ -697,6 +708,8 @@ type Shot = { file: string; title: string; url: string; asked?: boolean };   // 
 
 Runs can be limited to a folder with `scope`. A limited run reads and proposes only inside that folder: its paths outside it are refused as tool errors. Search results are not filtered by the folder; the model is told the limit.
 
+A plugin that is switched on in the workspace can bring agents of its own (`agents` of `GET /agent`). A run names one with `agent`: it runs with the plugin's instructions, the plugin's tools it names, the tools of Otake that read, and `show`; it takes no `scope`, makes at most 120 model calls, and uses the chat model of `agent.models` when the settings name one for it. Clients keep one thread per agent: the runs whose `agent` is the same.
+
 A request can bring files: put them in the workspace first (the upload routes), then name their paths in `attachments` (at most 10). The agent is told of them and reads each with `decode`.
 
 When the settings name a rules file (`rules.file`), its text is part of what the agent is told: it files, names and makes documents by it.
@@ -705,8 +718,8 @@ The agent's tools: `search`, `read`, `list`, `tags`, `similar`, `history` and `r
 
 | Route | Body | Answer |
 |---|---|---|
-| `GET /api/w/{id}/agent` | | `{"runs": Run[], "busy": bool, "ready": bool, "suggestions": string[]}`: the latest 50 runs, oldest first. `ready` is false without a chat model. `suggestions`: three or four short requests that fit the workspace |
-| `POST /api/w/{id}/agent/runs` | `{"ask": string, "scope"?: string, "attachments"?: string[]}` | 202 with the `Run` in state `running`; the run goes on in the background. 400 for an empty ask, one over 2000 characters or more than 10 attachments, 404 for a `scope` that is not a folder or an attachment that is not a file of the workspace, 409 `conflict` while a run of this workspace is going, 503 `unavailable` without a chat model. Needs write access |
+| `GET /api/w/{id}/agent` | | `{"runs": Run[], "busy": bool, "ready": bool, "suggestions": string[], "agents": PluginAgent[]}`: the latest 50 runs, oldest first. `agents`: the agents plugins bring. `ready` is false without a chat model. `suggestions`: three or four short requests that fit the workspace |
+| `POST /api/w/{id}/agent/runs` | `{"ask": string, "scope"?: string, "attachments"?: string[], "agent"?: string}` | 202 with the `Run` in state `running`; the run goes on in the background. 404 for an `agent` no plugin brings here, 400 for an `agent` with a `scope`. 400 for an empty ask, one over 2000 characters or more than 10 attachments, 404 for a `scope` that is not a folder or an attachment that is not a file of the workspace, 409 `conflict` while a run of this workspace is going, 503 `unavailable` without a chat model. Needs write access |
 | `GET /api/w/{id}/agent/runs/{run}` | | `Run`, 404 |
 | `GET /api/w/{id}/agent/runs/{run}/plan/{item}` | | `{parts: PlanPart[]}`: the change at index `item` of the plan in full, for a person to read before applying it. `write_note` gives the note, `append_note` what is added, `edit_note` each replacement ("Replaced" then "With", or "Taken out"), `gather_minutes` the note as the minutes stand now, with every row, a plugin's tool everything it is sent: the short arguments together, one to a line, then each long one (code, a list) under its own name. Empty for a change its line says whole (a move, a removal). 404 `no such change` past the end of the plan |
 | `POST /api/w/{id}/agent/runs/{run}/apply` | `{"items": number[]}` (indexes of the plan items to do) | 202 with the `Run` (`applying: true`). Items not listed become `skipped`. The listed items run in order as the caller of this request, each becoming `done` or `failed`; one failure does not stop the rest. 409 when the plan was applied before or the run is not `done`; 400 for an index that is not in the plan. Needs write access |

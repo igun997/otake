@@ -2,7 +2,8 @@
   // What the agent hands back, drawn from data: text, figures, bars, a table, sources.
   // The native app draws the same parts from the same data (DESIGN.md, "The agent").
   import { openPath } from '../actions';
-  import type { Block } from '../api';
+  import { api, type Block } from '../api';
+  import { basename } from '../util';
 
   let { blocks, fresh = false }: { blocks: Block[]; fresh?: boolean } = $props();
 
@@ -13,6 +14,14 @@
 
   function most(rows: { value: number }[]): number {
     return Math.max(1, ...rows.map((row) => row.value));
+  }
+
+  /** What a media block plays, told by the ending of its file. */
+  function kindOf(path: string): 'video' | 'audio' | 'image' {
+    const ending = path.slice(path.lastIndexOf('.') + 1).toLowerCase();
+    if (['mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v', 'ogv', 'mpeg', 'mpg', '3gp'].includes(ending)) return 'video';
+    if (['mp3', 'wav', 'm4a', 'ogg', 'oga', 'flac', 'aac', 'opus', 'wma', 'weba'].includes(ending)) return 'audio';
+    return 'image';
   }
 </script>
 
@@ -60,6 +69,22 @@
             </tbody>
           </table>
         </div>
+      {:else if block.type === 'media'}
+        {@const kind = kindOf(block.path)}
+        <figure class="media">
+          {#if kind === 'video'}
+            <!-- A file of the workspace has no caption track. -->
+            <!-- svelte-ignore a11y_media_has_caption -->
+            <video controls playsinline preload="metadata" src={api.rawUrl(block.path)}></video>
+          {:else if kind === 'audio'}
+            <audio controls preload="metadata" src={api.rawUrl(block.path)}></audio>
+          {:else}
+            <img src={api.rawUrl(block.path)} alt={basename(block.path)} loading="lazy" decoding="async" />
+          {/if}
+          <figcaption>
+            <button type="button" class="source" onclick={() => openPath(block.path)}>{basename(block.path)}</button>
+          </figcaption>
+        </figure>
       {:else if block.type === 'sources'}
         <p class="sources">
           From
@@ -98,6 +123,32 @@
   .block-title {
     font-size: 13px;
     font-weight: 500;
+    color: var(--text-muted);
+  }
+
+  /* A video of any shape: as wide as the answer, never taller than most of the window. */
+  .media {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .media video,
+  .media img {
+    max-inline-size: 100%;
+    max-block-size: min(70vh, 640px);
+    border-radius: var(--radius);
+    background: var(--bg-sunken);
+  }
+
+  .media audio {
+    inline-size: min(100%, 420px);
+  }
+
+  .media figcaption {
+    font-size: 13px;
     color: var(--text-muted);
   }
 

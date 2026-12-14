@@ -374,6 +374,35 @@ fn sources_block(items: &[crate::api::SourceItem], open: &OpenFn, palette: &Pale
         .child(list)
 }
 
+/// A video, a picture or a sound of the workspace: named, and opened in its own tab, where it
+/// plays.
+fn media_block(index: usize, path: &str, open: &OpenFn, palette: &Palette) -> Div {
+    let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+    let (path, open) = (path.to_owned(), open.clone());
+    div().flex().child(
+        div()
+            .id(("media", index))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .min_w_0()
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(theme::RADIUS)
+            .bg(palette.accent_soft)
+            .text_size(theme::TEXT_UI)
+            .text_color(palette.accent_text)
+            .cursor_pointer()
+            .on_click(move |_, window, cx| open(&path, window, cx))
+            .child(crate::ui::icon(
+                IconName::Play,
+                px(14.),
+                palette.accent_text,
+            ))
+            .child(div().min_w_0().truncate().child(SharedString::from(name))),
+    )
+}
+
 /// The blocks of an answer, one after the other. A block of a kind this build does not know
 /// is left out.
 pub fn blocks(blocks: &[Block], open: &OpenFn, grow: bool, palette: &Palette) -> Div {
@@ -389,6 +418,7 @@ pub fn blocks(blocks: &[Block], open: &OpenFn, grow: bool, palette: &Palette) ->
                 rows,
             } => table_block(index, title, columns, rows, palette),
             Block::Sources { items } => sources_block(items, open, palette),
+            Block::Media { path } => media_block(index, path, open, palette),
             Block::Unknown => continue,
         };
         column = column.child(part);

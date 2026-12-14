@@ -578,6 +578,10 @@ pub enum Block {
     Sources {
         items: Vec<SourceItem>,
     },
+    /// A video, a picture or a sound of the workspace.
+    Media {
+        path: String,
+    },
     /// A block of a kind this build does not know: it is left out.
     #[serde(other)]
     Unknown,
@@ -645,6 +649,9 @@ pub struct Run {
     /// "" for the whole workspace, else a folder path.
     #[serde(default)]
     pub scope: String,
+    /// The agent of a plugin that ran it; `None` for the workspace's own.
+    #[serde(default)]
+    pub agent: Option<String>,
     pub by: Option<Actor>,
     /// Unix milliseconds.
     pub started: i64,
@@ -856,6 +863,24 @@ pub struct AgentState {
     pub busy: bool,
     /// False when no chat model is configured.
     pub ready: bool,
+    pub suggestions: Vec<String>,
+    /// The agents plugins bring to the workspace.
+    #[serde(default)]
+    pub agents: Vec<PluginAgent>,
+}
+
+/// An agent a plugin brings: Otake runs it beside the workspace's own.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PluginAgent {
+    /// The plugin's id and the agent's own, joined: `motion:director`.
+    pub id: String,
+    pub name: String,
+    /// What the plugin is called.
+    #[serde(default)]
+    pub plugin: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
     pub suggestions: Vec<String>,
 }
 
@@ -2359,13 +2384,22 @@ impl Api {
         self.get(Self::of(ws, "/agent"))
     }
 
-    /// Asks the agent. `scope` is "" for the whole workspace, else a folder path;
-    /// `attachments` are files of the workspace the request is about.
-    pub fn start_run(&self, ws: &str, ask: &str, scope: &str, attachments: &[String]) -> Call<Run> {
-        self.post(
-            Self::of(ws, "/agent/runs"),
-            json!({"ask": ask, "scope": scope, "attachments": attachments}),
-        )
+    /// Asks an agent. `scope` is "" for the whole workspace, else a folder path;
+    /// `attachments` are files of the workspace the request is about; `agent` is "" for the
+    /// workspace's own agent, else the id of one a plugin brings.
+    pub fn start_run(
+        &self,
+        ws: &str,
+        ask: &str,
+        scope: &str,
+        attachments: &[String],
+        agent: &str,
+    ) -> Call<Run> {
+        let body = match agent {
+            "" => json!({"ask": ask, "scope": scope, "attachments": attachments}),
+            agent => json!({"ask": ask, "attachments": attachments, "agent": agent}),
+        };
+        self.post(Self::of(ws, "/agent/runs"), body)
     }
 
     /// One change of a run's plan in full: what it writes or sends.

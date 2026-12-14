@@ -2,7 +2,7 @@
   // The agent's composer. A card: the text on top, growing with what is typed; under it the
   // folder the agent looks at and the send button. `pill` is the one-row kind of the dock.
   // While the agent works a rainbow circles its edge.
-  import { ArrowUp, ChevronDown, FolderClosed, Paperclip, X } from '@lucide/svelte';
+  import { ArrowUp, Bot, ChevronDown, FolderClosed, Paperclip, X } from '@lucide/svelte';
   import { agent } from '../stores/agent.svelte';
   import { session } from '../stores/session.svelte';
   import { workspace } from '../stores/workspace.svelte';
@@ -46,9 +46,11 @@
   const hint = $derived(
     !agent.ready
       ? 'No chat model is set up'
-      : agent.scope === ''
-        ? 'Ask, or tell Otake what to do'
-        : `Ask about ${basename(agent.scope)}`,
+      : agent.guest
+        ? `Tell ${agent.guest.name} what to make`
+        : agent.scope === ''
+          ? 'Ask, or tell Otake what to do'
+          : `Ask about ${basename(agent.scope)}`,
   );
 
   const idle = $derived(agent.busy || !agent.ready || agent.draft.trim() === '' || agent.sending);
@@ -129,7 +131,21 @@
           <span class="sr-only">Attach files</span>
           <input class="sr-only" type="file" multiple disabled={!agent.ready} onchange={picked} />
         </label>
-        {#if !pill}
+        {#if !pill && agent.agents.length > 0}
+          <label class="scope" title="Which agent this goes to">
+            <Bot size={14} aria-hidden="true" />
+            <span class="sr-only">Which agent this goes to</span>
+            <select bind:value={agent.who}>
+              <option value="">Otake</option>
+              {#each agent.agents as guest (guest.id)}
+                <option value={guest.id}>{guest.name}</option>
+              {/each}
+            </select>
+            <ChevronDown size={12} aria-hidden="true" />
+          </label>
+        {/if}
+        <!-- An agent of a plugin works with what its plugin was handed, not with one folder. -->
+        {#if !pill && !agent.guest}
           <label class="scope" title="What the agent looks at">
             <FolderClosed size={14} aria-hidden="true" />
             <span class="sr-only">What the agent looks at</span>
@@ -144,6 +160,8 @@
             </select>
             <ChevronDown size={12} aria-hidden="true" />
           </label>
+        {/if}
+        {#if !pill}
           <span class="note" role="status">{agent.busy ? 'Working…' : ''}</span>
         {/if}
         <button type="submit" class="send" aria-label={agent.busy ? 'The agent is working' : 'Send'} disabled={idle}>

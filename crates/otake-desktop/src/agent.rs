@@ -5,7 +5,7 @@
 
 use gpui_kit::{AsyncApp, Context, Entity, EventEmitter, SharedString, Subscription, WeakEntity};
 
-use crate::api::{AgentState, Run, Task};
+use crate::api::{AgentState, PluginAgent, Run, Task};
 use crate::workspace::{Changed, Workspace};
 
 /// What the agent's model changed. Views that show the runs look again.
@@ -25,6 +25,8 @@ pub struct Agent {
     pub tasks: Option<Vec<Task>>,
     /// The scope a request goes to: "" for the whole workspace, else a folder path.
     pub scope: String,
+    /// The agent a request goes to: "" for the workspace's own, else the id of a plugin's.
+    pub who: String,
     /// Files picked for the next request, by their path in the workspace.
     pub attached: Vec<String>,
     /// How many picked files are still on their way to the workspace.
@@ -50,6 +52,7 @@ impl Agent {
             error: None,
             tasks: None,
             scope: String::new(),
+            who: String::new(),
             attached: Vec::new(),
             sending: 0,
             _following: following,
@@ -63,6 +66,36 @@ impl Agent {
         self.state
             .as_ref()
             .map_or(&[], |state| state.runs.as_slice())
+    }
+
+    /// The agents plugins bring to the workspace.
+    pub fn agents(&self) -> &[PluginAgent] {
+        self.state
+            .as_ref()
+            .map_or(&[], |state| state.agents.as_slice())
+    }
+
+    /// The agent of a plugin a request goes to, when it goes to one.
+    pub fn guest(&self) -> Option<&PluginAgent> {
+        self.agents().iter().find(|agent| agent.id == self.who)
+    }
+
+    /// The runs of the agent a request goes to: each agent has its own thread.
+    pub fn thread(&self) -> Vec<Run> {
+        self.runs()
+            .iter()
+            .filter(|run| run.agent.as_deref().unwrap_or_default() == self.who)
+            .cloned()
+            .collect()
+    }
+
+    /// Requests to start from, for the agent a request goes to.
+    pub fn picks(&self) -> Vec<String> {
+        match (self.guest(), &self.state) {
+            (Some(guest), _) => guest.suggestions.clone(),
+            (None, Some(state)) => state.suggestions.clone(),
+            (None, None) => Vec::new(),
+        }
     }
 
     pub fn busy(&self) -> bool {
@@ -79,6 +112,9 @@ impl Agent {
     pub fn hint(&self) -> String {
         if !self.ready() {
             return "No chat model is set up".to_owned();
+        }
+        if let Some(guest) = self.guest() {
+            return format!("Tell {} what to make", guest.name);
         }
         match self
             .scope
@@ -161,6 +197,10 @@ impl Agent {
             this.update(cx, |this, cx| {
                 match answer {
                     Ok(state) => {
+                        // An agent whose plugin was switched off is no longer there.
+                        if !state.agents.iter().any(|agent| agent.id == this.who) {
+                            this.who.clear();
+                        }
                         this.state = Some(state);
                         this.error = None;
                     }
@@ -233,7 +273,7 @@ impl Agent {
             let workspace = self.workspace.read(cx);
             workspace
                 .api()
-                .start_run(workspace.id(), ask, scope, &attached)
+                .start_run(workspace.id(), ask, scope, &attached, &self.who)
         };
         self.answer(call, cx, |state, run| {
             state.busy = true;
