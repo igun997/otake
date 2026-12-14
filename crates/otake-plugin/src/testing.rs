@@ -77,6 +77,7 @@ pub fn release_manifest(version: &str) -> String {
         tools = true
         processors = ["sample"]
         views = true
+        agent = true
         "#
     )
 }

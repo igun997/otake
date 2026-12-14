@@ -12,6 +12,7 @@
 //! `instance.toml`: no answer of the API carries it, and the pictures of a marketplace reach
 //! a browser through this server.
 
+pub(crate) mod agents;
 mod auth;
 mod check;
 mod connector;

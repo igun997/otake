@@ -1,5 +1,6 @@
 //! Per-workspace settings, stored in `<workspace>/.otake/config.toml`.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -448,6 +449,10 @@ pub struct AgentSettings {
     pub browser: bool,
     /// The sites it may open: host names, or `*.example.com`. Empty: any public site.
     pub sites: Vec<String>,
+    /// The chat model an agent of a plugin runs with, by the agent's id (`motion:director`):
+    /// a model of the workspace's own endpoint. An agent without one runs with the
+    /// workspace's chat model.
+    pub models: BTreeMap<String, String>,
 }
 
 /// The link of this workspace to the same workspace on another Otake.

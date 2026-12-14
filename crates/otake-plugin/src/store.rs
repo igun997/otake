@@ -1344,6 +1344,8 @@ pub async fn prove(
         Some("tools")
     } else if !described.views.is_empty() && !manifest.provides.views {
         Some("views")
+    } else if !described.agents.is_empty() && !manifest.provides.agent {
+        Some("an agent")
     } else if described
         .processors
         .iter()

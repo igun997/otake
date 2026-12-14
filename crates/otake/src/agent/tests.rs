@@ -722,6 +722,157 @@ async fn a_move_to_where_the_file_is_and_a_repeated_proposal_stay_out_of_the_pla
     assert_eq!(plan[0]["to"], "Archive/Plan.md");
 }
 
+/// A plugin can bring an agent of its own. Otake runs it with the plugin's instructions and
+/// brief, the tools the agent names and the tools that read, and the model the workspace
+/// named for it. Its tools are lent the files that came with the request, and are not the
+/// workspace's own agent's to call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_of_a_plugin_runs_with_its_own_instructions_tools_and_model() {
+    let (harness, script) = Harness::scripted(vec![
+        // The plugin's agent.
+        calls("sample_recite", json!({})),
+        // A tool of the workspace's agent is not this agent's, whatever the model asks for.
+        calls("delete", json!({"path": "Brief.md", "why": "Not needed"})),
+        calls(
+            "show",
+            json!({"title": "Lampiran", "blocks": [
+                {"type": "text", "text": "Satu berkas ikut."},
+                {"type": "media", "path": "Clip.mp4"},
+            ]}),
+        ),
+        says("Done."),
+        // The workspace's own agent: the tool the plugin's agent keeps is not its to call.
+        calls("sample_recite", json!({})),
+        calls(
+            "show",
+            json!({"title": "Tidak ada", "blocks": [{"type": "text", "text": "Bukan alat saya."}]}),
+        ),
+        says("Done."),
+    ])
+    .await;
+    crate::plugins::testing::with_sample(&harness.state, &harness.id, &[""], |manifest| manifest)
+        .await;
+    let session = harness.state.session(&harness.id).await.unwrap();
+    session.create_note("Brief.md", "# Brief\n").await.unwrap();
+    std::fs::write(harness.file("Clip.mp4"), b"not really a video").unwrap();
+    let mut settings = serde_json::to_value(session.settings()).unwrap();
+    settings["agent"]["models"] = json!({"sample:helper": "helper-model"});
+    session.update_settings(settings).await.unwrap();
+
+    // The apps list the agent beside the workspace's own.
+    let (_, agent) = harness.send(Method::GET, "/agent", None).await;
+    assert_eq!(
+        agent["agents"],
+        json!([{
+            "id": "sample:helper",
+            "name": "Sample helper",
+            "plugin": "Sample",
+            "description": "Says what came with a request.",
+            "suggestions": ["What did I attach?"],
+        }])
+    );
+
+    let (status, started) = harness
+        .send(
+            Method::POST,
+            "/agent/runs",
+            Some(json!({
+                "ask": "Apa yang saya lampirkan?",
+                "agent": "sample:helper",
+                "attachments": ["Brief.md"],
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    assert_eq!(started["agent"], "sample:helper");
+    let done = harness.settled(started["id"].as_str().unwrap()).await;
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["agent"], "sample:helper");
+    assert_eq!(
+        done["blocks"][1],
+        json!({"type": "media", "path": "Clip.mp4"})
+    );
+    assert_eq!(done["plan"], json!([]), "{done}");
+    assert!(harness.file("Brief.md").exists());
+
+    let (status, unknown) = harness
+        .send(
+            Method::POST,
+            "/agent/runs",
+            Some(json!({"ask": "Halo", "agent": "sample:nobody"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{unknown}");
+
+    let (_, started) = harness
+        .send(
+            Method::POST,
+            "/agent/runs",
+            Some(json!({"ask": "Pakai alat sample"})),
+        )
+        .await;
+    let own = harness.settled(started["id"].as_str().unwrap()).await;
+    assert_eq!(own["state"], "done", "{own}");
+    assert_eq!(own.get("agent"), None, "{own}");
+
+    let seen = script.seen.lock().unwrap().clone();
+    let tools = |request: &Value| -> Vec<String> {
+        request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // What the plugin's agent is told: who it is, the plugin's instructions and its brief,
+    // with the model the workspace named for it.
+    let told = seen[0].to_string();
+    assert_eq!(seen[0]["model"], "helper-model");
+    for part in [
+        "You are Sample helper, an agent that the plugin Sample brings",
+        "You recite what a request brought along, with the tool recite.",
+        "The sample's helper was asked after",
+        "- Brief.md",
+    ] {
+        assert!(told.contains(part), "{part} is missing: {told}");
+    }
+    let given = tools(&seen[0]);
+    for name in ["sample_recite", "read", "search", "decode", "show"] {
+        assert!(given.contains(&name.to_owned()), "{name}: {given:?}");
+    }
+    for name in [
+        "delete",
+        "write_note",
+        "remember",
+        "sample_count",
+        "sample_note",
+    ] {
+        assert!(!given.contains(&name.to_owned()), "{name}: {given:?}");
+    }
+    // Its tool was lent the file that came with the request.
+    assert!(
+        seen[1].to_string().contains("Brief.md has 8 bytes."),
+        "{}",
+        seen[1]
+    );
+    assert!(
+        seen[2].to_string().contains("unknown tool: delete"),
+        "{}",
+        seen[2]
+    );
+
+    // The workspace's own agent runs with the workspace's model and without that tool.
+    assert_eq!(seen[4]["model"], "scripted");
+    let given = tools(&seen[4]);
+    assert!(given.contains(&"sample_count".to_owned()), "{given:?}");
+    assert!(!given.contains(&"sample_recite".to_owned()), "{given:?}");
+    assert!(
+        seen[5].to_string().contains("unknown tool: sample_recite"),
+        "{}",
+        seen[5]
+    );
+}
+
 /// The tools of a plugin join the agent's. One that reads runs for the agent. One that
 /// changes something waits in the plan, and runs when a person applies it. The same tools
 /// are there for MCP clients, where a connection that only reads cannot call one that

@@ -61,6 +61,9 @@ pub struct Provides {
     pub processors: Vec<String>,
     #[serde(default)]
     pub views: bool,
+    /// It brings an agent of its own, which Otake runs with the workspace's chat model.
+    #[serde(default)]
+    pub agent: bool,
 }
 
 /// A sign-in that Otake runs for the plugin.

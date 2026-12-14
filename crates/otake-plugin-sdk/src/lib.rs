@@ -23,6 +23,7 @@
 
 #[doc(hidden)]
 pub mod abi;
+pub mod agents;
 pub mod connector;
 pub mod host;
 #[cfg(not(target_arch = "wasm32"))]
@@ -32,7 +33,7 @@ pub mod protocol;
 pub mod tools;
 pub mod views;
 
-pub use protocol::{Describe, Failure as Error, Tool, View};
+pub use protocol::{Agent, Describe, Failure as Error, Tool, View};
 pub use serde_json::{self, json, Value};
 
 pub type Result<T> = std::result::Result<T, Error>;

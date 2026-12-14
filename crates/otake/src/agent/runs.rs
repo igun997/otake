@@ -153,6 +153,9 @@ pub struct Run {
     pub ask: String,
     /// A folder the run is limited to, "" for the whole workspace.
     pub scope: String,
+    /// The agent of a plugin that ran it (`motion:director`); `None` for the workspace's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     pub by: Option<Actor>,
     /// Unix milliseconds.
     pub started: i64,
@@ -566,6 +569,7 @@ mod tests {
                 id: id.into(),
                 ask: "a question".into(),
                 scope: String::new(),
+                agent: None,
                 by: None,
                 started,
                 state,

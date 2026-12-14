@@ -389,4 +389,19 @@ pub mod files {
     pub fn remove(path: &str) -> Result<()> {
         call("files.remove", json!({"path": path})).map(drop)
     }
+
+    /// Where a file is on the machine: one in a folder the plugin was handed, or one the host
+    /// handed over for this call (`@...`). Only for a plugin that is a program of its own,
+    /// which reads files with the tools of the system.
+    pub fn locate(path: &str) -> Result<String> {
+        let mut answer = call("files.locate", json!({"path": path}))?;
+        parse(answer["file"].take())
+    }
+
+    /// Takes the file `from` (a path on the machine, which the program wrote) into the
+    /// workspace at `path`, whatever its size. `from` stays where it is. Only for a plugin
+    /// that is a program of its own.
+    pub fn store(path: &str, from: &str) -> Result<()> {
+        call("files.store", json!({"path": path, "from": from})).map(drop)
+    }
 }

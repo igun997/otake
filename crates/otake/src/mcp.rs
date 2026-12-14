@@ -2187,6 +2187,13 @@ Where the rules above say how documents are written, they come first."
         }
         Action::PluginCall { tool, arguments } => {
             let (live, offered) = crate::plugins::tools::find(state, session, &tool).await?;
+            // A tool an agent of a plugin keeps to itself is not listed, and not called.
+            if offered.owned {
+                return Err(Error::not_found(format!(
+                    "no plugin that is switched on in this workspace has a tool `{tool}`"
+                ))
+                .into());
+            }
             let may_write = who
                 .caller
                 .in_workspace(&session.id())
@@ -3262,6 +3269,7 @@ mod tests {
                 changes,
             },
             sync,
+            owned: false,
         };
         let plugins = [
             offered("count", false, false),

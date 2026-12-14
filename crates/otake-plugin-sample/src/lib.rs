@@ -1,6 +1,7 @@
 //! A plugin that does nothing useful. The host's tests build it for WebAssembly and run it,
 //! so that the SDK and the host are tested against each other and not each against itself.
 
+use otake_plugin_sdk::agents::{self, Agents};
 use otake_plugin_sdk::connector::{self, Connector, Entry, Link, RemoteFolder, Stored, Upload};
 use otake_plugin_sdk::host::{self, files, http, state};
 use otake_plugin_sdk::processor::{self, Processor};
@@ -8,7 +9,9 @@ use otake_plugin_sdk::tools::{self, Tools};
 use otake_plugin_sdk::views::{
     self, Action, Block, Context, Field, Figure, Outcome, Rendered, View, Views,
 };
-use otake_plugin_sdk::{export, json, serde_json, Describe, Error, Plugin, Result, Tool, Value};
+use otake_plugin_sdk::{
+    export, json, serde_json, Agent, Describe, Error, Plugin, Result, Tool, Value,
+};
 
 #[derive(Default)]
 pub struct Sample {
@@ -35,7 +38,23 @@ impl Plugin for Sample {
                     }),
                     changes: true,
                 },
+                Tool {
+                    name: "recite".to_owned(),
+                    description: "Say which files came with the request and how large each is."
+                        .to_owned(),
+                    schema: json!({"type": "object", "properties": {}}),
+                    changes: false,
+                },
             ],
+            agents: vec![Agent {
+                id: "helper".to_owned(),
+                name: "Sample helper".to_owned(),
+                description: "Says what came with a request.".to_owned(),
+                instructions: "You recite what a request brought along, with the tool recite."
+                    .to_owned(),
+                tools: vec!["recite".to_owned()],
+                suggestions: vec!["What did I attach?".to_owned()],
+            }],
             processors: vec!["sample".to_owned()],
             views: vec![
                 View {
@@ -73,6 +92,9 @@ impl Plugin for Sample {
             return answer;
         }
         if let Some(answer) = tools::dispatch(self, method, &params) {
+            return answer;
+        }
+        if let Some(answer) = agents::dispatch(self, method, &params) {
             return answer;
         }
         if let Some(answer) = processor::dispatch(self, method, &params) {
@@ -139,6 +161,17 @@ impl Tools for Sample {
                 files::write(path, args["text"].as_str().unwrap_or_default().as_bytes())?;
                 Ok(format!("Wrote {path}."))
             }
+            "recite" => {
+                let mut lines = Vec::new();
+                for attached in tools::attached() {
+                    let size = files::stat(&attached.file)?.map_or(0, |info| info.size);
+                    lines.push(format!("{} has {size} bytes.", attached.path));
+                }
+                Ok(match lines.is_empty() {
+                    true => "Nothing came with the request.".to_owned(),
+                    false => lines.join(" "),
+                })
+            }
             other => Err(Error::not_found(format!(
                 "the sample has no tool `{other}`"
             ))),
@@ -150,6 +183,15 @@ impl Tools for Sample {
             "note" => format!("Write {}", args["path"].as_str().unwrap_or_default()),
             other => other.to_owned(),
         })
+    }
+}
+
+impl Agents for Sample {
+    fn brief(&mut self, agent: &str) -> Result<String> {
+        Ok(format!(
+            "The sample's {agent} was asked after {} calls.",
+            self.calls
+        ))
     }
 }
 

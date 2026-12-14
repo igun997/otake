@@ -109,6 +109,28 @@ pub struct View {
     pub place: String,
 }
 
+/// An agent the plugin brings. Otake runs it with the workspace's chat model, under its own
+/// name beside the workspace's agent: its own instructions, its own tools, its own thread.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agent {
+    /// Lower-case letters, digits and `_`.
+    pub id: String,
+    /// What a person chooses it by: "Motion video".
+    pub name: String,
+    /// One line saying what it is for.
+    #[serde(default)]
+    pub description: String,
+    /// What the model is told it is and how it works, after what Otake tells every run.
+    pub instructions: String,
+    /// The plugin's tools it works with, by their own names. A tool named here is this
+    /// agent's alone: the workspace's agent and MCP clients are not given it.
+    #[serde(default)]
+    pub tools: Vec<String>,
+    /// Requests a person can start from.
+    #[serde(default)]
+    pub suggestions: Vec<String>,
+}
+
 /// What a plugin says about itself when its instance starts.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Describe {
@@ -119,6 +141,8 @@ pub struct Describe {
     /// The file extensions it reads.
     #[serde(default)]
     pub processors: Vec<String>,
+    #[serde(default)]
+    pub agents: Vec<Agent>,
 }
 
 /// A link between a folder of a workspace and a folder of the outside store, as the plugin

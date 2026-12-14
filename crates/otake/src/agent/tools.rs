@@ -10,6 +10,7 @@ use otake_core::kind::Kind;
 use otake_core::paths;
 use otake_core::session::Session;
 use rig_agent::agent::{AgentHook, DispatchAction, DispatchEvent, HookContext};
+use rig_agent::run::{InvalidToolCallAction, InvalidToolCallContext, InvalidToolCallReason};
 use rig_agent::tool::{DynamicTool, ToolErrorKind, ToolExecutionError, ToolOutput};
 use rig_core::message::ToolName;
 use rig_core::wasm_compat::WasmCompatSend;
@@ -59,6 +60,13 @@ pub(crate) const MAX_TURNS: usize = 30;
 /// A run that works a web page or a system behind a plugin, or that nobody watches, takes
 /// more steps: a click or a lookup is one.
 pub(crate) const LONG_TURNS: usize = 60;
+/// An agent of a plugin builds something in many small steps (a file written, a check, a
+/// look at the result), so it may take more model calls still.
+pub(crate) const AGENT_TURNS: usize = 120;
+/// How the blocks of an answer are said in a prompt.
+const BLOCKS: &str = "text (a paragraph); stats (one to four figures); bars (at most eight rows); \
+table (at most six columns and thirty rows); media (a video, a picture or a sound of the workspace, by \
+its path, played in the answer); sources (the files the answer rests on)";
 
 /// What a run's tools work with: the executor, the workspace, who asked, and the run itself.
 #[derive(Clone)]
@@ -79,6 +87,10 @@ pub(crate) struct Ctx {
     pub(crate) page: Arc<tokio::sync::Mutex<Option<Arc<crate::browser::Page>>>>,
     /// The secrets a person allowed this run to use, each with the site it is for.
     pub(crate) allowed: Arc<std::sync::Mutex<Vec<String>>>,
+    /// The agent of a plugin that runs this; `None` for the workspace's own agent.
+    pub(crate) agent: Option<Arc<plugins::agents::Brought>>,
+    /// The files that came with the request: they are lent to the tools of a plugin's agent.
+    pub(crate) attached: Vec<String>,
 }
 
 pub(super) fn invalid(message: impl Into<String>) -> ToolExecutionError {
@@ -191,18 +203,25 @@ impl Ctx {
             .await
             .map_err(|_| invalid(format!("unknown tool: {name}")))?;
         if !offered.tool.changes {
-            let said = plugins::tools::call(
+            // An agent of a plugin reads its plugin's own long texts (a skill, a file it
+            // wrote), and its tools are lent the files that came with the request.
+            let (attached, room): (&[String], usize) = match &self.agent {
+                Some(_) => (&self.attached, READ_PART),
+                None => (&[], RESULT_MAX),
+            };
+            let said = plugins::tools::call_with(
                 &self.state,
                 &self.session,
                 &live,
                 &offered,
                 Value::Object(map),
+                attached,
             )
             .await
             .map_err(failed)?;
             return Ok(ToolOutput::text(format!(
                 "{}\n\n{}",
-                cut(&said, RESULT_MAX),
+                cut(&said, room),
                 self.reminder()
             )));
         }
@@ -424,6 +443,16 @@ impl Ctx {
         let title = cut(&text_of(map, "title")?, TITLE_MAX);
         let blocks: Vec<Block> =
             blocks::parse(map.get("blocks").unwrap_or(&Value::Null)).map_err(invalid)?;
+        // A media block plays a file: one that is not there is said now, not shown as broken.
+        for block in &blocks {
+            if let Block::Media { path } = block {
+                if !self.session.workspace().exists(path) {
+                    return Err(invalid(format!(
+                        "there is no file {path} in the workspace: a media block names a file that is there"
+                    )));
+                }
+            }
+        }
         self.change(|stored| {
             stored.run.title = title;
             stored.run.blocks = blocks;
@@ -593,6 +622,25 @@ impl AgentHook for Steps {
         }
         std::future::ready(DispatchAction::Proceed)
     }
+
+    /// A tool the run does not have: the model is told which it has and goes on. One wrong
+    /// name does not end a run of many steps.
+    fn on_invalid_tool_call(
+        &self,
+        _ctx: &HookContext,
+        event: &InvalidToolCallContext,
+    ) -> impl Future<Output = Option<InvalidToolCallAction>> + WasmCompatSend {
+        let action = match event.reason {
+            // Arguments that are not an object get the SDK's own feedback.
+            InvalidToolCallReason::MalformedArguments { .. } => None,
+            _ => Some(InvalidToolCallAction::skip(format!(
+                "unknown tool: {}. The tools of this run are: {}.",
+                event.tool_name,
+                event.available_tools.join(", ")
+            ))),
+        };
+        std::future::ready(action)
+    }
 }
 
 /// The tool names the agent is given, with their descriptions and schemas.
@@ -654,7 +702,10 @@ pub(crate) async fn build(ctx: &Ctx) -> Result<(Vec<DynamicTool>, bool), String>
         }
         tools.push(tool(name, description, schema, ctx)?);
     }
-    for (name, description, schema) in definitions(&PROPOSING) {
+    // An agent of a plugin changes the workspace through its plugin's tools only.
+    let own = ctx.agent.is_none();
+    let proposing: &[&'static str] = if own { &PROPOSING } else { &[] };
+    for (name, description, schema) in definitions(proposing) {
         let description = format!(
             "{description} Proposing only: the change joins the plan a person applies. Give a `why`."
         );
@@ -674,7 +725,7 @@ pub(crate) async fn build(ctx: &Ctx) -> Result<(Vec<DynamicTool>, bool), String>
                     "minItems": 1,
                     "maxItems": blocks::MAX_BLOCKS,
                     "description": "The parts of the answer, in order. Each has a `type`: \
-\"text\" with `text`; \"stats\" with `items` of {label, value, note?} (1 to 4); \"bars\" with `title` and `rows` of {label, value} (at most 8); \"table\" with `title`, `columns` (at most 6) and `rows` (at most 30, each as many cells as columns); \"sources\" with `items` of {title, path}.",
+\"text\" with `text`; \"stats\" with `items` of {label, value, note?} (1 to 4); \"bars\" with `title` and `rows` of {label, value} (at most 8); \"table\" with `title`, `columns` (at most 6) and `rows` (at most 30, each as many cells as columns); \"media\" with `path` (a video, a picture or a sound of the workspace); \"sources\" with `items` of {title, path}.",
                     "items": {"type": "object", "required": ["type"]},
                 },
             },
@@ -701,51 +752,56 @@ text says which characters it holds and the `from` that continues it."
         }),
         ctx,
     )?);
-    tools.push(tool(
-        "remember",
-        "Keep a fact for later runs of this workspace, with the workspace paths it comes from and the ids \
-of the remembered facts it belongs with (the ids that recall gives)."
-            .into(),
-        json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["fact"],
-            "properties": {
-                "fact": {"type": "string", "minLength": 1, "maxLength": FACT_MAX},
-                "sources": {"type": "array", "maxItems": SOURCES_MAX, "items": {"type": "string"}},
-                "related": {
-                    "type": "array",
-                    "maxItems": SOURCES_MAX,
-                    "items": {"type": "string"},
-                    "description": "Ids of remembered facts this one belongs with.",
+    if own {
+        tools.push(tool(
+            "remember",
+            "Keep a fact for later runs of this workspace, with the workspace paths it comes from and the ids \
+    of the remembered facts it belongs with (the ids that recall gives)."
+                .into(),
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["fact"],
+                "properties": {
+                    "fact": {"type": "string", "minLength": 1, "maxLength": FACT_MAX},
+                    "sources": {"type": "array", "maxItems": SOURCES_MAX, "items": {"type": "string"}},
+                    "related": {
+                        "type": "array",
+                        "maxItems": SOURCES_MAX,
+                        "items": {"type": "string"},
+                        "description": "Ids of remembered facts this one belongs with.",
+                    },
                 },
-            },
-        }),
-        ctx,
-    )?);
-    tools.push(tool(
-        "recall",
-        "Find what earlier runs remembered that is close in meaning to a question. Each fact comes with its id.".into(),
-        json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["query"],
-            "properties": {
-                "query": {"type": "string", "minLength": 1},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": MEMORIES_IN_PROMPT},
-            },
-        }),
-        ctx,
-    )?);
-    if ctx.browses() {
-        for (name, description, schema) in web::definitions() {
+            }),
+            ctx,
+        )?);
+        tools.push(tool(
+            "recall",
+            "Find what earlier runs remembered that is close in meaning to a question. Each fact comes with its id.".into(),
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["query"],
+                "properties": {
+                    "query": {"type": "string", "minLength": 1},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": MEMORIES_IN_PROMPT},
+                },
+            }),
+            ctx,
+        )?);
+        if ctx.browses() {
+            for (name, description, schema) in web::definitions() {
+                tools.push(tool(name, description.to_owned(), schema, ctx)?);
+            }
+        }
+        for (name, description, schema) in planner::definitions() {
             tools.push(tool(name, description.to_owned(), schema, ctx)?);
         }
     }
-    for (name, description, schema) in planner::definitions() {
-        tools.push(tool(name, description.to_owned(), schema, ctx)?);
-    }
-    let offered = plugins::tools::offered(&ctx.state, &ctx.session).await;
+    let offered = match &ctx.agent {
+        Some(agent) => agent.tools.clone(),
+        None => plugins::tools::offered(&ctx.state, &ctx.session).await,
+    };
     let plugins = !offered.is_empty();
     for offered in offered {
         let description = format!("{}: {}", offered.plugin, offered.tool.description);
@@ -777,6 +833,47 @@ pub(crate) struct Manner {
     pub(crate) applies: bool,
 }
 
+/// The system prompt of a run of a plugin's agent: who it is, what its plugin tells it, what
+/// stands in the plugin now, and what every run of Otake is told about answering.
+pub(crate) fn agent_preamble(
+    workspace: &str,
+    date: &str,
+    agent: &plugins::agents::Brought,
+    brief: &str,
+) -> String {
+    let brief = match brief {
+        "" => String::new(),
+        brief => format!("What stands now:\n\n{brief}\n\n"),
+    };
+    format!(
+        "You are {name}, an agent that the plugin {plugin} brings to the workspace \"{workspace}\" of \
+Otake, a knowledge base of Markdown notes and attachments, each kept as a file in the workspace's folder. \
+Today is {date}.\n\n\
+{instructions}\n\n\
+{brief}\
+What every agent of Otake goes by:\n\
+- You work with the tools of {plugin} and with the tools that read the workspace (search, read, list, \
+tags, similar, history, decode). A run does not see the runs before it: what stands now is said above, \
+and the rest is in the files.\n\
+- Files a person attached to the request are named at its end. They are in the workspace, and the tools \
+of {plugin} are handed them for this run.\n\
+- A tool that says it only proposes adds a line to a plan that a person applies. Nothing it names has \
+changed before that: never claim it has.\n\
+- Answer with `show`: a title and blocks. Blocks: {BLOCKS}. Show what you made in a media block, so that \
+the person sees it in the answer. A reply without `show` is shown as plain text.\n\
+- Say what you did and what is left to do. When you stop before the work is whole, say what is missing: \
+never present a part as the whole.\n\
+- Ask for several tool calls in one turn when they do not depend on each other.\n\
+- Write the title and every block in the language the request is written in. Names of people, products \
+and files stay as they are.\n\n\
+{writing}",
+        name = agent.name(),
+        plugin = agent.live.manifest.name,
+        instructions = agent.instructions().trim(),
+        writing = otake_core::writing::RULES,
+    )
+}
+
 /// The system prompt of a run: what Otake is, the workspace and scope, the
 /// block formats and the rules, and the memories closest to the request.
 pub(crate) fn preamble(
@@ -797,9 +894,8 @@ pub(crate) fn preamble(
 notes and attachments (recordings, pictures, PDFs, documents), each kept as a file in the workspace's \
 folder. Today is {date}. {scope_line}\n\n\
 Read the workspace with the tools first (search, read, list, tags, similar, history, recall). Then \
-answer with `show`: a title and blocks. Blocks: text (a paragraph); stats (one to four figures); bars \
-(at most eight rows); table (at most six columns and thirty rows); sources (the files the answer rests \
-on). A reply without `show` is shown as plain text.\n\n\
+answer with `show`: a title and blocks. Blocks: {BLOCKS}. A reply without `show` is shown as plain \
+text.\n\n\
 Rules:\n\
 - Never state what the files do not say. Say so when the workspace does not hold the answer.\n\
 - Search finds some files, not all. When a request is about every one of something (all action items, \

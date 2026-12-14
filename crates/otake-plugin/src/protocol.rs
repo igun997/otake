@@ -3,7 +3,7 @@
 
 use otake_core::Error;
 pub use otake_plugin_sdk::protocol::{
-    Answer, Call, Describe, Entry, Failure, Link, RemoteFolder, Stored, Tool, Upload, View,
+    Agent, Answer, Call, Describe, Entry, Failure, Link, RemoteFolder, Stored, Tool, Upload, View,
 };
 use serde_json::Value;
 

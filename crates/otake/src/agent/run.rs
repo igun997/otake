@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::blocks::cut;
 use super::runs::{Grants, ItemState, RunState, Runs, Stored};
-use super::tools::{self, Ctx, Manner, Steps, LONG_TURNS, MAX_TURNS};
+use super::tools::{self, Ctx, Manner, Steps, AGENT_TURNS, LONG_TURNS, MAX_TURNS};
 use crate::mcp::{self, Who};
 use crate::state::AppState;
 
@@ -115,34 +115,32 @@ fn finish(stored: &mut Stored, outcome: Result<String, String>) {
 async fn answer(job: Job) -> Result<String, String> {
     let Job { ctx, ask } = job;
     let llm = ctx.session.chat_model();
+    // An agent of a plugin runs with the model the workspace named for it, when it named one.
+    let named = ctx.agent.as_ref().and_then(|agent| {
+        let models = ctx.session.settings().agent.models;
+        models.get(&agent.id).map(|model| model.trim().to_owned())
+    });
+    let model_name = named
+        .filter(|model| !model.is_empty())
+        .unwrap_or_else(|| llm.model.clone());
     // The chat completions route: OpenAI-compatible servers often have no Responses API.
     let model = OpenAIConfig::new(llm.api_key.clone())
         .with_base_url(llm.base_url.clone())
         .client()
-        .chat(llm.model.clone());
-    let rules = ctx.session.house_rules().await.map_err(|e| e.to_string())?;
-    let memories = tools::memories_for(&ctx.session, &ask).await;
-    let manner = Manner {
-        browser: ctx.browses(),
-        unattended: ctx.grants.is_some(),
-        applies: ctx.grants.as_ref().is_some_and(|grants| grants.changes),
+        .chat(model_name);
+    let date = chrono::Local::now()
+        .format("%Y-%m-%d %H:%M (%A)")
+        .to_string();
+    let (preamble, turns, definitions) = match &ctx.agent {
+        Some(agent) => {
+            let brief = agent.brief().await;
+            let preamble =
+                tools::agent_preamble(ctx.session.workspace().name(), &date, agent, &brief);
+            let (definitions, _) = tools::build(&ctx).await?;
+            (preamble, AGENT_TURNS, definitions)
+        }
+        None => own_setup(&ctx, &ask, &date).await?,
     };
-    let (definitions, plugins) = tools::build(&ctx).await?;
-    let turns = if manner.browser || manner.unattended || plugins {
-        LONG_TURNS
-    } else {
-        MAX_TURNS
-    };
-    let preamble = tools::preamble(
-        ctx.session.workspace().name(),
-        &ctx.scope,
-        &chrono::Local::now()
-            .format("%Y-%m-%d %H:%M (%A)")
-            .to_string(),
-        rules.as_deref(),
-        &memories,
-        manner,
-    );
     let agent = AgentBuilder::new(model)
         .preamble(preamble)
         .dynamic_tools(definitions)
@@ -169,6 +167,37 @@ async fn answer(job: Job) -> Result<String, String> {
     }
     let response = run().await.map_err(|e| plain(&e.to_string()))?;
     Ok(response.output())
+}
+
+/// What a run of the workspace's own agent is told, how many model calls it may make, and its
+/// tools.
+async fn own_setup(
+    ctx: &Ctx,
+    ask: &str,
+    date: &str,
+) -> Result<(String, usize, Vec<rig_agent::tool::DynamicTool>), String> {
+    let rules = ctx.session.house_rules().await.map_err(|e| e.to_string())?;
+    let memories = tools::memories_for(&ctx.session, ask).await;
+    let manner = Manner {
+        browser: ctx.browses(),
+        unattended: ctx.grants.is_some(),
+        applies: ctx.grants.as_ref().is_some_and(|grants| grants.changes),
+    };
+    let (definitions, plugins) = tools::build(ctx).await?;
+    let turns = if manner.browser || manner.unattended || plugins {
+        LONG_TURNS
+    } else {
+        MAX_TURNS
+    };
+    let preamble = tools::preamble(
+        ctx.session.workspace().name(),
+        &ctx.scope,
+        date,
+        rules.as_deref(),
+        &memories,
+        manner,
+    );
+    Ok((preamble, turns, definitions))
 }
 
 /// Servers that answered a streamed request in one piece. They are asked the plain way from

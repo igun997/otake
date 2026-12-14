@@ -162,11 +162,17 @@ fn suggestions(briefing: &Briefing) -> Vec<&'static str> {
 async fn agent_get(State(state): App, Ws(session): Ws) -> Json<Value> {
     let runs = state.agents.runs_of(&session);
     let briefing = session.briefing(now());
+    let agents: Vec<Value> = crate::plugins::agents::brought(&state, &session)
+        .await
+        .iter()
+        .map(crate::plugins::agents::Brought::listed)
+        .collect();
     Json(json!({
         "runs": runs.recent(),
         "busy": runs.busy(),
         "ready": session.chat_model().usable(),
         "suggestions": suggestions(&briefing),
+        "agents": agents,
     }))
 }
 
@@ -178,6 +184,10 @@ struct RunCreate {
     /// Files already in the workspace that the request is about.
     #[serde(default)]
     attachments: Vec<String>,
+    /// The agent of a plugin the request is for (`motion:director`); without it, the
+    /// workspace's own agent.
+    #[serde(default)]
+    agent: Option<String>,
 }
 
 /// Most files one request may bring along.
@@ -207,6 +217,20 @@ async fn run_start(
     if !session.chat_model().usable() {
         return Err(ApiError::unavailable(
             "no chat model is set up: set one in the workspace's settings",
+        ));
+    }
+    let agent = match body
+        .agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        Some(id) => Some(crate::plugins::agents::find(&state, &session, id).await?),
+        None => None,
+    };
+    if agent.is_some() && !scope.is_empty() {
+        return Err(ApiError::invalid(
+            "an agent of a plugin works with what its plugin was handed, not with one folder",
         ));
     }
     if body.attachments.len() > ATTACHED_MAX {
@@ -245,6 +269,7 @@ async fn run_start(
             who: who(&state, caller, &headers),
             origin: None,
             grants: None,
+            agent,
         },
     )?;
     Ok((StatusCode::ACCEPTED, Json(run)))
@@ -261,6 +286,8 @@ struct Launch {
     /// The schedule that starts it, with what its runs may do without a person.
     origin: Option<Origin>,
     grants: Option<Grants>,
+    /// The agent of a plugin that runs it; `None` for the workspace's own.
+    agent: Option<crate::plugins::agents::Brought>,
 }
 
 /// Starts a run in its own task. Refused while another run of the workspace is going.
@@ -271,6 +298,7 @@ fn launch(state: &Arc<AppState>, session: &Arc<Session>, launch: Launch) -> Resu
         id: id.clone(),
         ask: launch.ask.clone(),
         scope: launch.scope.clone(),
+        agent: launch.agent.as_ref().map(|agent| agent.id.clone()),
         by: Some(launch.who.caller.actor.clone()),
         started: now(),
         state: RunState::Running,
@@ -281,7 +309,7 @@ fn launch(state: &Arc<AppState>, session: &Arc<Session>, launch: Launch) -> Resu
         applying: false,
         error: None,
         pinned: false,
-        attached: launch.attached,
+        attached: launch.attached.clone(),
         origin: launch.origin,
         grants: launch.grants.clone(),
         waiting: None,
@@ -305,6 +333,8 @@ fn launch(state: &Arc<AppState>, session: &Arc<Session>, launch: Launch) -> Resu
         grants: launch.grants,
         page: Arc::default(),
         allowed: Arc::default(),
+        agent: launch.agent.map(Arc::new),
+        attached: launch.attached,
     };
     tokio::spawn(run::execute(run::Job {
         ctx,
@@ -747,6 +777,7 @@ fn start_scheduled(
                 title: schedule.title.clone(),
             }),
             grants: Some(schedule.grants.clone()),
+            agent: None,
         },
     )?;
     state

@@ -132,6 +132,8 @@ pub struct HostCalls {
     host: Arc<dyn Host>,
     http: reqwest::Client,
     limits: Limits,
+    /// The plugin is a program of its own: it may ask where a file is on the machine.
+    native: bool,
     /// Tests reach a server on this machine without TLS.
     loopback: bool,
     /// Tests of a plugin answer its requests from a record: every request goes here
@@ -199,6 +201,7 @@ impl HostCalls {
             host,
             http,
             limits,
+            native: manifest.runtime == crate::Kind::Native,
             loopback,
             reroute: None,
         })
@@ -328,7 +331,46 @@ impl HostCalls {
                 self.host.remove(&path).await?;
                 Ok(Value::Null)
             }
+            // A program reads and writes with the tools of the system: it is told where a
+            // file it may read is, and hands over what it wrote. A module has no such tools.
+            "files.locate" => {
+                self.program_only(method)?;
+                let file = match self.lent(&params)? {
+                    Some(lent) => lent,
+                    None => {
+                        let path = self.workspace_path(&params, "path", false)?;
+                        self.host.source(&path).await?
+                    }
+                };
+                Ok(json!({"file": file.to_string_lossy()}))
+            }
+            "files.store" => {
+                self.program_only(method)?;
+                let path = self.workspace_path(&params, "path", false)?;
+                let from: String = field(&params, "from")?;
+                let from = Path::new(&from);
+                if !from.is_absolute() || !from.is_file() {
+                    return Err(Error::invalid(
+                        "`from` is the full path of a file the program wrote",
+                    ));
+                }
+                // A copy is taken: the program keeps its file.
+                let staged = self.host.staging().await?;
+                tokio::fs::copy(from, &staged).await?;
+                self.host.store(&path, &staged).await?;
+                Ok(Value::Null)
+            }
             other => Err(Error::invalid(format!("the host has no method `{other}`"))),
+        }
+    }
+
+    fn program_only(&self, method: &str) -> Result<()> {
+        if self.native {
+            Ok(())
+        } else {
+            Err(Error::invalid(format!(
+                "`{method}` is for a plugin that is a program of its own"
+            )))
         }
     }
 

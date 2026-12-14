@@ -2,6 +2,7 @@
 //! files an answer rests on. The model's output is checked here before it is
 //! kept, against the limits the clients draw by.
 
+use otake_core::kind::Kind;
 use otake_core::paths;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -58,6 +59,8 @@ pub enum Block {
     },
     /// The files the answer rests on.
     Sources { items: Vec<Source> },
+    /// A video, a picture or a sound of the workspace, played where it stands.
+    Media { path: String },
 }
 
 /// Cut `text` to `max` characters, marking the cut.
@@ -177,6 +180,15 @@ fn check(block: Block) -> Result<Block, String> {
                     })
                     .collect::<Result<_, String>>()?,
             }
+        }
+        Block::Media { path } => {
+            let path = paths::normalize_entry(&path).map_err(|e| format!("a media path: {e}"))?;
+            if !matches!(Kind::of(&path), Kind::Video | Kind::Image | Kind::Audio) {
+                return Err(format!(
+                    "{path} is not a video, a picture or a sound: name it in a sources block"
+                ));
+            }
+            Block::Media { path }
         }
     })
 }

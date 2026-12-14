@@ -1085,6 +1085,73 @@ async fn a_private_marketplace_installs_private_plugins_with_its_token() {
     assert!(store.module("sample").is_ok());
 }
 
+/// A program reads and writes with the tools of the system: it is told where a file it may
+/// read is, and hands over a file it wrote, whatever its size. A module is told neither.
+#[tokio::test]
+async fn a_program_is_told_where_a_file_is_and_hands_one_over() {
+    let workspace = Workspace::new();
+    std::fs::write(workspace.file("inbox/clip.bin"), [7u8; 10]).expect("a file");
+    std::fs::write(workspace.dir.path().join("slot"), b"lent").expect("a lent file");
+    let native = MANIFEST.replace("api = 1", "api = 1\n    runtime = \"native\"");
+    let manifest = Manifest::parse(&native).expect("a program's manifest");
+    let program = HostCalls::for_tests(&manifest, workspace.clone(), limits()).expect("the host");
+
+    let located = program
+        .handle("files.locate", json!({"path": "inbox/clip.bin"}))
+        .await
+        .expect("a place");
+    assert_eq!(
+        located["file"],
+        json!(workspace.file("inbox/clip.bin").to_string_lossy())
+    );
+    let lent = program
+        .handle("files.locate", json!({"path": "@slot"}))
+        .await
+        .expect("the place of a lent file");
+    assert_eq!(
+        lent["file"],
+        json!(workspace.dir.path().join("slot").to_string_lossy())
+    );
+    let diary = program
+        .handle("files.locate", json!({"path": "private/diary.md"}))
+        .await;
+    assert!(refusal(diary).contains("outside the folders"));
+
+    // Larger than a file written whole may be.
+    let made = workspace.dir.path().join("made.bin");
+    std::fs::write(&made, vec![1u8; 200_000]).expect("what the program wrote");
+    program
+        .handle(
+            "files.store",
+            json!({"path": "inbox/out.bin", "from": made.to_string_lossy()}),
+        )
+        .await
+        .expect("taken into the workspace");
+    let stored = std::fs::metadata(workspace.file("inbox/out.bin")).expect("the stored file");
+    assert_eq!(stored.len(), 200_000);
+    assert!(made.exists(), "the program keeps its file");
+    let relative = program
+        .handle(
+            "files.store",
+            json!({"path": "inbox/x.bin", "from": "made.bin"}),
+        )
+        .await;
+    assert!(refusal(relative).contains("full path"));
+    let outside = program
+        .handle(
+            "files.store",
+            json!({"path": "private/x.bin", "from": made.to_string_lossy()}),
+        )
+        .await;
+    assert!(refusal(outside).contains("outside the folders"));
+
+    let module = calls(&workspace);
+    let refused = module
+        .handle("files.locate", json!({"path": "inbox/clip.bin"}))
+        .await;
+    assert!(refusal(refused).contains("a program of its own"));
+}
+
 /// A plugin that is a program of its own speaks the same messages over its pipes: it is
 /// called, calls its host, fails in its own words, and is started again when it stops.
 #[tokio::test(flavor = "multi_thread")]

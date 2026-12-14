@@ -30,6 +30,9 @@ pub struct Offered {
     pub tool: Tool,
     /// Made by Otake for a plugin that syncs: it runs the passes of the plugin's links.
     pub sync: bool,
+    /// An agent of the plugin names it: it is that agent's alone, and neither the workspace's
+    /// agent nor an MCP client is given it.
+    pub owned: bool,
 }
 
 impl Offered {
@@ -46,7 +49,7 @@ fn offered_name(plugin: &str, tool: &str) -> String {
 }
 
 /// A tool's own name: short, and safe as part of a function name of any model.
-fn sound(name: &str) -> bool {
+pub(super) fn sound(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 40
         && name
@@ -55,12 +58,15 @@ fn sound(name: &str) -> bool {
 }
 
 /// The plugins that are switched on in the workspace and have tools or links, running.
-fn running(state: &AppState, session: &Arc<Session>) -> Vec<Arc<Live>> {
+pub(super) fn running(state: &AppState, session: &Arc<Session>) -> Vec<Arc<Live>> {
     state
         .plugins
         .installed()
         .iter()
-        .filter(|plugin| plugin.manifest.provides.tools || plugin.manifest.provides.connector)
+        .filter(|plugin| {
+            let provides = &plugin.manifest.provides;
+            provides.tools || provides.connector || provides.agent
+        })
         .filter(|plugin| Local::load(session, &plugin.manifest.id).enabled)
         .filter_map(|plugin| state.plugins.live(state, session, &plugin.manifest.id).ok())
         .collect()
@@ -72,6 +78,10 @@ fn tools_of(live: &Live, described: &Describe) -> Vec<Offered> {
     let offer = |tool: Tool, sync: bool| Offered {
         name: offered_name(&live.manifest.id, &tool.name),
         plugin: live.manifest.name.clone(),
+        owned: described
+            .agents
+            .iter()
+            .any(|agent| agent.tools.contains(&tool.name)),
         tool,
         sync,
     };
@@ -98,16 +108,33 @@ fn tools_of(live: &Live, described: &Describe) -> Vec<Offered> {
     tools
 }
 
-/// Every tool of the plugins switched on in the workspace. A plugin that does not start
-/// offers none; why it does not is shown with the plugin, not here.
+/// Every tool of the plugins switched on in the workspace, but for those an agent of a
+/// plugin keeps to itself. A plugin that does not start offers none; why it does not is shown
+/// with the plugin, not here.
 pub async fn offered(state: &AppState, session: &Arc<Session>) -> Vec<Offered> {
     let mut tools = Vec::new();
     for live in running(state, session) {
         if let Ok(described) = live.describe().await {
-            tools.extend(tools_of(&live, described));
+            tools.extend(
+                tools_of(&live, described)
+                    .into_iter()
+                    .filter(|tool| !tool.owned),
+            );
         }
     }
     tools
+}
+
+/// The tools an agent of a plugin works with: those of its plugin that it names.
+pub fn of_agent(
+    live: &Live,
+    described: &Describe,
+    agent: &otake_plugin::protocol::Agent,
+) -> Vec<Offered> {
+    tools_of(live, described)
+        .into_iter()
+        .filter(|tool| agent.tools.contains(&tool.tool.name))
+        .collect()
 }
 
 /// Every tool a plugin offers in any open workspace, once each: what a caller that is not
@@ -155,15 +182,41 @@ pub async fn call(
     offered: &Offered,
     args: Value,
 ) -> Result<String, Error> {
+    call_with(state, session, live, offered, args, &[]).await
+}
+
+/// Runs a tool for a request that brought files along: each of `attached` (paths of the
+/// workspace) is lent to the plugin for this call, and the tool is told the name it reads
+/// each by.
+pub async fn call_with(
+    state: &Arc<AppState>,
+    session: &Arc<Session>,
+    live: &Live,
+    offered: &Offered,
+    args: Value,
+    attached: &[String],
+) -> Result<String, Error> {
     if offered.sync {
         return connector::sync_for(state, session, &live.manifest.id, &live.manifest.name).await;
     }
-    let answer = live
-        .call(
-            "tool.call",
-            json!({"name": offered.tool.name, "args": args}),
-        )
-        .await?;
+    let mut lent = Vec::new();
+    for path in attached {
+        // A file that is gone since the request is left out, not a failure of the tool.
+        if let Ok(file) = session.workspace().abs(path) {
+            if file.is_file() {
+                lent.push((path, live.lend(file)));
+            }
+        }
+    }
+    let files: Vec<Value> = lent
+        .iter()
+        .map(|(path, lent)| json!({"path": path, "file": lent.name()}))
+        .collect();
+    let mut params = json!({"name": offered.tool.name, "args": args});
+    if !files.is_empty() {
+        params["attached"] = Value::Array(files);
+    }
+    let answer = live.call("tool.call", params).await?;
     Ok(match answer.get("text").and_then(Value::as_str) {
         Some(text) => text.to_owned(),
         None => answer.to_string(),

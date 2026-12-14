@@ -33,6 +33,8 @@ pub enum Block {
     },
     /// Files of the workspace, which a person can open.
     Sources { items: Vec<Source> },
+    /// A video, a picture or a sound of the workspace, played where it stands.
+    Media { path: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
