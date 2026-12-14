@@ -40,7 +40,7 @@ notes, what the agent remembers) to a pluggable knowledge engine. The default en
   is left out, the speakers are named from the recorded call's own screen or told apart by
   voice (sherpa-onnx), misheard names and terms are corrected or left for you to review and
   replace in one go, and one click writes structured minutes with decisions, action items,
-  process diagrams and, for a video, pictures of the screens that were discussed, in the
+  requirements, process diagrams and, for a video, pictures of the screens that were discussed, in the
   language of the meeting.
 - **Documents**: a note becomes a Word or PDF file with its diagrams drawn, its tables an
   Excel workbook with working formulas; agents write documents and workbooks too.
@@ -74,7 +74,7 @@ curl -fsSL https://raw.githubusercontent.com/igun997/otake/main/install.sh | sh
 The script downloads the AppImage of the latest release, checks it against the release's
 `SHA256SUMS`, and installs it as `~/.local/bin/otake`, with a menu entry. Start it with `otake`.
 The app stops when its window is closed. `OTAKE_BIN_DIR` picks another folder, and
-`OTAKE_VERSION=v0.13.4` another release.
+`OTAKE_VERSION=v0.13.5` another release.
 
 **Server and command line**, the same app headless and in the browser:
 
