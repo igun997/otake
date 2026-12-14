@@ -471,7 +471,9 @@ are `FileMeta.media.suggestions`, for a person to accept, change or dismiss thro
 
 Minutes are a Markdown note: front matter (`type: minutes`, `source`, `date`), a header table,
 agenda, summary, discussion per topic, numbered decisions, an action-item table, risks, open
-points, and Mermaid diagrams where the meeting described a flow or a schedule. Minutes of a
+points, a table of requirements (what a system, a document or a process was asked to do, who
+asked, and what the meeting answered), and Mermaid diagrams where the meeting described a flow
+or a schedule. Minutes of a
 video embed pictures of the screens a topic was about (`![[…/screen-hh-mm-ss.jpg]]`, saved in
 a folder named after the note in the attachments folder; pictures of an earlier run that the
 new minutes no longer show go to the trash). They are written in the language of the

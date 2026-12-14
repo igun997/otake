@@ -123,7 +123,9 @@ key nor the environment's is sent to a URL it was not configured with.
 
 A chat request that fails in passing (gateway errors, 429, an answer without text) is sent up
 to three times. Answers are read as a stream, so a long answer is not cut by a proxy's idle
-timeout.
+timeout. The agent's model calls are streamed for the same reason: a document it writes is one
+long tool call. A server that answers a streamed request in one piece is asked the plain way
+from then on.
 
 ## Recordings
 
@@ -144,7 +146,7 @@ The summary above a long transcript is written from stretches spread over the wh
 recording, not from its beginning.
 
 Minutes: a long transcript is cut at paragraph breaks into parts; the facts of each part
-(topics, decisions, action items, risks, flows, who is who) are extracted in parallel, and the
+(topics, decisions, action items, risks, requirements, flows, who is who) are extracted in parallel, and the
 minutes are written from the extracts with a fixed structure. Nothing is added that the
 recording does not say; missing owners and dates are written as not stated.
 
