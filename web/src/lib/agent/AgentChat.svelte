@@ -19,7 +19,8 @@
     autofocus = false,
     actions,
   }: {
-    layout: 'page' | 'sheet';
+    /** `side`: beside the page of a plugin, in a narrow column. */
+    layout: 'page' | 'sheet' | 'side';
     autofocus?: boolean;
     /** Buttons at the end of the head: open as a page, close. */
     actions?: Snippet;
@@ -194,6 +195,19 @@
   .foot {
     flex: none;
     padding: 0 24px 20px;
+  }
+
+  /* Beside a page the column is narrow: less air at its sides. */
+  .chat-side .thread {
+    padding-inline: 14px;
+  }
+
+  .chat-side .foot {
+    padding: 0 14px 14px;
+  }
+
+  .chat-side .head {
+    padding-inline: 14px;
   }
 
   /* Nothing asked yet: the greeting, the composer and the suggestions stand together in the

@@ -988,13 +988,14 @@ type Approval = {                    // what installing a version means agreeing
   network: string[];                 // hosts it may reach: exact names, or "*.example.com"
   files: boolean;                    // the folders a workspace hands to it
   scopes: string[];                  // of the sign-in Otake runs for it
+  model: boolean;                    // it asks the chat endpoint of a workspace, with that workspace's key
 };
 type Manifest = {
   id: string; name: string; version: string; description: string;
   repository: string;                // "owner/name"
   api: number; otake: string;        // the plugin protocol, and the Otake versions it runs on
   runtime: "wasm" | "native";
-  permissions: { network: string[]; files: boolean };
+  permissions: { network: string[]; files: boolean; model: boolean };
   provides: { connector: boolean; tools: boolean; processors: string[]; views: boolean };
   auth: { oauth: null | { authorize: string; token: string; revoke: string | null; scopes: string[]; params: Record<string, string> } };
   settings: { key: string; label: string; secret: boolean; hint: string | null }[];
@@ -1091,6 +1092,7 @@ type View = {
   blocks: Block[];                   // as in an agent's answer
   fields: { key: string; label: string; kind: "text" | "secret" | "select" | "toggle" | "folder"; value: string | boolean; options: { value: string; label: string }[]; hint: string | null }[];
   actions: { id: string; label: string; confirm: string | null; primary: boolean }[];
+  refresh?: number;                  // read the view again after this many seconds (2 to 60) while it is on screen
 };
 ```
 

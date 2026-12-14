@@ -59,6 +59,8 @@ class UiStore {
   editorFocusPath = $state<string | null>(null);
   /** The page view of a plugin in the main area, when `place` is `plugin`. */
   pluginPage = $state<{ plugin: string; view: string } | null>(null);
+  /** The page on screen has the agent beside it, so the dock at its foot is not needed. */
+  agentBeside = $state(false);
   /** The file view of a plugin in its dialog, for one file. */
   pluginFile = $state<{ plugin: string; view: string; path: string } | null>(null);
 

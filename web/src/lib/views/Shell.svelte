@@ -150,7 +150,7 @@
       {/if}
     </div>
     <!-- The agent's own page has its composer, and the person's screen is not about the files. -->
-    {#if showing !== 'you' && showing !== 'agent'}
+    {#if showing !== 'you' && showing !== 'agent' && !(showing === 'plugin' && ui.agentBeside)}
       <div class="foot"><AgentDock /></div>
     {/if}
   </main>

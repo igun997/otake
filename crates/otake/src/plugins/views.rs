@@ -26,6 +26,9 @@ const FIELDS_MAX: usize = 20;
 const ACTIONS_MAX: usize = 8;
 const OPTIONS_MAX: usize = 50;
 const MESSAGE_MAX: usize = 300;
+/// How soon and how late a view may ask to be read again, in seconds.
+const REFRESH_MIN: u64 = 2;
+const REFRESH_MAX: u64 = 60;
 /// Where a view may show.
 const PLACES: [&str; 5] = ["settings", "status", "home", "file", "page"];
 const KINDS: [&str; 5] = ["text", "secret", "select", "toggle", "folder"];
@@ -70,6 +73,10 @@ pub struct Rendered {
     pub blocks: Vec<Block>,
     pub fields: Vec<Field>,
     pub actions: Vec<Action>,
+    /// The view wants to be read again after this many seconds while it is on screen: it
+    /// shows work that goes on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<u32>,
 }
 
 /// A name a plugin gave to a view, a field or an action: short and plain.
@@ -149,6 +156,9 @@ fn checked(answer: &Value) -> Result<Rendered, Error> {
         blocks,
         fields,
         actions,
+        refresh: answer["refresh"]
+            .as_u64()
+            .map(|seconds| seconds.clamp(REFRESH_MIN, REFRESH_MAX) as u32),
     })
 }
 

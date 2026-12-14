@@ -113,6 +113,10 @@ pub struct Rendered {
     pub blocks: Vec<Block>,
     pub fields: Vec<Field>,
     pub actions: Vec<Action>,
+    /// Asks Otake to read the view again after this many seconds (2 to 60) while it is on
+    /// screen: for a view that shows work going on. From Otake 0.14.1 on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<u32>,
 }
 
 /// What a view is drawn or acted on with.

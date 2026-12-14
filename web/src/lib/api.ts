@@ -1252,6 +1252,8 @@ export type PluginApproval = {
   network: string[];
   files: boolean;
   scopes: string[];
+  /** It asks the workspace's chat endpoint, with the workspace's key. */
+  model?: boolean;
 };
 export type PluginManifest = {
   id: string;
@@ -1429,6 +1431,8 @@ export type PluginViewData = {
   blocks: Block[];
   fields: PluginViewField[];
   actions: PluginViewAction[];
+  /** The view asks to be read again after this many seconds while it is on screen. */
+  refresh?: number;
 };
 export type PluginActionResult = {
   message: string | null;

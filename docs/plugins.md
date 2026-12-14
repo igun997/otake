@@ -181,7 +181,7 @@ The SDK has one module per thing a plugin can be:
 | `processor` | reads the text of files Otake has no reader for | `Processor`: `text` |
 | `views` | shows something in Otake | `Views`: `render`, `action` |
 | `agents` | brings an agent of its own, which Otake runs | `Agents`: `brief` |
-| `host` | | what a plugin asks of Otake: `http`, `files`, `state`, `setting`, `log`, `now` |
+| `host` | | what a plugin asks of Otake: `http`, `model`, `files`, `state`, `setting`, `log`, `now` |
 
 **Connectors** only list the store and move single files. Otake compares both sides with what
 the last sync recorded and decides: a change on one side goes to the other, a file changed on
@@ -275,6 +275,15 @@ removed, and is one for every workspace.
 fields and actions. Otake draws them in the web app and in the native app. A view names where
 it shows: `settings`, `status`, `home`, `file` or `page`.
 
+A view that shows work going on answers `refresh` (seconds, 2 to 60): the web app reads it
+again that often while it is on screen. A video or a picture that was written again under its
+old name is fetched again.
+
+A `page` of a plugin that brings an agent has that agent beside it in the web app: the page on
+one side, the talk with the agent on the other, and the composer goes to that agent. A video
+or a picture on the page has **Mark up**, and the page is read again with every step of a run
+of the agent. This is the place to look at what the agent made and have it corrected.
+
 The official [Google Drive plugin](https://github.com/igun997/google-drive-otake) is a
 complete example of a connector with a sign-in, tools and views.
 
@@ -295,6 +304,7 @@ runtime = "wasm"               # or "native"
 [permissions]
 network = ["api.example.com"]  # exact hosts, or "*.example.com"
 files = false                  # true: folders a workspace hands to it
+model = false                  # true: it asks the chat endpoint of a workspace, with the workspace's key
 
 [provides]
 connector = false
@@ -394,6 +404,7 @@ What a plugin calls:
 | `settings.get` | `{key}` | the setting, or null. A secret is refused |
 | `state.get`, `state.set`, `state.delete` | `{key, value?}` | values of up to 1 MiB |
 | `http.request` | `{method, url, headers?, body? or body_base64?, auth?}` | `{status, headers, body or body_base64}`, bodies up to 8 MiB each way |
+| `model.request` | `{path, body}` | `{status, body or body_base64}`: posts the JSON `body` to `path` below the workspace's chat endpoint (`/images/generations`), with the workspace's key, which the plugin never holds. A body without `model` gets the workspace's. Needs `permissions.model`. From Otake 0.14.1 |
 | `http.download` | `{request, to}` | `{status, headers, size, sha256}`; nothing is written unless the status is 2xx |
 | `http.upload` | `{request, from, range?}` | `{status, headers, body, sent}` |
 | `files.list`, `files.stat`, `files.read`, `files.write`, `files.remove` | `{folder}` or `{path, text? or base64?, range?}` | a file of up to 8 MiB is read or written whole |

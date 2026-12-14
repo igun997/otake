@@ -5,6 +5,7 @@
   import { api } from '../api';
   import { agent } from '../stores/agent.svelte';
   import { toasts } from '../stores/toasts.svelte';
+  import { workspace } from '../stores/workspace.svelte';
   import Modal from '../ui/Modal.svelte';
   import { basename } from '../util';
   import {
@@ -62,6 +63,11 @@
   let nextKey = 0;
 
   const name = $derived(agent.agents.find((known) => known.id === to)?.name ?? 'the agent');
+  // The file as it is now: a video rendered again under its old name is not the one the browser kept.
+  const source = $derived.by(() => {
+    const changed = workspace.entry(path)?.mtime;
+    return changed === undefined ? api.rawUrl(path) : `${api.rawUrl(path)}&v=${changed}`;
+  });
   const tall = $derived(size ? (WIDE * size.height) / size.width : WIDE);
   // A number and an arrow's head keep their size on screen whatever the size of the stage.
   const px = $derived(shown > 0 ? WIDE / shown : 1);
@@ -189,7 +195,7 @@
       {#if kind === 'video'}
         <video
           bind:this={video}
-          src={api.rawUrl(path)}
+          src={source}
           muted
           playsinline
           preload="auto"
@@ -198,7 +204,7 @@
           onseeked={() => (ready = true)}
         ></video>
       {:else}
-        <img bind:this={picture} src={api.rawUrl(path)} alt="" onload={loaded} />
+        <img bind:this={picture} src={source} alt="" onload={loaded} />
       {/if}
       <svg
         bind:this={surface}

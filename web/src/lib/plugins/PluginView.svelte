@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import Blocks from '../agent/Blocks.svelte';
   import { workspacePlugins, type PluginViewAction, type PluginViewData, type PluginViewField } from '../api';
+  import { agent } from '../stores/agent.svelte';
   import { pluginsStore } from '../stores/plugins.svelte';
   import { prompts } from '../stores/prompts.svelte';
   import { toasts } from '../stores/toasts.svelte';
@@ -53,6 +54,9 @@
     data = next;
   }
 
+  // Counts the readings that came back, so that the next one can be timed from the last.
+  let readings = $state(0);
+
   async function read(keep: boolean): Promise<void> {
     const id = ++seq;
     try {
@@ -62,8 +66,37 @@
       loadError = '';
     } catch (err) {
       if (id === seq) loadError = errorMessage(err);
+    } finally {
+      if (id === seq) readings++;
     }
   }
+
+  // A view that shows work going on asks to be read again: once the last reading is back, and
+  // not while a person's action is on its way. What was typed into its fields stays.
+  $effect(() => {
+    void readings;
+    const every = data?.refresh;
+    if (!every || running !== '') return;
+    const timer = setTimeout(() => void read(true), every * 1000);
+    return () => clearTimeout(timer);
+  });
+
+  // The agent the plugin brings, when it brings one: the media of its views can be marked up
+  // for it, and a view is read again with every step of a run of that agent, since the run
+  // may have changed what the view shows.
+  const helper = $derived(agent.agents.find((known) => known.id.startsWith(`${plugin}:`))?.id);
+  const turn = $derived.by(() => {
+    const last = agent.runs.findLast((run) => run.agent === helper);
+    return last && helper ? `${last.id}:${last.state}:${last.steps.length}` : '';
+  });
+  let turned: string | undefined;
+  $effect(() => {
+    const now = turn;
+    untrack(() => {
+      if (turned !== undefined && turned !== now) void read(true);
+      turned = now;
+    });
+  });
 
   // Reads the view when it is first shown, or when the file it is about changes. A live view also reads again
   // when the plugins are read again; its fields keep what was typed.
@@ -122,7 +155,7 @@
     {/if}
 
     {#if data.blocks.length > 0}
-      <Blocks blocks={data.blocks} />
+      <Blocks blocks={data.blocks} by={helper} />
     {/if}
 
     {#each data.fields as field (field.key)}

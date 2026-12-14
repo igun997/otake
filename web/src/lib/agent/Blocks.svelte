@@ -5,6 +5,7 @@
   import { api, type Block } from '../api';
   import { agent } from '../stores/agent.svelte';
   import { session } from '../stores/session.svelte';
+  import { workspace } from '../stores/workspace.svelte';
   import { basename } from '../util';
   import Markup from './Markup.svelte';
 
@@ -42,6 +43,15 @@
     player?.pause();
     marking = { path, kind, time: player?.currentTime ?? 0 };
     marked = true;
+  }
+
+  /**
+   * Where a media block gets its file. The address changes when the file does: a video that was
+   * rendered again under its old name is fetched again, not played from what the browser kept.
+   */
+  function current(path: string): string {
+    const changed = workspace.entry(path)?.mtime;
+    return changed === undefined ? api.rawUrl(path) : `${api.rawUrl(path)}&v=${changed}`;
   }
 
   /** What a media block plays, told by the ending of its file. */
@@ -103,11 +113,11 @@
           {#if kind === 'video'}
             <!-- A file of the workspace has no caption track. -->
             <!-- svelte-ignore a11y_media_has_caption -->
-            <video controls playsinline preload="metadata" src={api.rawUrl(block.path)}></video>
+            <video controls playsinline preload="metadata" src={current(block.path)}></video>
           {:else if kind === 'audio'}
-            <audio controls preload="metadata" src={api.rawUrl(block.path)}></audio>
+            <audio controls preload="metadata" src={current(block.path)}></audio>
           {:else}
-            <img src={api.rawUrl(block.path)} alt={basename(block.path)} loading="lazy" decoding="async" />
+            <img src={current(block.path)} alt={basename(block.path)} loading="lazy" decoding="async" />
           {/if}
           <figcaption>
             <button type="button" class="source" onclick={() => openPath(block.path)}>{basename(block.path)}</button>

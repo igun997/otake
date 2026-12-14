@@ -239,24 +239,45 @@ impl Views for Sample {
                     confirm: None,
                     primary: true,
                 }],
+                refresh: None,
             }),
-            "board" => Ok(Rendered {
-                title: "Board".to_owned(),
-                blocks: vec![Block::Stats {
+            "board" => {
+                let mut blocks = vec![Block::Stats {
                     items: vec![Figure {
                         label: "Calls".to_owned(),
                         value: self.calls.to_string(),
                         note: None,
                     }],
-                }],
-                fields: Vec::new(),
-                actions: vec![Action {
-                    id: "clear".to_owned(),
-                    label: "Clear".to_owned(),
-                    confirm: Some("Clear the greeting?".to_owned()),
-                    primary: false,
-                }],
-            }),
+                }];
+                // The first video or picture of the folders it was handed, played on the page.
+                let handed = files::folders().unwrap_or_default();
+                let shown = handed
+                    .iter()
+                    .filter_map(|folder| files::list(folder).ok())
+                    .flatten()
+                    .find(|file| {
+                        let path = file.path.to_ascii_lowercase();
+                        !file.folder
+                            && [".mp4", ".png", ".jpg"]
+                                .iter()
+                                .any(|end| path.ends_with(end))
+                    });
+                if let Some(file) = shown {
+                    blocks.push(Block::Media { path: file.path });
+                }
+                Ok(Rendered {
+                    title: "Board".to_owned(),
+                    blocks,
+                    fields: Vec::new(),
+                    actions: vec![Action {
+                        id: "clear".to_owned(),
+                        label: "Clear".to_owned(),
+                        confirm: Some("Clear the greeting?".to_owned()),
+                        primary: false,
+                    }],
+                    refresh: None,
+                })
+            }
             other => Err(Error::not_found(format!(
                 "the sample has no view `{other}`"
             ))),
