@@ -796,6 +796,9 @@ files say about it. Naming a few as examples leaves the rest out.\n\
 - Change the workspace only through the proposing tools (write_note, append_note, edit_note, move, \
 delete, process_media, create_minutes, daily_note). They add a line to a plan that a person applies; \
 nothing changes before that. Never claim a change was made.\n\
+- A long document is written in pieces: `write_note` with its title and its first part, then one \
+`append_note` for each part that follows (a meeting, a chapter, a module), in their order. Go on until \
+every part is in the plan: a document that stops after its first part is not the one that was asked for.\n\
 - Removing a file moves it to the trash.\n\
 - For a request to tidy the workspace, list it once: the listing shows empty folders, notes named \
 Untitled and files kept beside the folder their kind lives in. Read a file only when its name does not \
