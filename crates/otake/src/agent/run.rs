@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::blocks::cut;
 use super::runs::{Grants, ItemState, RunState, Runs, Stored};
-use super::tools::{self, Ctx, Manner, Steps, AGENT_TURNS, LONG_TURNS, MAX_TURNS};
+use super::tools::{self, Ctx, Kept, Manner, Steps, AGENT_TURNS, LONG_TURNS, MAX_TURNS};
 use crate::mcp::{self, Who};
 use crate::state::AppState;
 
@@ -22,6 +22,10 @@ use crate::state::AppState;
 pub(crate) const SAVE_SHOT: &str = "save_shot";
 const TITLE_MAX: usize = 80;
 const ERROR_MAX: usize = 400;
+/// How often a run goes on after the connection to its model broke.
+const RESUMES: u64 = 3;
+/// What the model is told when a run goes on after a break.
+const GO_ON: &str = "The connection to you broke for a moment, and your last answer did not arrive. Go on from where you stopped. Do not repeat a step that is done. When that answer was a long one, such as a whole file, give it in smaller parts this time: a long answer is cut off on its way.";
 
 /// What a run needs to go on: the workspace, who asked, and the run's id.
 pub(crate) struct Job {
@@ -150,23 +154,83 @@ async fn answer(job: Job) -> Result<String, String> {
     let request = format!(
         "{ask}\n\n(Reply in the language of the request above. File names and quotes stay as written.)"
     );
-    let run = || {
-        agent
-            .prompt(request.as_str())
+    // A run of many steps is many requests to the model, and one of them failing on its way
+    // (a connection that broke, a gateway that had no answer) is not the model failing: the
+    // run goes on with what was said so far.
+    let kept = Kept::default();
+    let run = |asked: &str| {
+        let said = super::lock(&kept).clone();
+        let runner = agent
+            .prompt(asked)
             .max_turns(turns)
-            .add_hook(Steps(ctx.clone()))
+            .add_hook(Steps(ctx.clone(), kept.clone()));
+        if said.is_empty() {
+            runner
+        } else {
+            runner.history(said)
+        }
     };
-    if !super::lock(&ONE_PIECE).contains(&llm.base_url) {
-        match streamed(run()).await {
-            Ok(text) => return Ok(text),
-            Err(Unstreamed::Failed(error)) => return Err(plain(&error)),
-            Err(Unstreamed::OnePiece) => {
-                super::lock(&ONE_PIECE).insert(llm.base_url.clone());
+    let (mut asked, mut breaks) = (request.clone(), 0);
+    loop {
+        let streams = !super::lock(&ONE_PIECE).contains(&llm.base_url);
+        let error = if streams {
+            match streamed(run(&asked)).await {
+                Ok(text) => return Ok(text),
+                Err(Unstreamed::OnePiece) => {
+                    super::lock(&ONE_PIECE).insert(llm.base_url.clone());
+                    super::lock(&kept).clear();
+                    continue;
+                }
+                Err(Unstreamed::Failed(error)) => error,
             }
+        } else {
+            match run(&asked).await {
+                Ok(response) => return Ok(response.output()),
+                Err(error) => error.to_string(),
+            }
+        };
+        if breaks == RESUMES || !broke_on_the_way(&error) {
+            return Err(plain(&error));
+        }
+        breaks += 1;
+        tracing::warn!("the connection to the model broke ({error}); the run goes on");
+        tokio::time::sleep(std::time::Duration::from_secs(2 * breaks)).await;
+        // With nothing answered yet there is nothing to go on from: the request is asked again.
+        if super::lock(&kept).len() <= 1 {
+            super::lock(&kept).clear();
+            asked.clone_from(&request);
+        } else {
+            GO_ON.clone_into(&mut asked);
         }
     }
-    let response = run().await.map_err(|e| plain(&e.to_string()))?;
-    Ok(response.output())
+}
+
+/// Whether a failure is of the way to the model and not the model's own answer: the request
+/// did not arrive, the answer broke off, or a gateway in between had none.
+fn broke_on_the_way(error: &str) -> bool {
+    let error = error.to_lowercase();
+    [
+        "error sending request",
+        "error decoding response body",
+        "connection",
+        "timed out",
+        "broken pipe",
+        "unexpected eof",
+        "ended before it was whole",
+        "502 bad gateway",
+        "503 service",
+        "504 gateway",
+        "status code 502",
+        "status code 503",
+        "status code 504",
+        "status code 520",
+        "status code 522",
+        "status code 524",
+        "status code 529",
+        "overloaded",
+    ]
+    .iter()
+    .any(|sign| error.contains(sign))
 }
 
 /// What a run of the workspace's own agent is told, how many model calls it may make, and its

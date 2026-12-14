@@ -25,6 +25,8 @@ enum Reply {
     OnePiece(Value),
     /// The server refuses the request with this message.
     Refuse(String),
+    /// A gateway in front of the model has no answer this time.
+    Gone,
 }
 
 #[derive(Default)]
@@ -53,6 +55,7 @@ async fn chat(
             Json(json!({"error": {"message": message}})),
         )
             .into_response(),
+        Some(Reply::Gone) => (StatusCode::BAD_GATEWAY, "502 Bad Gateway").into_response(),
         None => (StatusCode::INTERNAL_SERVER_ERROR, "the script is over").into_response(),
     }
 }
@@ -485,6 +488,39 @@ async fn a_model_that_refuses_the_request_fails_the_run_in_plain_words() {
             .contains("does not support tools"),
         "{failed}"
     );
+}
+
+/// A run of many steps does not end because one request to the model failed on its way: it
+/// goes on with what was said so far.
+#[tokio::test]
+async fn a_run_goes_on_after_the_way_to_the_model_broke() {
+    let (harness, script) = Harness::scripted(vec![
+        calls("list", json!({})),
+        Reply::Gone,
+        calls(
+            "show",
+            json!({"title": "Plan", "blocks": [{"type": "text", "text": "One note."}]}),
+        ),
+        says("Done."),
+    ])
+    .await;
+    let (status, started) = harness
+        .send(
+            Method::POST,
+            "/agent/runs",
+            Some(json!({"ask": "What is in the workspace?"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    let run = harness.settled(started["id"].as_str().unwrap()).await;
+    assert_eq!(run["state"], "done", "{run}");
+    assert_eq!(run["title"], "Plan", "{run}");
+    // The request after the break carries the step that was done and is told to go on.
+    let seen = script.seen.lock().unwrap();
+    let after = seen[2]["messages"].to_string();
+    assert!(after.contains("What is in the workspace?"), "{after}");
+    assert!(after.contains("\"role\":\"tool\""), "{after}");
+    assert!(after.contains("Go on from where you stopped"), "{after}");
 }
 
 /// The same answer, from a server that does not stream.

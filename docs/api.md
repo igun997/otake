@@ -708,7 +708,7 @@ type Shot = { file: string; title: string; url: string; asked?: boolean };   // 
 
 Runs can be limited to a folder with `scope`. A limited run reads and proposes only inside that folder: its paths outside it are refused as tool errors. Search results are not filtered by the folder; the model is told the limit.
 
-A plugin that is switched on in the workspace can bring agents of its own (`agents` of `GET /agent`). A run names one with `agent`: it runs with the plugin's instructions, the plugin's tools it names, the tools of Otake that read, and `show`; it takes no `scope`, makes at most 120 model calls, and uses the chat model of `agent.models` when the settings name one for it. Clients keep one thread per agent: the runs whose `agent` is the same.
+A plugin that is switched on in the workspace can bring agents of its own (`agents` of `GET /agent`). A run names one with `agent`: it runs with the plugin's instructions, the plugin's tools it names, the tools of Otake that read, and `show`; it takes no `scope`, makes at most 200 model calls, and uses the chat model of `agent.models` when the settings name one for it. Clients keep one thread per agent: the runs whose `agent` is the same.
 
 A request can bring files: put them in the workspace first (the upload routes), then name their paths in `attachments` (at most 10). The agent is told of them and reads each with `decode`.
 

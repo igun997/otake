@@ -243,7 +243,21 @@ fn describe(&self) -> Describe {
   instructions.
 - Files that came with the request are lent to every tool call of the run: `tools::attached()`
   lists them as `{path, file}`, and `file` (`@...`) is read with `host::files` during that call.
-- A run makes at most 120 model calls. An admin can give an agent a chat model of its own in
+- In the web app a person can draw on a video or a picture of the agent's answer (**Mark
+  up**): an area, an arrow or a line, each with a note. The agent gets a request like the one
+  below, with the frame and the drawings on it attached as a picture. Points are fractions of
+  the width and the height from the top left, so a tool of the plugin can find what is under
+  them.
+
+  ```text
+  I drew on `Video/teaser/teaser-draft.mp4` at 12.40 s. Points are fractions of the width and the height from the top left.
+  1. Area: (0.21,0.33) (0.52,0.31) (0.55,0.48) (0.20,0.47). Note: this text is cut off
+  2. Arrow: from (0.20,0.80) to (0.70,0.40). Note: move the logo here
+  The frame with the drawings on it is attached.
+  ```
+- A run that loses its connection to the model on the way goes on from where it stopped, up
+  to three times.
+- A run makes at most 200 model calls. An admin can give an agent a chat model of its own in
   Settings, Agent (`agent.models`), for a model that stays on a long job.
 - The manifest says `agent = true` beside `tools = true`. A version that describes an agent
   without it is not installed.

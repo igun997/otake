@@ -55,7 +55,7 @@ agent names belongs to that agent: the workspace's agent and MCP clients are not
 has the agent's instructions as its system prompt, after what every run is told (how to answer
 with `show`, the writing rules, the language of the request). Its tools are the reading tools
 of Otake (`search`, `read`, `list`, `decode`), `show`, and the tools the agent names. A tool
-that changes something still joins the plan a person applies. A plugin's agent may take 120
+that changes something still joins the plan a person applies. A plugin's agent may take 200
 model calls: writing a video is many small steps.
 
 Before a run starts Otake asks the plugin `agent.brief` with the agent's id: the answer is

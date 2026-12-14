@@ -9,7 +9,7 @@ use std::sync::Arc;
 use otake_core::kind::Kind;
 use otake_core::paths;
 use otake_core::session::Session;
-use rig_agent::agent::{AgentHook, DispatchAction, DispatchEvent, HookContext};
+use rig_agent::agent::{AgentHook, DispatchAction, DispatchEvent, HookContext, RunSettled};
 use rig_agent::run::{InvalidToolCallAction, InvalidToolCallContext, InvalidToolCallReason};
 use rig_agent::tool::{DynamicTool, ToolErrorKind, ToolExecutionError, ToolOutput};
 use rig_core::message::ToolName;
@@ -62,7 +62,7 @@ pub(crate) const MAX_TURNS: usize = 30;
 pub(crate) const LONG_TURNS: usize = 60;
 /// An agent of a plugin builds something in many small steps (a file written, a check, a
 /// look at the result), so it may take more model calls still.
-pub(crate) const AGENT_TURNS: usize = 120;
+pub(crate) const AGENT_TURNS: usize = 200;
 /// How the blocks of an answer are said in a prompt.
 const BLOCKS: &str = "text (a paragraph); stats (one to four figures); bars (at most eight rows); \
 table (at most six columns and thirty rows); media (a video, a picture or a sound of the workspace, by \
@@ -602,8 +602,12 @@ fn step_line(name: &str, args: &Value) -> Option<String> {
     })
 }
 
-/// The hook that shows each tool call as a step of the run.
-pub(crate) struct Steps(pub(crate) Ctx);
+/// What a run and its model said to each other so far, kept so that a run can go on after
+/// the connection to the model broke.
+pub(crate) type Kept = Arc<std::sync::Mutex<Vec<rig_core::message::Message>>>;
+
+/// The hook that shows each tool call as a step of the run, and keeps what was said.
+pub(crate) struct Steps(pub(crate) Ctx, pub(crate) Kept);
 
 impl AgentHook for Steps {
     fn on_dispatch(
@@ -621,6 +625,19 @@ impl AgentHook for Steps {
             }
         }
         std::future::ready(DispatchAction::Proceed)
+    }
+
+    /// However the run ended, what it exchanged with the model is kept: an end by a broken
+    /// connection is not the end of the work.
+    fn on_run_settled(
+        &self,
+        _ctx: &HookContext,
+        event: RunSettled<'_>,
+    ) -> impl Future<Output = ()> + WasmCompatSend {
+        if let Some(messages) = event.messages {
+            super::lock(&self.1).extend(messages.iter().map(|message| (**message).clone()));
+        }
+        std::future::ready(())
     }
 
     /// A tool the run does not have: the model is told which it has and goes on. One wrong
