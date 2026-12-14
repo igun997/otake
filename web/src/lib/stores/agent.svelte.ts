@@ -99,14 +99,17 @@ class AgentStore {
   /** Whether a picked file is still on its way to the workspace. */
   sending = $derived(this.attached.some((item) => item.path === ""));
 
-  /** Hands the agent a request: the draft of the composer, or `ask`. */
-  async run(ask?: string): Promise<boolean> {
+  /**
+   * Hands the agent a request: the draft of the composer with the files picked for it, or `ask`
+   * with the files `sent` names.
+   */
+  async run(ask?: string, sent: string[] = []): Promise<boolean> {
     const text = (ask ?? this.draft).trim();
     if (text === "" || this.busy || !this.ready || this.sending) return false;
     this.#sending = true;
     try {
       const attachments =
-        ask === undefined ? this.attached.map((item) => item.path) : [];
+        ask === undefined ? this.attached.map((item) => item.path) : sent;
       const run = await api.agentRun(text, this.scope, attachments, this.who);
       this.fresh.add(run.id);
       this.put(run);

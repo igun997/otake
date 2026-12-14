@@ -3,9 +3,21 @@
   // The native app draws the same parts from the same data (DESIGN.md, "The agent").
   import { openPath } from '../actions';
   import { api, type Block } from '../api';
+  import { agent } from '../stores/agent.svelte';
+  import { session } from '../stores/session.svelte';
   import { basename } from '../util';
+  import Markup from './Markup.svelte';
 
-  let { blocks, fresh = false }: { blocks: Block[]; fresh?: boolean } = $props();
+  let {
+    blocks,
+    fresh = false,
+    by,
+  }: {
+    blocks: Block[];
+    fresh?: boolean;
+    /** The agent of a plugin whose answer this is, when it is one: its media can be marked up. */
+    by?: string;
+  } = $props();
 
   /** A date, a number, an id: a cell of one short word is kept on one line. */
   function isShort(cell: string): boolean {
@@ -14,6 +26,22 @@
 
   function most(rows: { value: number }[]): number {
     return Math.max(1, ...rows.map((row) => row.value));
+  }
+
+  /** What a person is drawing on: a video stopped at a time, or a picture. */
+  let marking = $state<{ path: string; kind: 'video' | 'image'; time: number } | null>(null);
+  let marked = $state(false);
+
+  // Drawing on a result is for the answers of an agent a plugin brings, which mends what it made.
+  const markable = $derived(
+    by !== undefined && session.canWrite && agent.agents.some((known) => known.id === by),
+  );
+
+  function mark(event: MouseEvent & { currentTarget: HTMLButtonElement }, path: string, kind: 'video' | 'image'): void {
+    const player = event.currentTarget.closest('figure')?.querySelector('video');
+    player?.pause();
+    marking = { path, kind, time: player?.currentTime ?? 0 };
+    marked = true;
   }
 
   /** What a media block plays, told by the ending of its file. */
@@ -83,6 +111,9 @@
           {/if}
           <figcaption>
             <button type="button" class="source" onclick={() => openPath(block.path)}>{basename(block.path)}</button>
+            {#if markable && kind !== 'audio'}
+              <button type="button" class="btn btn-sm" onclick={(event) => mark(event, block.path, kind)}>Mark up</button>
+            {/if}
           </figcaption>
         </figure>
       {:else if block.type === 'sources'}
@@ -98,6 +129,12 @@
     </div>
   {/each}
 </div>
+
+{#if marking && by !== undefined}
+  {#key marking}
+    <Markup bind:open={marked} path={marking.path} kind={marking.kind} time={marking.time} to={by} />
+  {/key}
+{/if}
 
 <style>
   .blocks {
@@ -148,6 +185,10 @@
   }
 
   .media figcaption {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
     font-size: 13px;
     color: var(--text-muted);
   }

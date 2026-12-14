@@ -95,7 +95,7 @@
       </header>
     {/if}
 
-    <Blocks blocks={run.blocks} {fresh} />
+    <Blocks blocks={run.blocks} {fresh} by={run.agent} />
 
     {#if !view && shots.length > 0}
       <ul class="shots" aria-label="Pictures of the pages the agent opened">
