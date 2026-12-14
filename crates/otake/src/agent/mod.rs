@@ -349,7 +349,24 @@ async fn plan_item_get(
         .get(item)
         .filter(|_| item < stored.run.plan.len())
         .ok_or_else(|| ApiError::not_found("no such change"))?;
-    Ok(Json(json!({ "parts": call.parts() })))
+    let mut parts = call.parts();
+    if call.name == tools::GATHER {
+        // The note as it would be written now, so that a person sees every row before applying.
+        if let Some(args) = call.args.as_object() {
+            let part = crate::mcp::part_arg(args).map_err(ApiError::invalid)?;
+            let folder = args
+                .get("folder")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let path = args.get("path").and_then(Value::as_str).unwrap_or_default();
+            let gathered = crate::mcp::gathered(&session, path, part, folder.trim_matches('/'))?;
+            parts = vec![runs::Part {
+                label: "The note, as the minutes stand now".to_owned(),
+                text: gathered.markdown,
+            }];
+        }
+    }
+    Ok(Json(json!({ "parts": parts })))
 }
 
 #[derive(Deserialize)]

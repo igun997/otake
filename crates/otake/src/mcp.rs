@@ -14,6 +14,7 @@ use axum::{Extension, Json};
 use base64::Engine as _;
 use otake_core::adapter::SearchMode;
 use otake_core::export::Format;
+use otake_core::gather::{Gathered, Part};
 use otake_core::kind::Kind;
 use otake_core::session::{FileMeta, Hit, NoteDoc, Session};
 use otake_core::{paths, Error};
@@ -1265,6 +1266,28 @@ fn tools() -> Vec<ToolDef> {
             hints: APPEND,
         },
         ToolDef {
+            name: "gather_minutes",
+            title: "Gather rows of minutes",
+            description: "Gather one kind of row from the minutes of every meeting into one note: all decisions, action items, risks or requirements of the minutes under a folder, in one table that names the minutes each row comes from. Otake copies the rows as they stand, so the list is whole however long it is: use this instead of copying rows by hand. An existing note is replaced only with overwrite: true.",
+            input: schema(
+                true,
+                vec![
+                    ("path", text(PATH)),
+                    ("part", format_property(&Part::NAMES)),
+                    (
+                        "folder",
+                        text("The folder whose minutes are gathered, with its subfolders. Without it, the whole workspace."),
+                    ),
+                    (
+                        "overwrite",
+                        flag("Replace the note when it exists. Without it an existing note is refused."),
+                    ),
+                ],
+                &["path", "part"],
+            ),
+            hints: REPLACE,
+        },
+        ToolDef {
             name: "export_note",
             title: "Export note",
             description: "Write a note as a Word (docx) or PDF file of the whole note, or as an Excel (xlsx) workbook of its tables, one sheet each named after the heading above the table. Front matter becomes a table, images of the workspace are embedded. The file goes next to the note unless `destination` names another path; the answer gives the path written. An existing file is replaced only with overwrite: true.",
@@ -1597,6 +1620,12 @@ enum Action {
         limit: usize,
     },
     DailyNote,
+    GatherMinutes {
+        path: String,
+        part: Part,
+        folder: String,
+        overwrite: bool,
+    },
     CreateMinutes {
         path: String,
     },
@@ -1747,6 +1776,12 @@ fn parse_call(name: &str, args: &Map<String, Value>) -> Result<Invocation, Strin
         "create_minutes" => in_workspace(Action::CreateMinutes {
             path: required_text(args, "path")?,
         }),
+        "gather_minutes" => in_workspace(Action::GatherMinutes {
+            path: required_text(args, "path")?,
+            part: part_arg(args)?,
+            folder: text_arg(args, "folder")?.unwrap_or_default(),
+            overwrite: flag_arg(args, "overwrite")?,
+        }),
         "export_note" => in_workspace(Action::ExportNote {
             path: required_text(args, "path")?,
             format: format_arg(args, &["docx", "pdf", "xlsx"])?,
@@ -1895,6 +1930,12 @@ fn format_arg(args: &Map<String, Value>, allowed: &[&str]) -> Result<Format, Str
         return Err(format!("`format` must be one of: {}", allowed.join(", ")));
     }
     Format::parse(&given).map_err(|e| e.to_string())
+}
+
+/// The kind of row `gather_minutes` is asked for.
+pub(crate) fn part_arg(args: &Map<String, Value>) -> Result<Part, String> {
+    let given = required_text(args, "part")?;
+    Part::named(&given).ok_or_else(|| format!("`part` must be one of: {}", Part::NAMES.join(", ")))
 }
 
 fn mode_arg(args: &Map<String, Value>) -> Result<SearchMode, String> {
@@ -2087,6 +2128,21 @@ Where the rules above say how documents are written, they come first."
         Action::CreateMinutes { path } => {
             let note = session.minutes(&checked(&path)?).await?;
             Output::text(format!("Meeting minutes are in {note}."))
+        }
+        Action::GatherMinutes {
+            path,
+            part,
+            folder,
+            overwrite,
+        } => {
+            let (path, folder) = (checked(&path)?, folder_arg(&folder)?);
+            let gathered = gathered(session, &path, part, &folder)?;
+            let written = write_note(session, &path, &gathered.markdown, overwrite).await?;
+            Output::text(format!(
+                "{} {}",
+                written.text,
+                found(&gathered, part, &folder)
+            ))
         }
         Action::ExportNote {
             path,
@@ -2628,6 +2684,45 @@ fn list(session: &Session, folder: &str) -> Result<Output, ApiError> {
     Ok(Output::text(format!("{heading}\n{body}")))
 }
 
+/// The rows of `part` from the minutes under `folder`, as the note `path` would hold them now.
+/// Refused when no minutes there have such rows: an empty list is not worth a note.
+pub(crate) fn gathered(
+    session: &Session,
+    path: &str,
+    part: Part,
+    folder: &str,
+) -> otake_core::Result<Gathered> {
+    let gathered = session.gather(part, folder, paths::stem(paths::name(path)))?;
+    if gathered.rows == 0 {
+        return Err(Error::not_found(found(&gathered, part, folder)));
+    }
+    Ok(gathered)
+}
+
+/// What a gathering found, in a sentence a model can pass on.
+pub(crate) fn found(gathered: &Gathered, part: Part, folder: &str) -> String {
+    let place = match folder {
+        "" => "the workspace".to_owned(),
+        folder => folder.to_owned(),
+    };
+    let mut line = match gathered.rows {
+        0 => format!("No minutes under {place} have rows of {}.", part.words()),
+        rows => format!(
+            "{rows} rows of {} from {} minutes under {place}.",
+            part.words(),
+            gathered.minutes
+        ),
+    };
+    if !gathered.without.is_empty() {
+        line.push_str(&format!(
+            " Minutes without a table of {}: {}.",
+            part.words(),
+            gathered.without.join(", ")
+        ));
+    }
+    line
+}
+
 async fn write_note(
     session: &Session,
     path: &str,
@@ -3031,7 +3126,7 @@ mod tests {
         let reply =
             answer(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).expect("a reply");
         let tools = reply["result"]["tools"].as_array().expect("a tools array");
-        assert_eq!(tools.len(), 26);
+        assert_eq!(tools.len(), 27);
         for tool in tools {
             assert!(tool["name"].as_str().is_some_and(|name| !name.is_empty()));
             assert!(tool["title"].is_string());
@@ -3362,7 +3457,7 @@ mod tests {
         assert!(writer.contains(&"edit_note".to_owned()));
         assert!(writer.contains(&"create_workspace".to_owned()));
         assert!(!writer.contains(&"update_settings".to_owned()));
-        assert_eq!(names(who(Access::Admin, true)).len(), 26);
+        assert_eq!(names(who(Access::Admin, true)).len(), 27);
 
         // Calling what is hidden is refused in words the model can act on.
         let refused = answer_to(

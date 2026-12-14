@@ -141,3 +141,57 @@ async fn the_briefing_counts_action_items_and_what_waits() {
 fn briefing_later(now: i64) -> i64 {
     now + 3 * 24 * 60 * 60 * 1000
 }
+
+#[tokio::test]
+async fn one_kind_of_row_is_gathered_from_the_minutes_of_a_folder_oldest_first() {
+    let later =
+        "---\ntype: minutes\ndate: 2026-04-30\n---\n# Notulen gudang\n\n## 9. Kebutuhan\n\n\
+| No | Kebutuhan | Jawaban |\n|---|---|---|\n| RQ-01 | Label rak dicetak | Belum dipastikan |\n";
+    let earlier = "---\ntype: minutes\ndate: 2026-04-22\n---\n# Notulen pembelian\n\n## 5. Keputusan\n\n\
+| No | Keputusan |\n|---|---|\n| D-01 | PO disetujui dua tingkat |\n\n## 9. Kebutuhan\n\n\
+| No | Kebutuhan | Jawaban |\n|---|---|---|\n| RQ-01 | Cetak PO | Perlu custom |\n| RQ-02 | Validasi PO ganda | Standar |\n";
+    let (_dir, session) = open(&[
+        ("MoM/Gudang - Minutes.md", later),
+        ("MoM/Pembelian - Minutes.md", earlier),
+        // Minutes written before the part existed, a note that is not minutes, and minutes
+        // of another folder.
+        ("MoM/Lama - Minutes.md", MINUTES),
+        (
+            "MoM/Catatan.md",
+            "| No | Kebutuhan |\n|---|---|\n| RQ-09 | Bukan notulen |\n",
+        ),
+        ("Lain/Rapat - Minutes.md", later),
+    ])
+    .await;
+
+    let gathered = session
+        .gather(
+            otake_core::gather::Part::Requirements,
+            "MoM",
+            "Daftar kebutuhan",
+        )
+        .unwrap();
+    assert_eq!(
+        gathered.markdown,
+        "# Daftar kebutuhan\n\n\
+| Minutes | No | Kebutuhan | Jawaban |\n| --- | --- | --- | --- |\n\
+| Pembelian | RQ-01 | Cetak PO | Perlu custom |\n\
+| Pembelian | RQ-02 | Validasi PO ganda | Standar |\n\
+| Gudang | RQ-01 | Label rak dicetak | Belum dipastikan |\n\n\
+## Minutes\n\n\
+- [[MoM/Pembelian - Minutes.md|Pembelian]]\n\
+- [[MoM/Gudang - Minutes.md|Gudang]]\n"
+    );
+    assert_eq!((gathered.rows, gathered.minutes), (3, 2));
+    assert_eq!(gathered.without, ["MoM/Lama - Minutes.md"]);
+
+    // The whole workspace when no folder is named; decisions come from the minutes that have them.
+    let all = session
+        .gather(otake_core::gather::Part::Requirements, "", "Semua")
+        .unwrap();
+    assert_eq!((all.rows, all.minutes), (4, 3));
+    let decisions = session
+        .gather(otake_core::gather::Part::Decisions, "MoM", "Keputusan")
+        .unwrap();
+    assert_eq!((decisions.rows, decisions.minutes), (2, 2));
+}

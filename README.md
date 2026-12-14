@@ -340,7 +340,7 @@ sends `Authorization: Bearer <token>`. Settings, Connect shows the exact configu
 | find and read | `list_workspaces`, `list`, `search`, `read`, `history`, `tags`, `similar`, `rules` (how this workspace keeps its documents) |
 | write | `write_note`, `append_note`, `edit_note` (change part of a note), `daily_note`, `move`, `delete` (to the trash) |
 | send files and have them processed | `upload_file` (small files), `request_upload` and `finish_upload` (up to 300 MB, straight to the bucket when there is one), `process_media` (transcribe or describe now), `create_minutes`, `reindex` |
-| make documents | `export_note`, `create_document`, `create_spreadsheet` |
+| make documents | `export_note`, `create_document`, `create_spreadsheet`, `gather_minutes` (every decision, action item, risk or requirement of many minutes in one table) |
 | manage | `create_workspace`, `get_settings`, `update_settings` (admin access) |
 | use what plugins offer | every tool of a plugin under its own name, such as `google_drive_search`, and `google_drive_sync` to sync the linked folders now |
 

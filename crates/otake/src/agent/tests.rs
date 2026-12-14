@@ -537,6 +537,112 @@ async fn a_server_that_does_not_stream_is_asked_the_plain_way_from_then_on() {
 }
 
 #[tokio::test]
+async fn rows_of_many_minutes_are_gathered_by_otake_and_seen_before_they_are_written() {
+    let (harness, script) = Harness::scripted(vec![
+        calls(
+            "gather_minutes",
+            json!({"path": "Daftar kebutuhan.md", "part": "requirements", "folder": "MoM",
+                   "why": "Every requirement of the meetings in one list"}),
+        ),
+        // No minutes have rows of risks: the model is told, and nothing joins the plan.
+        calls(
+            "gather_minutes",
+            json!({"path": "Risiko.md", "part": "risks", "folder": "MoM", "why": "Every risk"}),
+        ),
+        calls(
+            "show",
+            json!({"title": "Daftar", "blocks": [{"type": "text", "text": "Dua kebutuhan."}]}),
+        ),
+        says("Done."),
+    ])
+    .await;
+    let session = harness.state.session(&harness.id).await.unwrap();
+    for (path, date, row) in [
+        (
+            "MoM/Gudang - Minutes.md",
+            "2026-04-30",
+            "| RQ-01 | Label rak | Belum dipastikan |",
+        ),
+        (
+            "MoM/Pembelian - Minutes.md",
+            "2026-04-22",
+            "| RQ-01 | Cetak PO | Perlu custom |",
+        ),
+    ] {
+        let minutes = format!(
+            "---\ntype: minutes\ndate: {date}\n---\n# Notulen\n\n## 9. Kebutuhan\n\n\
+| No | Kebutuhan | Jawaban |\n|---|---|---|\n{row}\n"
+        );
+        session.create_note(path, &minutes).await.unwrap();
+    }
+
+    let (status, started) = harness
+        .send(
+            Method::POST,
+            "/agent/runs",
+            Some(json!({"ask": "Daftar semua kebutuhan dari notulen"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    let run = started["id"].as_str().unwrap().to_owned();
+    let done = harness.settled(&run).await;
+    assert_eq!(done["state"], "done", "{done}");
+    let plan = done["plan"].as_array().unwrap();
+    assert_eq!(plan.len(), 1, "{done}");
+    assert_eq!(plan[0]["verb"], "Gather");
+    assert_eq!(plan[0]["what"], "Daftar kebutuhan.md");
+    assert_eq!(plan[0]["more"], true);
+    // The model learns what will be gathered, and that the second list would be empty.
+    let seen: Vec<String> = script
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(Value::to_string)
+        .collect();
+    assert!(
+        seen[1].contains("2 rows of requirements from 2 minutes under MoM."),
+        "{}",
+        seen[1]
+    );
+    assert!(
+        seen[2].contains("No minutes under MoM have rows of risks."),
+        "{}",
+        seen[2]
+    );
+
+    // A person sees every row before applying, and nothing is written until then.
+    let (status, full) = harness
+        .send(Method::GET, &format!("/agent/runs/{run}/plan/0"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{full}");
+    let note = "# Daftar kebutuhan\n\n\
+| Minutes | No | Kebutuhan | Jawaban |\n| --- | --- | --- | --- |\n\
+| Pembelian | RQ-01 | Cetak PO | Perlu custom |\n\
+| Gudang | RQ-01 | Label rak | Belum dipastikan |\n\n\
+## Minutes\n\n\
+- [[MoM/Pembelian - Minutes.md|Pembelian]]\n\
+- [[MoM/Gudang - Minutes.md|Gudang]]\n";
+    assert_eq!(full["parts"][0]["text"], note, "{full}");
+    assert!(!harness.file("Daftar kebutuhan.md").exists());
+
+    let (status, applying) = harness
+        .send(
+            Method::POST,
+            &format!("/agent/runs/{run}/apply"),
+            Some(json!({"items": [0]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{applying}");
+    let applied = harness.applied(&run).await;
+    assert_eq!(applied["plan"][0]["state"], "done", "{applied}");
+    assert_eq!(
+        std::fs::read_to_string(harness.file("Daftar kebutuhan.md")).unwrap(),
+        note
+    );
+}
+
+#[tokio::test]
 async fn a_run_limited_to_a_folder_proposes_nothing_outside_it() {
     let harness = Harness::new(vec![
         calls(

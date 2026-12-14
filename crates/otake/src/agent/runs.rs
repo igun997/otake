@@ -270,6 +270,19 @@ impl Call {
                     }
                 })
                 .collect(),
+            // What is gathered stands in the workspace, not in the call: the route that
+            // shows a change in full puts the note in the place of this line.
+            super::tools::GATHER => vec![part(
+                "Gathered",
+                format!(
+                    "The {} of the minutes under {}",
+                    text("part").replace('_', " "),
+                    match text("folder").as_str() {
+                        "" => "the workspace".to_owned(),
+                        folder => folder.to_owned(),
+                    }
+                ),
+            )],
             name if name.starts_with(super::tools::PLUGIN_CALL) => self.sent(),
             _ => Vec::new(),
         }

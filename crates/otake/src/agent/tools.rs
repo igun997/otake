@@ -24,6 +24,8 @@ use crate::state::AppState;
 
 /// What the call behind a plan item is named when a plugin carries it out.
 pub(crate) const PLUGIN_CALL: &str = "plugin:";
+/// The tool that gathers one kind of row from many minutes into a note.
+pub(crate) const GATHER: &str = "gather_minutes";
 
 /// Longest result of a reading tool given to the model, in characters.
 const RESULT_MAX: usize = 6000;
@@ -38,7 +40,7 @@ const SOURCES_MAX: usize = 10;
 /// How long `decode` waits for a file to be read before it says the file is on its way.
 const DECODE_WAIT: std::time::Duration = std::time::Duration::from_secs(150);
 const READ_TOOLS: [&str; 6] = ["search", "read", "list", "tags", "similar", "history"];
-pub(super) const PROPOSING: [&str; 8] = [
+pub(super) const PROPOSING: [&str; 9] = [
     "write_note",
     "append_note",
     "edit_note",
@@ -46,6 +48,7 @@ pub(super) const PROPOSING: [&str; 8] = [
     "delete",
     "process_media",
     "create_minutes",
+    "gather_minutes",
     "daily_note",
 ];
 
@@ -280,13 +283,44 @@ impl Ctx {
         };
         mcp::invocation_of(name, &map).map_err(invalid)?;
         let item = self.plan_item(name, &map, why)?;
-        self.plan(
+        let found = match name {
+            GATHER => Some(self.gatherable(&map)?),
+            _ => None,
+        };
+        let added = self.plan(
             item,
             Call {
                 name: name.to_owned(),
                 args: Value::Object(map),
             },
-        )
+        )?;
+        Ok(match found {
+            Some(found) => ToolOutput::text(format!(
+                "In the plan: {found} Otake copies the rows when a person applies it; nothing has changed yet."
+            )),
+            None => added,
+        })
+    }
+
+    /// What `gather_minutes` would gather now, in a sentence. Refused when the folder is
+    /// outside this run's, or when there is nothing to gather.
+    fn gatherable(&self, map: &Map<String, Value>) -> Result<String, ToolExecutionError> {
+        let part = mcp::part_arg(map).map_err(invalid)?;
+        let folder = map
+            .get("folder")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim_matches('/');
+        if !self.in_scope(folder) {
+            return Err(refused(format!(
+                "give `folder` inside the folder this run is limited to ({})",
+                self.scope
+            )));
+        }
+        let path = text_of(map, "path")?;
+        mcp::gathered(&self.session, &path, part, folder)
+            .map(|gathered| mcp::found(&gathered, part, folder))
+            .map_err(|e| refused(e.to_string()))
     }
 
     /// Adds a change to the plan, unless the same one is there or the plan is full.
@@ -332,6 +366,7 @@ impl Ctx {
             "edit_note" => ("Edit", text_of(map, "path")?, None),
             "delete" => ("Remove", text_of(map, "path")?, None),
             "create_minutes" => ("Minutes", text_of(map, "path")?, None),
+            GATHER => ("Gather", text_of(map, "path")?, None),
             "process_media" => {
                 let path = text_of(map, "path")?;
                 let verb = match Kind::of(&path) {
@@ -795,8 +830,13 @@ drop those. List every one of them in a table of its own, named as not confirmed
 files say about it. Naming a few as examples leaves the rest out.\n\
 - Name the files an answer rests on in a sources block.\n\
 - Change the workspace only through the proposing tools (write_note, append_note, edit_note, move, \
-delete, process_media, create_minutes, daily_note). They add a line to a plan that a person applies; \
+delete, process_media, create_minutes, gather_minutes, daily_note). They add a line to a plan that a \
+person applies; \
 nothing changes before that. Never claim a change was made.\n\
+- A list of every decision, action item, risk or requirement of many minutes is made with \
+`gather_minutes`: Otake copies the rows into one table, so none is lost and none is reworded. Never copy \
+such rows by hand into a note. What you add is the judgement the request asks for, in the answer or in a \
+note of its own.\n\
 - A long document is written in pieces: `write_note` with its title and its first part, then one \
 `append_note` for each part that follows (a meeting, a chapter, a module), in their order. Go on until \
 every part is in the plan: a document that stops after its first part is not the one that was asked for.\n\

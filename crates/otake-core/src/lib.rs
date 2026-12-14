@@ -15,6 +15,7 @@ pub mod diarize;
 pub mod error;
 pub mod export;
 pub mod folder;
+pub mod gather;
 pub mod history;
 pub mod index;
 pub mod kind;
