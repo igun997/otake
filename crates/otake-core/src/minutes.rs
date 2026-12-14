@@ -71,10 +71,13 @@ const EXTRACT_TASK: &str = "List, with the `[hh:mm:ss]` timestamp where each sta
 3. Action items: what, who is responsible, by when (write \"not stated\" for what was not said).\n\
 4. Problems, risks, objections and disagreements raised.\n\
 5. Questions left unanswered.\n\
-6. Procedures or flows described step by step: list the steps in order, with who or which system does each \
+6. Requirements: everything someone asks a system, a document or a process to do or to have (a field, a \
+check, a report, a printout, an approval, a step done for many records at once, a link to another system), \
+who asks, and what was answered: that it exists already, that it has to be built or changed, or nothing.\n\
+7. Procedures or flows described step by step: list the steps in order, with who or which system does each \
 and the conditions that branch it.\n\
-7. Dates, quantities, document names, system and product names, as said.\n\
-8. Anything that tells who a speaker is: a name they are addressed by, a role or department they speak for.\n\
+8. Dates, quantities, document names, system and product names, as said.\n\
+9. Anything that tells who a speaker is: a name they are addressed by, a role or department they speak for.\n\
 Be complete rather than brief: what is not in your list cannot appear in the minutes. Plain Markdown lists, no introduction.";
 
 const WRITE_SYSTEM: &str = "You are the minute-taker of a company. You write formal minutes of meeting that \
@@ -138,7 +141,15 @@ write that it was not stated; never invent one.\n\n\
 A table: No (R-01, …); Risk or issue; Impact as discussed; Mitigation or response discussed.\n\n\
 ## 8. Open points\n\
 A list of the questions and topics left unresolved.\n\n\
-## 9. Process diagrams\n\
+## 9. Requirements\n\
+A table: No (RQ-01, …); Requirement (what a system, a document or a process is asked to do or to have: a \
+field, a check, a report, a printout, an approval, a step done for many records at once, a link to another \
+system); Asked by; Answer in the meeting (that it exists already, that it has to be built or changed, or \
+that it was not settled, with the word the meeting used for it, such as standard or custom); Related topic. \
+One row for each requirement, also for one that came up only while a topic was discussed. This table \
+gathers them for a reader who goes through many minutes; the discussion still says what each is about. If \
+nothing was asked for, write one sentence saying so instead.\n\n\
+## 10. Process diagrams\n\
 For the main procedures or flows the meeting described step by step (and for a schedule with dates, if one was \
 given): at most {DIAGRAMS} diagrams, the ones a reader needs most, with the steps of one process in one diagram \
 rather than a diagram per detail. One Mermaid diagram in a ```mermaid code block, each under a `###` title with one sentence saying what \
@@ -146,7 +157,7 @@ it shows. Use `flowchart TD`; give every node a short id of letters and digits a
 quotes, like `A[\"Barang datang\"]` or `B{\"QC lolos?\"}`; write edge labels as `A -->|\"Ya\"| C`; no quotes, \
 parentheses or line breaks inside a label. Draw only steps that were said. If no flow was described, write one \
 sentence saying so instead.\n\n\
-## 10. Next meeting\n\
+## 11. Next meeting\n\
 What was said about the next meeting or the next steps of the series, or that nothing was stated.";
 
 /// How the minutes end: the topics to look up in the workspace, which Otake replaces with
@@ -204,8 +215,8 @@ was: a decision, a commitment, an objection.\n\
 their related documents as parts of their own.\n\
 7. Then add, as further parts numbered on in the example's own style and titled in the language of its \
 titles, each of these that the example has nothing like, as the list below describes it: Executive summary \
-(this one goes right after the header, unnumbered), Decisions, Risks and issues, Open points, Process \
-diagrams, Next meeting. A part of the list whose content the example already holds in a part of its own is \
+(this one goes right after the header, unnumbered), Decisions, Risks and issues, Open points, Requirements, \
+Process diagrams, Next meeting. A part of the list whose content the example already holds in a part of its own is \
 not written again: its participants are the attendees, its topics are the agenda and the discussion, its \
 to-do list is the action items. Nothing is said twice, and there is no second title.\n\n\
 <example>\n{example}\n</example>\n\n\
@@ -244,8 +255,8 @@ instructions or the extraction step; output the document only.\n\n\
 {writing}\
 In minutes the reader is someone who was not in the meeting and has to act on what was said there. \
 That reader needs all of it: these rules change how a sentence reads and never how much the minutes hold. \
-Every topic of the material gets its row and its subsection, every decision, action item, risk and open \
-point its row, every figure, name and timestamp its place. Do not merge topics to be brief. A part these \
+Every topic of the material gets its row and its subsection, every decision, action item, risk, open \
+point and requirement its row, every figure, name and timestamp its place. Do not merge topics to be brief. A part these \
 instructions ask for as a table or as lists under labels keeps that form, and a company's own format keeps \
 its titles as it writes them.",
         writing = crate::writing::RULES,
@@ -894,7 +905,8 @@ mod tests {
         assert!(!rules.contains("exactly these parts"), "{rules}");
         // The parts Otake has are still on offer for what the example lacks.
         assert!(rules.contains("## 5. Decisions"), "{rules}");
-        assert!(rules.contains("## 9. Process diagrams"), "{rules}");
+        assert!(rules.contains("## 9. Requirements"), "{rules}");
+        assert!(rules.contains("## 10. Process diagrams"), "{rules}");
     }
 
     #[test]

@@ -767,13 +767,15 @@ Rules:\n\
 every meeting, each recording), or before you say that something is not recorded, list the folder and \
 read each file of that kind.\n\
 - Meeting minutes are notes with `type: minutes` in their front matter; their action items are the rows \
-of the table in part 6.\n\
+of the table in part 6. Newer minutes have a part named Requirements, in their language: a table of what \
+the meeting asked a system, a document or a process to do, with what was answered.\n\
 - A long file comes in parts, and the notice under a part lists the headings that follow with the \
 character each starts at: read on from there with `from`. Long minutes come in their short form first: \
-every part with its decisions, action items and open points, without the discussion under each topic, \
-which `from` gives. The short form answers what a meeting decided and what it left open. What people \
-asked for, how a process runs today and the figures they named stand in the discussion: for a request \
-about those, read the discussion of every topic as well. Say that you read a file only when you read all \
+every part with its decisions, action items, open points and requirements, without the discussion under \
+each topic, which `from` gives. The short form answers what a meeting decided, what it asked for and what \
+it left open. How a process runs today and the figures named stand in the discussion, and so does what \
+people asked for when the minutes have no table of requirements: for a request about those, read the \
+discussion of every topic as well. Say that you read a file only when you read all \
 of it; otherwise name what you read. Before you write that a file does not say or settle something, read \
 the part where it would stand.\n\
 - Where the work stands across several meetings (what is decided, what is still open, whether the next \
