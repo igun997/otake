@@ -2,11 +2,13 @@
 //! how its outcome is kept. Also applying a plan, which runs the proposed
 //! calls through the MCP executor as the person who applies.
 
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 
+use futures_util::StreamExt;
 use otake_core::history;
 use otake_core::session::Session;
-use rig_agent::agent::AgentBuilder;
+use rig_agent::agent::{AgentBuilder, AgentRunner, MultiTurnStreamItem};
 use rig_core::providers::openai::OpenAIConfig;
 use serde_json::Value;
 
@@ -150,13 +152,57 @@ async fn answer(job: Job) -> Result<String, String> {
     let request = format!(
         "{ask}\n\n(Reply in the language of the request above. File names and quotes stay as written.)"
     );
-    let response = agent
-        .prompt(request)
-        .max_turns(turns)
-        .add_hook(Steps(ctx))
-        .await
-        .map_err(|e| plain(&e.to_string()))?;
+    let run = || {
+        agent
+            .prompt(request.as_str())
+            .max_turns(turns)
+            .add_hook(Steps(ctx.clone()))
+    };
+    if !super::lock(&ONE_PIECE).contains(&llm.base_url) {
+        match streamed(run()).await {
+            Ok(text) => return Ok(text),
+            Err(Unstreamed::Failed(error)) => return Err(plain(&error)),
+            Err(Unstreamed::OnePiece) => {
+                super::lock(&ONE_PIECE).insert(llm.base_url.clone());
+            }
+        }
+    }
+    let response = run().await.map_err(|e| plain(&e.to_string()))?;
     Ok(response.output())
+}
+
+/// Servers that answered a streamed request in one piece. They are asked the plain way from
+/// then on, so that their first answer of a run is not thrown away again.
+static ONE_PIECE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Why a streamed run gave no answer.
+enum Unstreamed {
+    Failed(String),
+    /// The server does not stream: its first answer came in one piece, before anything ran.
+    OnePiece,
+}
+
+/// The run with every model call asked for as a stream, down to its final text. A gateway
+/// in front of the model gives up on a connection that stays silent while a long answer is
+/// written, and a document the agent writes is one long tool call.
+async fn streamed(run: AgentRunner) -> Result<String, Unstreamed> {
+    let mut items = run.stream();
+    let (mut text, mut any) = (None, false);
+    while let Some(item) = items.next().await {
+        match item {
+            Ok(MultiTurnStreamItem::FinalResponse(response)) => text = Some(response.output()),
+            Ok(_) => any = true,
+            Err(error) => {
+                let error = error.to_string();
+                return Err(if !any && error.contains("Invalid content type") {
+                    Unstreamed::OnePiece
+                } else {
+                    Unstreamed::Failed(error)
+                });
+            }
+        }
+    }
+    text.ok_or_else(|| Unstreamed::Failed("the answer ended before it was whole".to_owned()))
 }
 
 /// A failure of the SDK or the model, in words a person can act on: the

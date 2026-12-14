@@ -19,8 +19,10 @@ use crate::state::testing::served;
 
 /// One answer of the scripted model.
 enum Reply {
-    /// A Chat Completions answer.
+    /// A Chat Completions answer, streamed when the request asks for a stream.
     Answer(Value),
+    /// An answer from a server that does not stream: it comes in one piece whatever was asked.
+    OnePiece(Value),
     /// The server refuses the request with this message.
     Refuse(String),
 }
@@ -40,10 +42,12 @@ async fn chat(
     Json(request): Json<Value>,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
+    let streams = request["stream"] == true;
     script.seen.lock().unwrap().push(request);
     let reply = script.replies.lock().unwrap().pop_front();
     match reply {
-        Some(Reply::Answer(answer)) => Json(answer).into_response(),
+        Some(Reply::Answer(answer)) if streams => as_stream(&answer),
+        Some(Reply::Answer(answer) | Reply::OnePiece(answer)) => Json(answer).into_response(),
         Some(Reply::Refuse(message)) => (
             StatusCode::BAD_REQUEST,
             Json(json!({"error": {"message": message}})),
@@ -51,6 +55,50 @@ async fn chat(
             .into_response(),
         None => (StatusCode::INTERNAL_SERVER_ERROR, "the script is over").into_response(),
     }
+}
+
+/// An answer as the stream of events a server sends when it is asked for one: what the
+/// model says or calls, why it stopped, the usage, and the end.
+fn as_stream(answer: &Value) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let choice = &answer["choices"][0];
+    let mut delta = json!({"role": "assistant", "content": choice["message"]["content"]});
+    if let Some(calls) = choice["message"]["tool_calls"].as_array() {
+        delta["tool_calls"] = calls
+            .iter()
+            .enumerate()
+            .map(|(index, call)| {
+                let mut call = call.clone();
+                call["index"] = json!(index);
+                call
+            })
+            .collect();
+    }
+    let event = |choices: Value, usage: Value| {
+        let chunk = json!({
+            "id": "turn",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "scripted",
+            "choices": choices,
+            "usage": usage,
+        });
+        format!("data: {chunk}\n\n")
+    };
+    let body = [
+        event(
+            json!([{"index": 0, "delta": delta, "finish_reason": null}]),
+            Value::Null,
+        ),
+        event(
+            json!([{"index": 0, "delta": {}, "finish_reason": choice["finish_reason"]}]),
+            Value::Null,
+        ),
+        event(json!([]), answer["usage"].clone()),
+        "data: [DONE]\n\n".to_owned(),
+    ]
+    .concat();
+    ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
 }
 
 /// A scripted model on a local port: its base URL, and its script.
@@ -437,6 +485,55 @@ async fn a_model_that_refuses_the_request_fails_the_run_in_plain_words() {
             .contains("does not support tools"),
         "{failed}"
     );
+}
+
+/// The same answer, from a server that does not stream.
+fn in_one_piece(reply: Reply) -> Reply {
+    match reply {
+        Reply::Answer(answer) => Reply::OnePiece(answer),
+        other => other,
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_does_not_stream_is_asked_the_plain_way_from_then_on() {
+    let shows = || {
+        in_one_piece(calls(
+            "show",
+            json!({"title": "Plan", "blocks": [{"type": "text", "text": "One note."}]}),
+        ))
+    };
+    let (harness, script) = Harness::scripted(vec![
+        // The answer to the streamed request comes in one piece and cannot be read as a stream.
+        shows(),
+        shows(),
+        in_one_piece(says("Done.")),
+        // The second run asks the plain way at once: nothing is thrown away.
+        shows(),
+        in_one_piece(says("Done.")),
+    ])
+    .await;
+    for _ in 0..2 {
+        let (status, started) = harness
+            .send(
+                Method::POST,
+                "/agent/runs",
+                Some(json!({"ask": "What is in the workspace?"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+        let run = harness.settled(started["id"].as_str().unwrap()).await;
+        assert_eq!(run["state"], "done", "{run}");
+        assert_eq!(run["title"], "Plan", "{run}");
+    }
+    let streamed: Vec<bool> = script
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| request["stream"] == true)
+        .collect();
+    assert_eq!(streamed, [true, false, false, false, false]);
 }
 
 #[tokio::test]
