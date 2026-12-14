@@ -17,6 +17,8 @@ use tokio::runtime::Handle;
 use crate::host::HostCalls;
 use crate::protocol::{self, Failure};
 
+/// Where a program finds the folder it may keep its own things in.
+const DATA: &str = "OTAKE_PLUGIN_DATA";
 /// The largest message either way, as for a module.
 const MAX_LINE: usize = 24 * 1024 * 1024;
 
@@ -46,6 +48,11 @@ impl Process {
         }
         if let Some(folder) = program.parent() {
             command.current_dir(folder);
+            // A folder of the plugin's own beside its versions: it stays across updates and
+            // goes when the plugin is removed. The program makes it when it needs it.
+            if let Some(home) = folder.parent() {
+                command.env(DATA, home.join("data"));
+            }
         }
         let mut child = command
             .spawn()

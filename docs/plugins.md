@@ -251,7 +251,10 @@ fn describe(&self) -> Describe {
 A program of its own (`runtime = "native"`) has two more calls, since it works with the tools
 of the machine: `host::files::locate(path)` answers where a handed file is on disk, and
 `host::files::store(path, from)` takes a file the program wrote into the workspace, whatever
-its size.
+its size. It is started in the folder of its version with `PATH` and nothing else of Otake's
+environment, and with `OTAKE_PLUGIN_DATA` (`native::data()` in the SDK): a folder of its own
+for what it keeps between calls. That folder stays across updates, goes when the plugin is
+removed, and is one for every workspace.
 
 **Views** are data: a title, blocks (text, figures, bars, a table, files of the workspace, and
 `media`: a video, a picture or a sound of the workspace, played in place),
@@ -315,6 +318,18 @@ secret = true
 The provider sends the browser back to `<address of the Otake>/api/plugins/oauth/callback`.
 A request made with `.auth()` carries the access token, which Otake renews.
 
+A provider that registers clients itself (RFC 7591, as the sign-in of an MCP server does) needs
+no client from the admin. Name its registration address and leave out the two settings: Otake
+registers a client of its own at the first sign-in and uses it without a secret, with PKCE.
+
+```toml
+[auth.oauth]
+authorize = "https://example.com/oauth/authorize"
+token = "https://example.com/oauth/token"
+register = "https://example.com/oauth/register"     # its host has to be in permissions.network
+params = { resource = "https://example.com/mcp" }   # a `resource` is sent with the token requests too
+```
+
 ## The protocol
 
 A plugin in another language implements this directly. Messages are JSON. A call is
@@ -368,6 +383,7 @@ What a plugin calls:
 | `http.download` | `{request, to}` | `{status, headers, size, sha256}`; nothing is written unless the status is 2xx |
 | `http.upload` | `{request, from, range?}` | `{status, headers, body, sent}` |
 | `files.list`, `files.stat`, `files.read`, `files.write`, `files.remove` | `{folder}` or `{path, text? or base64?, range?}` | a file of up to 8 MiB is read or written whole |
+| `files.folders` | | `{folders}`: the folders the workspace handed to the plugin; `""` is the whole workspace. From Otake 0.14.0 |
 | `files.locate` | `{path}` | `{file}`: where the file is on the machine. Only for `runtime = "native"` |
 | `files.store` | `{path, from}` | takes the file at the absolute path `from` into the workspace at `path`, whatever its size. Only for `runtime = "native"` |
 

@@ -70,6 +70,9 @@ impl Host for Workspace {
     fn granted(&self, path: &str) -> bool {
         path == "inbox" || path.starts_with("inbox/")
     }
+    fn folders(&self) -> Vec<String> {
+        vec!["inbox".to_owned()]
+    }
     fn setting(&self, key: &str) -> Option<String> {
         (key == "region").then(|| "eu".to_owned())
     }
@@ -1096,6 +1099,11 @@ async fn a_program_is_told_where_a_file_is_and_hands_one_over() {
     let manifest = Manifest::parse(&native).expect("a program's manifest");
     let program = HostCalls::for_tests(&manifest, workspace.clone(), limits()).expect("the host");
 
+    let handed = program
+        .handle("files.folders", json!({}))
+        .await
+        .expect("the folders it was handed");
+    assert_eq!(handed["folders"], json!(["inbox"]));
     let located = program
         .handle("files.locate", json!({"path": "inbox/clip.bin"}))
         .await

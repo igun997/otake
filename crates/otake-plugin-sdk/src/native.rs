@@ -62,6 +62,14 @@ pub(crate) fn call_host(method: &str, params: Value) -> Result<Value> {
     }
 }
 
+/// A folder of the plugin's own on the machine, for what it keeps between calls (projects,
+/// downloads, caches). It stays across updates and goes when the plugin is removed. It is one
+/// folder for every workspace, and it may not be there yet. `None` when the program was not
+/// started by Otake 0.14.0 or later.
+pub fn data() -> Option<std::path::PathBuf> {
+    std::env::var_os("OTAKE_PLUGIN_DATA").map(std::path::PathBuf::from)
+}
+
 /// Answers Otake's calls until Otake closes the pipe.
 pub fn serve<P: Plugin>() {
     SERVING.store(true, Ordering::Relaxed);

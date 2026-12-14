@@ -64,6 +64,10 @@ pub struct FileInfo {
 pub trait Host: Send + Sync {
     /// Whether the workspace handed `path` (a folder, or something in one) to this plugin.
     fn granted(&self, path: &str) -> bool;
+    /// The folders the workspace handed to this plugin; "" is the whole workspace.
+    fn folders(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// A setting the plugin declared, when it is not a secret.
     fn setting(&self, key: &str) -> Option<String>;
     /// A secret the plugin declared. It is put into requests; the plugin never reads it.
@@ -282,6 +286,7 @@ impl HostCalls {
             "http.request" => self.http_request(params).await,
             "http.download" => self.http_download(params).await,
             "http.upload" => self.http_upload(params).await,
+            "files.folders" => Ok(json!({"folders": self.host.folders()})),
             "files.list" => {
                 let folder = self.workspace_path(&params, "folder", true)?;
                 Ok(json!({"entries": self.host.list(&folder).await?}))

@@ -219,19 +219,36 @@ impl Plugins {
             .unwrap_or_default()
     }
 
-    /// The OAuth client of a plugin: there is one when its manifest has a sign-in and the
-    /// admin filled in the client id and secret.
-    fn client(&self, state: &AppState, manifest: &Manifest) -> Option<auth::Client> {
+    /// The sign-in service every plugin is sent to instead of its own, when there is one:
+    /// tests, and the author of a plugin who stands a service of their own in its place.
+    fn provider(&self) -> Option<String> {
+        lock(&self.provider).clone().or_else(|| {
+            std::env::var("OTAKE_PLUGIN_PROVIDER")
+                .ok()
+                .map(|base| base.trim().trim_end_matches('/').to_owned())
+                .filter(|base| !base.is_empty())
+        })
+    }
+
+    /// The OAuth client of a plugin in the workspace that keeps its sign-in in `dir`: there
+    /// is one when its manifest has a sign-in and the admin filled in the client id and
+    /// secret, or Otake registered a client at the provider.
+    fn client(
+        &self,
+        state: &AppState,
+        manifest: &Manifest,
+        dir: &std::path::Path,
+    ) -> Option<auth::Client> {
+        let oauth = manifest.auth.oauth.as_ref()?;
         auth::Client::of(
-            manifest.auth.oauth.as_ref(),
+            Some(oauth),
             &Plugins::settings_of(state, &manifest.id),
-            // The author of a plugin can stand a sign-in service of their own in its place.
-            lock(&self.provider).clone().or_else(|| {
-                std::env::var("OTAKE_PLUGIN_PROVIDER")
-                    .ok()
-                    .map(|base| base.trim().trim_end_matches('/').to_owned())
-                    .filter(|base| !base.is_empty())
-            }),
+            oauth
+                .register
+                .is_some()
+                .then(|| auth::Registered::load(dir))
+                .flatten(),
+            self.provider(),
         )
     }
 
@@ -281,7 +298,7 @@ impl Plugins {
             )));
         }
         let settings = Plugins::settings_of(state, plugin);
-        let client = self.client(state, &manifest);
+        let client = self.client(state, &manifest, &Local::dir(session, plugin));
         let host = Arc::new(host::WorkspaceHost::new(
             session.clone(),
             &manifest,
@@ -724,11 +741,16 @@ async fn workspace_json(
         "problem": null,
         "auth": null,
     });
-    if plugin.manifest.auth.oauth.is_some() {
+    if let Some(oauth) = &plugin.manifest.auth.oauth {
         let account = auth::Account::load(&Local::dir(session, id));
         value["auth"] = json!({
-            // Whether the admin filled in the OAuth client a sign-in needs.
-            "ready": state.plugins.client(state, &plugin.manifest).is_some(),
+            // Whether there is an OAuth client to sign in with: the admin filled one in, or
+            // the provider registers one at the first sign-in.
+            "ready": oauth.register.is_some()
+                || state
+                    .plugins
+                    .client(state, &plugin.manifest, &Local::dir(session, id))
+                    .is_some(),
             // What the OAuth client has to allow as a redirect address.
             "redirect_uri": format!("{origin}{}", auth::CALLBACK),
             "account": account.map(|account| json!({"name": account.name, "since": account.since})),
@@ -825,20 +847,34 @@ async fn signin(
 ) -> Api {
     let id = params.get("plugin").cloned().unwrap_or_default();
     let plugin = state.plugins.store()?.get(&id)?;
-    if plugin.manifest.auth.oauth.is_none() {
+    let Some(oauth) = &plugin.manifest.auth.oauth else {
         return Err(ApiError::invalid(format!(
             "{} has no sign-in",
             plugin.manifest.name
         )));
+    };
+    let redirect = format!("{}{}", origin(&state, &headers), auth::CALLBACK);
+    let dir = Local::dir(&session, &id);
+    // A provider that registers clients itself: Otake registers one of its own before the
+    // first sign-in, and again when its address is another one than it registered.
+    let own = Plugins::settings_of(&state, &id)
+        .get("client_id")
+        .is_some_and(|client| !client.is_empty());
+    if oauth.register.is_some()
+        && !own
+        && auth::Registered::load(&dir).is_none_or(|known| known.redirect != redirect)
+    {
+        auth::register(oauth, state.plugins.provider().as_deref(), &redirect, &dir).await?;
+        // The running plugin was started without a client: the next call starts it with one.
+        state.plugins.stop(&id, Some(&session.id()));
     }
-    let Some(client) = state.plugins.client(&state, &plugin.manifest) else {
+    let Some(client) = state.plugins.client(&state, &plugin.manifest, &dir) else {
         return Err(Error::conflict(format!(
             "fill in the OAuth client id and secret of {} first",
             plugin.manifest.name
         ))
         .into());
     };
-    let redirect = format!("{}{}", origin(&state, &headers), auth::CALLBACK);
     let (nonce, verifier) = state.plugins.signins.start(&session.id(), &id, &redirect);
     let url = client.authorize_url(&redirect, &nonce, &verifier)?;
     Ok(Json(json!({"url": url, "redirect_uri": redirect})))
@@ -856,7 +892,7 @@ async fn signout(
     let plugin = state.plugins.store()?.get(&id)?;
     let dir = Local::dir(&session, &id);
     if let Some(account) = auth::Account::load(&dir) {
-        if let Some(client) = state.plugins.client(&state, &plugin.manifest) {
+        if let Some(client) = state.plugins.client(&state, &plugin.manifest, &dir) {
             client.revoke(&account).await;
         }
         auth::Account::forget(&dir);
@@ -921,7 +957,11 @@ async fn callback(State(state): App, Query(query): Query<Callback>) -> (StatusCo
         let plugin = state.plugins.store()?.get(&started.plugin)?;
         let client = state
             .plugins
-            .client(&state, &plugin.manifest)
+            .client(
+                &state,
+                &plugin.manifest,
+                &Local::dir(&session, &started.plugin),
+            )
             .ok_or_else(|| {
                 Error::conflict("the OAuth client of the plugin was removed meanwhile")
             })?;

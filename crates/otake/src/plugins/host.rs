@@ -123,6 +123,10 @@ impl WorkspaceHost {
 
 #[async_trait]
 impl Host for WorkspaceHost {
+    fn folders(&self) -> Vec<String> {
+        self.folders.clone()
+    }
+
     fn granted(&self, path: &str) -> bool {
         self.folders.iter().any(|folder| {
             folder.is_empty()

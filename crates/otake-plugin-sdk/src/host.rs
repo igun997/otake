@@ -340,6 +340,13 @@ pub mod files {
         pub modified: i64,
     }
 
+    /// The folders the workspace handed to the plugin; "" is the whole workspace. Asked for
+    /// from Otake 0.14.0 on.
+    pub fn folders() -> Result<Vec<String>> {
+        let mut answer = call("files.folders", json!({}))?;
+        parse(answer["folders"].take())
+    }
+
     /// What is directly in `folder`.
     pub fn list(folder: &str) -> Result<Vec<FileInfo>> {
         let mut answer = call("files.list", json!({"folder": folder}))?;

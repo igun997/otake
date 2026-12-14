@@ -1,7 +1,9 @@
 //! The sign-in Otake runs for a plugin: OAuth 2.0 with an authorization code.
 //!
 //! The plugin's manifest names the provider's endpoints and scopes; the installation's admin
-//! fills in the client id and secret of their own OAuth client. Otake sends the browser to
+//! fills in the client id and secret of their own OAuth client, or, for a provider that
+//! registers clients itself (`register`), Otake registers one at the first sign-in and uses
+//! it without a secret, with PKCE. Otake sends the browser to
 //! the provider, takes the code at its own address, trades it for tokens and keeps them with
 //! the workspace. The plugin asks for requests with `auth` and never holds a token itself.
 
@@ -18,6 +20,7 @@ use sha2::Digest as _;
 use crate::storage::lock;
 
 const ACCOUNT: &str = "account.json";
+const REGISTERED: &str = "client.json";
 /// The path the provider sends the browser back to, below this Otake's address.
 pub const CALLBACK: &str = "/api/plugins/oauth/callback";
 /// A sign-in that was started is finished within this long, or started again.
@@ -65,6 +68,91 @@ impl Account {
     }
 }
 
+/// The client Otake registered at a provider for a plugin in a workspace. Kept beside the
+/// account, readable by the owner only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Registered {
+    /// The redirect address it was registered with: another address needs another client.
+    pub redirect: String,
+    pub client_id: String,
+    pub client_secret: String,
+}
+
+impl Registered {
+    pub fn load(dir: &Path) -> Option<Registered> {
+        let text = std::fs::read_to_string(dir.join(REGISTERED)).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    fn save(&self, dir: &Path) -> Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let staged = dir.join(format!("{REGISTERED}.new"));
+        std::fs::write(&staged, serde_json::to_vec_pretty(self).unwrap_or_default())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o600))?;
+        }
+        Ok(std::fs::rename(staged, dir.join(REGISTERED))?)
+    }
+}
+
+/// Registers a client of this Otake at the provider (RFC 7591) and keeps it in `dir`: a
+/// public client that signs in with a code and PKCE and is sent back to `redirect`.
+pub async fn register(
+    oauth: &OAuth,
+    base: Option<&str>,
+    redirect: &str,
+    dir: &Path,
+) -> Result<Registered> {
+    let Some(address) = &oauth.register else {
+        return Err(Error::internal("the plugin's sign-in registers no client"));
+    };
+    let response = http()?
+        .post(reached(base, address))
+        .json(&serde_json::json!({
+            "client_name": "Otake",
+            "redirect_uris": [redirect],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+        }))
+        .send()
+        .await
+        .map_err(|e| Error::unavailable(format!("could not reach the sign-in service: {e}")))?;
+    let status = response.status();
+    let said: serde_json::Value = response.json().await.unwrap_or_default();
+    let Some(id) = said["client_id"].as_str().filter(|id| !id.is_empty()) else {
+        let reason = said["error_description"]
+            .as_str()
+            .or_else(|| said["error"].as_str())
+            .unwrap_or("no reason given");
+        return Err(Error::unavailable(format!(
+            "the sign-in service did not register Otake ({status}): {reason}"
+        )));
+    };
+    let registered = Registered {
+        redirect: redirect.to_owned(),
+        client_id: id.to_owned(),
+        client_secret: said["client_secret"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+    };
+    registered.save(dir)?;
+    Ok(registered)
+}
+
+/// An address of the provider as it is reached: tests and plugin authors stand a service of
+/// their own in its place.
+fn reached(base: Option<&str>, address: &str) -> String {
+    match (base, url::Url::parse(address)) {
+        (Some(base), Ok(url)) => format!("{base}{}", url.path()),
+        _ => address.to_owned(),
+    }
+}
+
 /// The OAuth client of an installation and the provider it talks to.
 #[derive(Clone)]
 pub struct Client {
@@ -85,28 +173,38 @@ struct Tokens {
 }
 
 impl Client {
-    /// The client of a plugin, when its manifest has a sign-in and the admin filled in the
-    /// client id and secret.
+    /// The client of a plugin, when its manifest has a sign-in and there is a client to sign
+    /// in with: the one the admin filled in, or the one Otake registered at a provider that
+    /// registers clients itself.
     pub fn of(
         oauth: Option<&OAuth>,
         settings: &std::collections::BTreeMap<String, String>,
+        registered: Option<Registered>,
         base: Option<String>,
     ) -> Option<Client> {
+        let oauth = oauth?.clone();
         let filled = |key: &str| settings.get(key).filter(|value| !value.is_empty()).cloned();
+        let (id, secret) = match (filled("client_id"), filled("client_secret")) {
+            (Some(id), Some(secret)) => (id, secret),
+            // A public client an admin made by hand at such a provider.
+            (Some(id), None) if oauth.register.is_some() => (id, String::new()),
+            _ if oauth.register.is_some() => {
+                let registered = registered?;
+                (registered.client_id, registered.client_secret)
+            }
+            _ => return None,
+        };
         Some(Client {
-            oauth: oauth?.clone(),
-            id: filled("client_id")?,
-            secret: filled("client_secret")?,
+            oauth,
+            id,
+            secret,
             base,
         })
     }
 
     /// An endpoint of the provider as it is reached.
     fn endpoint(&self, address: &str) -> String {
-        match (&self.base, url::Url::parse(address)) {
-            (Some(base), Ok(url)) => format!("{base}{}", url.path()),
-            _ => address.to_owned(),
-        }
+        reached(self.base.as_deref(), address)
     }
 
     /// Where the browser goes to sign in.
@@ -134,9 +232,19 @@ impl Client {
     }
 
     async fn token(&self, form: &[(&str, &str)]) -> Result<Tokens> {
+        // A public client has no secret to send. A provider that asks which resource the
+        // tokens are for (RFC 8707) is told here as in the authorization request.
+        let mut form: Vec<(&str, &str)> = form
+            .iter()
+            .copied()
+            .filter(|(key, value)| *key != "client_secret" || !value.is_empty())
+            .collect();
+        if let Some(resource) = self.oauth.params.get("resource") {
+            form.push(("resource", resource));
+        }
         let response = http()?
             .post(self.endpoint(&self.oauth.token))
-            .form(form)
+            .form(&form)
             .send()
             .await
             .map_err(|e| Error::unavailable(format!("could not reach the sign-in service: {e}")))?;
@@ -233,11 +341,12 @@ impl Client {
             &account.refresh_token
         };
         let Ok(http) = http() else { return };
-        let sent = http
-            .post(self.endpoint(revoke))
-            .form(&[("token", token.as_str())])
-            .send()
-            .await;
+        // A public client says which client it is; one with a secret is not asked.
+        let mut form = vec![("token", token.as_str())];
+        if self.secret.is_empty() {
+            form.push(("client_id", self.id.as_str()));
+        }
+        let sent = http.post(self.endpoint(revoke)).form(&form).send().await;
         if let Err(e) = sent {
             tracing::debug!("the sign-in could not be taken back at the provider: {e}");
         }
@@ -298,5 +407,98 @@ impl Pending {
     pub fn finish(&self, state: &str) -> Option<Started> {
         let pending = lock(&self.started).remove(state)?;
         (now_ms() - pending.at < PENDING_MS).then_some(pending)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::Arc;
+
+    use axum::extract::{Form, State};
+    use serde_json::{json, Value};
+
+    use super::*;
+
+    type Seen = Arc<Mutex<Vec<Value>>>;
+
+    /// A sign-in service that registers clients itself and takes them without a secret.
+    async fn provider() -> (String, Seen) {
+        let seen = Seen::default();
+        let app = axum::Router::new()
+            .route(
+                "/register",
+                axum::routing::post(
+                    |State(seen): State<Seen>, axum::Json(asked): axum::Json<Value>| async move {
+                        lock(&seen).push(asked);
+                        axum::Json(json!({"client_id": "made-here"}))
+                    },
+                ),
+            )
+            .route(
+                "/token",
+                axum::routing::post(
+                    |State(seen): State<Seen>, Form(form): Form<HashMap<String, String>>| async move {
+                        lock(&seen).push(json!(form));
+                        axum::Json(json!({"access_token": "at", "refresh_token": "rt"}))
+                    },
+                ),
+            )
+            .with_state(seen.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port");
+        let address = listener.local_addr().expect("its address");
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        (format!("http://{address}"), seen)
+    }
+
+    /// A provider that registers clients itself: Otake registers one, keeps it, and signs in
+    /// with it as a public client, telling which resource the tokens are for.
+    #[tokio::test]
+    async fn a_client_is_registered_and_signs_in_without_a_secret() {
+        let (service, seen) = provider().await;
+        let dir = tempfile::tempdir().expect("a folder");
+        let oauth = OAuth {
+            authorize: "https://id.example.com/authorize".into(),
+            token: "https://id.example.com/token".into(),
+            revoke: None,
+            register: Some("https://id.example.com/register".into()),
+            scopes: Vec::new(),
+            params: BTreeMap::from([(
+                "resource".to_owned(),
+                "https://id.example.com/mcp".to_owned(),
+            )]),
+        };
+        let nothing = BTreeMap::new();
+        let client =
+            |registered| Client::of(Some(&oauth), &nothing, registered, Some(service.clone()));
+        assert!(client(None).is_none(), "no client before one is registered");
+
+        let redirect = "https://otake.example.com/api/plugins/oauth/callback";
+        let registered = register(&oauth, Some(&service), redirect, dir.path())
+            .await
+            .expect("registered");
+        assert_eq!(registered.client_id, "made-here");
+        assert_eq!(Registered::load(dir.path()), Some(registered.clone()));
+        let asked = lock(&seen)[0].clone();
+        assert_eq!(asked["redirect_uris"], json!([redirect]));
+        assert_eq!(asked["token_endpoint_auth_method"], "none");
+
+        let client = client(Some(registered)).expect("a client");
+        let url = client
+            .authorize_url(redirect, "state", "verifier")
+            .expect("an address");
+        assert!(url.contains("client_id=made-here"), "{url}");
+        let account = client
+            .redeem("the-code", redirect, "verifier")
+            .await
+            .expect("signed in");
+        assert_eq!(account.access_token, "at");
+        let form = lock(&seen)[1].clone();
+        assert_eq!(form["client_id"], "made-here");
+        assert_eq!(form["code_verifier"], "verifier");
+        assert_eq!(form["resource"], "https://id.example.com/mcp");
+        assert!(form.get("client_secret").is_none(), "{form}");
     }
 }

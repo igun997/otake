@@ -80,6 +80,11 @@ pub struct OAuth {
     pub token: String,
     #[serde(default)]
     pub revoke: Option<String>,
+    /// Where Otake registers a client of its own at the first sign-in (RFC 7591), for a
+    /// provider that takes public clients with PKCE. With it the installation's admin has no
+    /// OAuth client to make, and the manifest needs no `client_id` and `client_secret`.
+    #[serde(default)]
+    pub register: Option<String>,
     #[serde(default)]
     pub scopes: Vec<String>,
     /// Further parameters of the authorization request, such as `access_type = "offline"`.
@@ -223,7 +228,10 @@ impl Manifest {
                     .iter()
                     .any(|setting| setting.key == key && setting.secret == secret)
             };
-            if !client("client_id", false) || !client("client_secret", true) {
+            // A provider that registers clients itself needs neither.
+            if oauth.register.is_none()
+                && (!client("client_id", false) || !client("client_secret", true))
+            {
                 return Err(Error::invalid(
                     "a plugin with auth.oauth declares the settings `client_id` and `client_secret`, the second one secret",
                 ));
@@ -231,6 +239,9 @@ impl Manifest {
             let mut endpoints = vec![("authorize", &oauth.authorize), ("token", &oauth.token)];
             if let Some(revoke) = &oauth.revoke {
                 endpoints.push(("revoke", revoke));
+            }
+            if let Some(register) = &oauth.register {
+                endpoints.push(("register", register));
             }
             for (name, address) in endpoints {
                 let url = url::Url::parse(address)
@@ -443,6 +454,20 @@ mod tests {
         )
         .contains("permissions.network does not list"));
         assert!(broken(r#"key = "client_secret""#, r#"key = "client_id""#).contains("twice"));
+        assert!(broken(r#"key = "client_secret""#, r#"key = "other""#)
+            .contains("declares the settings `client_id` and `client_secret`"));
+        // A provider that registers clients itself: the installation brings no client.
+        let registers = DRIVE
+            .replace(
+                r#"revoke = "https://oauth2.googleapis.com/revoke""#,
+                r#"register = "https://oauth2.googleapis.com/register""#,
+            )
+            .replace(r#"key = "client_secret""#, r#"key = "other""#);
+        let manifest = Manifest::parse(&registers).expect("a sound manifest");
+        assert_eq!(
+            manifest.auth.oauth.and_then(|oauth| oauth.register),
+            Some("https://oauth2.googleapis.com/register".to_owned())
+        );
         assert!(broken(
             r#"repository = "igun997/google-drive-otake""#,
             r#"repository = "https://github.com/x/y""#
