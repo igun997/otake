@@ -952,7 +952,7 @@ fn confidence(tokens: &[RawToken]) -> Option<f32> {
         .fold((0.0_f32, 0_u32), |(sum, count), token| {
             (sum + token.p, count + 1)
         });
-    (count > 0).then(|| sum / count as f32)
+    (count > 0).then_some(sum / count as f32)
 }
 
 #[derive(Deserialize)]
