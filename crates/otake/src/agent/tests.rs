@@ -523,6 +523,38 @@ async fn a_run_goes_on_after_the_way_to_the_model_broke() {
     assert!(after.contains("Go on from where you stopped"), "{after}");
 }
 
+/// A run that used its steps looking things up closes with what it found: it is told once to
+/// answer, and its answer is kept.
+#[tokio::test]
+async fn a_run_out_of_steps_closes_with_what_it_found() {
+    let mut replies: Vec<Reply> = (0..30).map(|_| calls("list", json!({}))).collect();
+    replies.push(calls(
+        "show",
+        json!({"title": "Found", "blocks": [{"type": "text", "text": "Two notes."}]}),
+    ));
+    replies.push(says("Done."));
+    let (harness, script) = Harness::scripted(replies).await;
+    let (status, started) = harness
+        .send(
+            Method::POST,
+            "/agent/runs",
+            Some(json!({"ask": "What is in the workspace?"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    let run = harness.settled(started["id"].as_str().unwrap()).await;
+    assert_eq!(run["state"], "done", "{run}");
+    assert_eq!(run["title"], "Found", "{run}");
+    // The request after the last step carries what was looked up and says to close.
+    let seen = script.seen.lock().unwrap();
+    let after = seen[30]["messages"].to_string();
+    assert!(after.contains("\"role\":\"tool\""), "{after}");
+    assert!(
+        after.contains("You have used the steps this run has"),
+        "{after}"
+    );
+}
+
 /// The same answer, from a server that does not stream.
 fn in_one_piece(reply: Reply) -> Reply {
     match reply {

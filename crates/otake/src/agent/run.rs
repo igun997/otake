@@ -26,6 +26,11 @@ const ERROR_MAX: usize = 400;
 const RESUMES: u64 = 3;
 /// What the model is told when a run goes on after a break.
 const GO_ON: &str = "The connection to you broke for a moment, and your last answer did not arrive. Go on from where you stopped. Do not repeat a step that is done. When that answer was a long one, such as a whole file, give it in smaller parts this time: a long answer is cut off on its way.";
+/// The model calls a run gets to close with after it used the steps it has: enough to plan
+/// the change it was working towards and to answer.
+const CLOSING_TURNS: usize = 8;
+/// What the model is told then.
+const CLOSE: &str = "You have used the steps this run has. Look nothing more up. With what you found so far, do what was asked now: plan the change or give the answer, and say plainly what you could not check.";
 
 /// What a run needs to go on: the workspace, who asked, and the run's id.
 pub(crate) struct Job {
@@ -158,7 +163,7 @@ async fn answer(job: Job) -> Result<String, String> {
     // (a connection that broke, a gateway that had no answer) is not the model failing: the
     // run goes on with what was said so far.
     let kept = Kept::default();
-    let run = |asked: &str| {
+    let run = |asked: &str, turns: usize| {
         let said = super::lock(&kept).clone();
         let runner = agent
             .prompt(asked)
@@ -171,10 +176,17 @@ async fn answer(job: Job) -> Result<String, String> {
         }
     };
     let (mut asked, mut breaks) = (request.clone(), 0);
+    // The failure of a run that used its steps, once it is closing.
+    let mut spent: Option<String> = None;
     loop {
+        let turns = if spent.is_some() {
+            CLOSING_TURNS
+        } else {
+            turns
+        };
         let streams = !super::lock(&ONE_PIECE).contains(&llm.base_url);
         let error = if streams {
-            match streamed(run(&asked)).await {
+            match streamed(run(&asked, turns)).await {
                 Ok(text) => return Ok(text),
                 Err(Unstreamed::OnePiece) => {
                     super::lock(&ONE_PIECE).insert(llm.base_url.clone());
@@ -184,11 +196,24 @@ async fn answer(job: Job) -> Result<String, String> {
                 Err(Unstreamed::Failed(error)) => error,
             }
         } else {
-            match run(&asked).await {
+            match run(&asked, turns).await {
                 Ok(response) => return Ok(response.output()),
                 Err(error) => error.to_string(),
             }
         };
+        // A run that looked things up until its steps were gone has found things: it is told
+        // to close with them, once, and what it found is not lost.
+        if out_of_steps(&error) {
+            if let Some(first) = spent {
+                return Err(plain(&first));
+            }
+            if super::lock(&kept).len() <= 1 {
+                return Err(plain(&error));
+            }
+            spent = Some(error);
+            CLOSE.clone_into(&mut asked);
+            continue;
+        }
         if breaks == RESUMES || !broke_on_the_way(&error) {
             return Err(plain(&error));
         }
@@ -203,6 +228,12 @@ async fn answer(job: Job) -> Result<String, String> {
             GO_ON.clone_into(&mut asked);
         }
     }
+}
+
+/// Whether a failure is the run having used the model calls it may make.
+fn out_of_steps(error: &str) -> bool {
+    let error = error.to_lowercase();
+    error.contains("maxturns") || error.contains("max turn")
 }
 
 /// Whether a failure is of the way to the model and not the model's own answer: the request
@@ -303,7 +334,7 @@ async fn streamed(run: AgentRunner) -> Result<String, Unstreamed> {
 /// the raw answer around it.
 fn plain(error: &str) -> String {
     let lower = error.to_lowercase();
-    if lower.contains("maxturns") || lower.contains("max turn") {
+    if out_of_steps(error) {
         // The error names the limit the run had.
         let steps: String = lower
             .rsplit(|c: char| !c.is_ascii_digit())
